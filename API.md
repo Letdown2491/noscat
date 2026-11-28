@@ -190,7 +190,7 @@ Sending:
 | `send_chat(target, text)` / `send_clipboard(target, text)` | `()` | Delivery is `ChatDelivered` or `ChatFailed`. Text up to 64 KiB. A send that fails on an existing connection is tried once more on a fresh one. Never resent automatically after `ChatFailed` (the member may have it already); apps offer a manual retry. |
 | `forward(target, local)` | `u64` | Listen on `local`; each TCP connection goes to the member's default service. |
 | `forward_port(target, local, remote_port)` | `u64` | Same, to a port the member serves (one of its services, or a quick expose). How the apps reach a member's TCP service. |
-| `list_forwards()` / `cancel_forward(id)` | `Vec<ForwardInfo>` / `bool` | `ForwardInfo { id, target, local, remote_port }` (`remote_port` 0 = default service). `cancel_forward` is confirmed by `ForwardStopped`. |
+| `list_forwards()` / `cancel_forward(id)` | `Vec<ForwardInfo>` / `bool` | `ForwardInfo { id, target, local, remote_port }` (`remote_port` 0 = default service). `cancel_forward` is confirmed by `ForwardStopped`; since 0.8.0 it also closes the connections running through the forward (before, they ran on until either end closed). |
 
 Services (new in 0.8.0, #21). A service is a port on this device's
 loopback with a name; members see it in this device's adverts and reach

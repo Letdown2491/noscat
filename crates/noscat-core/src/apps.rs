@@ -470,10 +470,33 @@ pub enum Received {
 /// whole). Nothing is answered yet: the caller checks access first.
 /// `Ok(None)` when the connection closed.
 pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
-    let (s, mut r) = match conn.inner.accept_bi().await {
-        Ok(p) => p,
-        Err(_) => return Ok(None),
-    };
+    let Some(stream) = accept_stream(conn).await else { return Ok(None) };
+    stream.header().await.map(Some)
+}
+
+/// The next stream a member opens on `conn`, its header not read yet
+/// (`None` when the connection closed). Read it with
+/// [`IncomingStream::header`] off the accepting loop, under a timeout: a
+/// member that opens a stream and stalls must not hold up its others.
+pub async fn accept_stream(conn: &Connection) -> Option<IncomingStream> {
+    conn.inner.accept_bi().await.ok().map(|(s, r)| IncomingStream { s, r })
+}
+
+/// A stream whose header is still to read (see [`accept_stream`]).
+#[derive(Debug)]
+pub struct IncomingStream {
+    s: SendStream,
+    r: RecvStream,
+}
+
+impl IncomingStream {
+    /// Read the header (and a text message whole).
+    pub async fn header(self) -> Result<Incoming, AppError> {
+        read_header(self.s, self.r).await
+    }
+}
+
+async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppError> {
     match read_u8(&mut r).await? {
         TAG_TEXT => {
             let kind = TextKind::from_byte(read_u8(&mut r).await?).ok_or(AppError::Protocol("text kind"))?;
@@ -484,7 +507,7 @@ pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
             let mut b = vec![0u8; len];
             r.read_exact(&mut b).await.map_err(stream_err)?;
             let text = String::from_utf8(b).map_err(|_| AppError::Protocol("text is not UTF-8"))?;
-            Ok(Some(Incoming::Text(IncomingText { kind, text, s })))
+            Ok(Incoming::Text(IncomingText { kind, text, s }))
         }
         TAG_FILE => {
             let len = read_u16(&mut r).await? as usize;
@@ -497,11 +520,11 @@ pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
             let size = read_u64(&mut r).await?;
             let mut sha256 = [0u8; 32];
             r.read_exact(&mut sha256).await.map_err(stream_err)?;
-            Ok(Some(Incoming::File(IncomingFile { name, size, sha256, s, r })))
+            Ok(Incoming::File(IncomingFile { name, size, sha256, s, r }))
         }
         TAG_FORWARD => {
             let port = read_u16(&mut r).await?;
-            Ok(Some(Incoming::Forward(IncomingForward { port, s, r })))
+            Ok(Incoming::Forward(IncomingForward { port, s, r }))
         }
         TAG_TERMINAL => {
             let cols = read_u16(&mut r).await?;
@@ -509,7 +532,7 @@ pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
             let mut term = vec![0u8; usize::from(read_u8(&mut r).await?)];
             r.read_exact(&mut term).await.map_err(stream_err)?;
             let term = safe_term(&String::from_utf8_lossy(&term));
-            Ok(Some(Incoming::Terminal(IncomingTerminal { cols, rows, term, s, r })))
+            Ok(Incoming::Terminal(IncomingTerminal { cols, rows, term, s, r }))
         }
         _ => Err(AppError::Protocol("unknown service")),
     }

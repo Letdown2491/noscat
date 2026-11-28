@@ -448,7 +448,11 @@ async fn catch_up_fills_a_burst_within_one_second() {
         let (items, _) = sync_file(&nc);
         items.into_iter().filter(|(_, at)| *at >= burst_from).collect::<HashMap<_, _>>()
     };
-    until("c receives the burst", || async { burst().len() >= 30 }).await;
+    until("c receives the burst", || async {
+        c.flush().await;
+        burst().len() >= 30
+    })
+    .await;
     let burst = burst();
     let mut per_second: HashMap<u64, usize> = HashMap::new();
     for at in burst.values() {

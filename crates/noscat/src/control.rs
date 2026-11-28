@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use noscat_client::{Client, Event};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc};
 
@@ -602,13 +602,24 @@ async fn send(w: &mut (impl tokio::io::AsyncWrite + Unpin), r: &Reply) -> std::i
     w.write_all(&b).await
 }
 
+/// A control request line longer than this is refused.
+const MAX_REQUEST: u64 = 1024 * 1024;
+
+/// Whether two secrets are equal, in time that depends on their lengths
+/// only.
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
 async fn handle(ctx: Ctx, conn: TcpStream, token: &str) -> Result<()> {
     let (r, mut w) = conn.into_split();
     let mut r = BufReader::new(r);
+    // Anyone on this machine can connect: the line is bounded, and the
+    // token compared in constant time.
     let mut first = String::new();
-    r.read_line(&mut first).await?;
+    (&mut r).take(MAX_REQUEST).read_line(&mut first).await?;
     let req: Request = serde_json::from_str(&first)?;
-    if req.token != token {
+    if !same_secret(req.token.as_bytes(), token.as_bytes()) {
         send(&mut w, &Reply::Error { error: "bad token".into() }).await?;
         return Ok(());
     }

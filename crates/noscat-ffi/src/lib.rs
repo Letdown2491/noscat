@@ -712,7 +712,8 @@ impl NoscatClient {
             .collect()
     }
 
-    /// Stop a forward; `ForwardStopped` confirms it. False if no such forward.
+    /// Stop a forward and the connections running through it;
+    /// `ForwardStopped` confirms it. False if no such forward.
     pub fn cancel_forward(&self, id: u64) -> bool {
         self.client.cancel_forward(id)
     }

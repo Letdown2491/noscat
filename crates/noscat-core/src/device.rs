@@ -68,6 +68,22 @@ const RESUME_OVERLAP_SECS: u64 = 15 * 60;
 /// How often owed Welcomes are checked for a resend (each has its own
 /// backoff; this is only the check).
 const WELCOME_TICK: Duration = Duration::from_secs(15);
+/// State that need not reach disk at once (the mesh state after app
+/// messages, the relay sync point) is written this often, and on
+/// shutdown.
+const FLUSH_EVERY: Duration = Duration::from_secs(60);
+/// NIP-77 reconciles a gap in windows this long (see
+/// [`Device::reconcile_relay`]): 50 members' adverts for six hours are
+/// 9000 events, under what relays build a set from.
+const NEG_WINDOW_SECS: u64 = 6 * 3600;
+/// How far back NIP-77 catch-up looks at most (noscat-relay keeps 30 days).
+const NEG_HORIZON_SECS: u64 = 35 * 24 * 3600;
+/// A reply advert waits this long (plus up to a second) for other members
+/// that need one, then goes once for all of them.
+const ADVERT_REPLY_GATHER: Duration = Duration::from_secs(1);
+/// Join requests from devices outside the mesh remembered (and reported)
+/// at once, at most.
+const JOIN_REQUESTS_KEEP: usize = 64;
 const SYNC_FILE: &str = "relay-sync.json";
 /// A device that has fallen behind asks again for readmission this often
 /// while it stays behind (ADR 0009).
@@ -88,6 +104,10 @@ const CLOSED_RETRY: Duration = Duration::from_secs(15);
 /// further refusal, up to [`CLOSED_RETRY`], so a device the relay no
 /// longer admits does not hammer it.
 const AUTH_RETRY: Duration = Duration::from_secs(1);
+/// Other refusals back off from [`CLOSED_RETRY`], doubling up to this: a
+/// relay that keeps refusing (a removed device still running, a stale
+/// member list) is asked every ten minutes, not every fifteen seconds.
+const CLOSED_RETRY_MAX: Duration = Duration::from_secs(600);
 /// Events one catch-up query asks a relay for. Relays cap results on their
 /// own (often at a few hundred, newest first); catch-up pages backwards
 /// until a relay has nothing more, whatever its cap.
@@ -237,7 +257,7 @@ pub struct PendingJoin {
     pub asked_at: u64,
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 struct SyncState {
     /// Newest group event created_at processed.
     since: u64,
@@ -285,6 +305,8 @@ struct Inner {
     /// When this device last answered each returning member with its
     /// advert.
     last_reply: StdMutex<HashMap<PublicKey, std::time::Instant>>,
+    /// A reply advert is about to go (see [`ADVERT_REPLY_GATHER`]).
+    reply_pending: std::sync::atomic::AtomicBool,
     /// An advert of this run has reached a relay: later ones no longer
     /// say `hello`.
     greeted: std::sync::atomic::AtomicBool,
@@ -308,9 +330,13 @@ struct Inner {
     retry_pending: std::sync::atomic::AtomicBool,
     /// "auth-required" refusals since events last arrived (the backoff).
     auth_retries: std::sync::atomic::AtomicU32,
+    /// Other refusals since events last arrived (their backoff).
+    closed_retries: std::sync::atomic::AtomicU32,
     /// A catch-up is processing its events: the sync point is saved once
     /// at the end.
     batching: std::sync::atomic::AtomicBool,
+    /// The sync point moved since it was last written (see [`FLUSH_EVERY`]).
+    sync_unsaved: std::sync::atomic::AtomicBool,
     /// This device is publishing the commit that makes the mesh private:
     /// it logs in to the mesh's relays already, since a members-only relay
     /// takes the commit only from a logged-in member.
@@ -325,6 +351,18 @@ struct Inner {
 pub struct Device {
     inner: Arc<Inner>,
     tasks: Arc<StdMutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl Device {
+    /// Hold a spawned task until shutdown. Finished ones are dropped here:
+    /// a JoinHandle keeps its task's allocation (sized for the whole
+    /// future) alive, and retries add one every few seconds for as long as
+    /// a relay refuses.
+    fn keep(&self, h: tokio::task::JoinHandle<()>) {
+        let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(h);
+    }
 }
 
 impl std::fmt::Debug for Device {
@@ -513,6 +551,7 @@ impl Device {
             subscribed: StdMutex::new(Vec::new()),
             sync: StdMutex::new(sync),
             last_reply: StdMutex::new(HashMap::new()),
+            reply_pending: std::sync::atomic::AtomicBool::new(false),
             greeted: std::sync::atomic::AtomicBool::new(false),
             join_requests: StdMutex::new(HashMap::new()),
             readmitting: StdMutex::new(HashMap::new()),
@@ -522,7 +561,9 @@ impl Device {
             join_relays: StdMutex::new(join_relays),
             retry_pending: std::sync::atomic::AtomicBool::new(false),
             auth_retries: std::sync::atomic::AtomicU32::new(0),
+            closed_retries: std::sync::atomic::AtomicU32::new(0),
             batching: std::sync::atomic::AtomicBool::new(false),
+            sync_unsaved: std::sync::atomic::AtomicBool::new(false),
             going_private: std::sync::atomic::AtomicBool::new(false),
             catching_up: Mutex::new(()),
         });
@@ -541,6 +582,7 @@ impl Device {
         dev.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
         dev.spawn_advert_ticker();
         dev.spawn_welcome_resender();
+        dev.spawn_flusher();
         Ok(dev)
     }
 
@@ -1009,12 +1051,36 @@ impl Device {
     /// a login that completes while the relay has not answered means it
     /// refused: ask again at once.
     async fn reconcile_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> Result<Vec<Event>, String> {
-        let filter = group_filter(ids).since(Timestamp::from_secs(since));
+        // In windows: a relay builds its side of the set from at most so
+        // many events (khatru: its query limit, newest first), so one
+        // NEG-OPEN over days offline would silently leave out the oldest,
+        // and the sync point would then move past them.
+        // Past a month away the relays have pruned what it missed (and the
+        // device asks for readmission): no window for every six hours
+        // since.
+        let mut out = Vec::new();
+        let mut from = since.max(now().saturating_sub(NEG_HORIZON_SECS));
+        loop {
+            let until = from.saturating_add(NEG_WINDOW_SECS);
+            let last = until >= now();
+            out.extend(self.reconcile_window(relay, ids, from, (!last).then_some(until)).await?);
+            if last {
+                return Ok(out);
+            }
+            from = until + 1;
+        }
+    }
+
+    async fn reconcile_window(&self, relay: &str, ids: &[[u8; 32]], since: u64, until: Option<u64>) -> Result<Vec<Event>, String> {
+        let mut filter = group_filter(ids).since(Timestamp::from_secs(since));
+        if let Some(u) = until {
+            filter = filter.until(Timestamp::from_secs(u));
+        }
         let have: Vec<(EventId, Timestamp)> = {
             let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
             s.items
                 .iter()
-                .filter(|(_, at)| **at >= since)
+                .filter(|(_, at)| **at >= since && until.is_none_or(|u| **at <= u))
                 .filter_map(|(id, at)| EventId::from_hex(id).ok().map(|id| (id, Timestamp::from_secs(*at))))
                 .collect()
         };
@@ -1175,12 +1241,39 @@ impl Device {
         let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
         let capped = created_at.min(now());
         s.since = s.since.max(capped);
-        // Saved even when the sync point stays (the event joined the
-        // remembered ones), but a catch-up saves once at its end, not per
-        // event.
+        // Written by the flusher (the event joined the remembered ones even
+        // when the sync point stays); a catch-up saves once at its end. Lost
+        // on a crash, it costs a longer catch-up, nothing more.
         if !self.inner.batching.load(std::sync::atomic::Ordering::SeqCst) {
-            save_sync(&self.inner.cfg.dir, &s);
+            self.inner.sync_unsaved.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    /// Write what waits for it now: the mesh state after app messages,
+    /// the sync point (otherwise written every minute and on shutdown).
+    pub async fn flush(&self) {
+        if let Err(e) = self.inner.group.lock().await.flush() {
+            tracing::warn!("saving the mesh state: {e}");
+        }
+        if self.inner.sync_unsaved.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            let dir = self.inner.cfg.dir.clone();
+            let _ = tokio::task::spawn_blocking(move || save_sync(&dir, &s)).await;
+        }
+    }
+
+    fn spawn_flusher(&self) {
+        let dev = self.clone();
+        let h = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(FLUSH_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                dev.flush().await;
+            }
+        });
+        self.keep(h);
     }
 
     fn spawn_loop(&self) {
@@ -1189,7 +1282,12 @@ impl Device {
         let h = tokio::spawn(async move {
             while let Some(n) = notes.next().await {
                 match n {
-                    ClientNotification::Event { event, .. } => {
+                    // Live events only: a fetch's results (catch-up pages,
+                    // NIP-77's missing events) come here too, and catch_up
+                    // already processes them, in order.
+                    ClientNotification::Event { subscription_id, event, .. }
+                        if subscription_id.as_str() == SUB_GROUP || subscription_id.as_str() == SUB_INBOX =>
+                    {
                         if let Err(e) = dev.on_event(&event).await {
                             tracing::warn!("event handling: {e}");
                         }
@@ -1203,7 +1301,7 @@ impl Device {
                 }
             }
         });
-        self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+        self.keep(h);
     }
 
     /// A relay this device logs in to closed one of its subscriptions.
@@ -1225,9 +1323,10 @@ impl Device {
             let n = self.inner.auth_retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(4);
             (AUTH_RETRY * 2u32.pow(n)).min(CLOSED_RETRY)
         } else {
-            CLOSED_RETRY
+            let n = self.inner.closed_retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(6);
+            (CLOSED_RETRY * 2u32.pow(n)).min(CLOSED_RETRY_MAX)
         };
-        tracing::debug!(relay, sub, reason, ?wait, "subscription refused; trying again shortly");
+        tracing::debug!(relay, sub, reason, ?wait, "subscription refused; trying again");
         let dev = self.clone();
         let h = tokio::spawn(async move {
             tokio::time::sleep(wait).await;
@@ -1235,7 +1334,7 @@ impl Device {
             dev.subscribe_inbox().await;
             dev.resubscribe_group(true).await;
         });
-        self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+        self.keep(h);
     }
 
     fn spawn_welcome_resender(&self) {
@@ -1248,7 +1347,7 @@ impl Device {
                 dev.check_behind().await;
             }
         });
-        self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+        self.keep(h);
     }
 
     /// Send every owed Welcome that is due (see [`MeshGroup::due_welcomes`]).
@@ -1293,13 +1392,14 @@ impl Device {
                 dev.send_advert().await;
             }
         });
-        self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+        self.keep(h);
     }
 
     async fn on_event(&self, event: &Event) -> Result<(), DeviceError> {
         // Events arrive: the subscriptions work, so a later refusal starts
         // its backoff over.
         self.inner.auth_retries.store(0, std::sync::atomic::Ordering::SeqCst);
+        self.inner.closed_retries.store(0, std::sync::atomic::Ordering::SeqCst);
         if event.kind == Kind::Custom(GROUP_KIND) {
             // Received, whether or not it decrypts: NIP-77 must not name
             // it as missing again.
@@ -1378,6 +1478,14 @@ impl Device {
             {
                 return;
             }
+            // Anyone may send one (a fresh key each time): keep what is
+            // still current, and at most JOIN_REQUESTS_KEEP of those.
+            let now = now();
+            seen.retain(|_, t| now.saturating_sub(*t) <= JOIN_REQUEST_TTL_SECS);
+            if seen.len() >= JOIN_REQUESTS_KEEP {
+                tracing::debug!("join request dropped: too many waiting");
+                return;
+            }
             seen.insert(req.sender, req.created_at);
         }
         let _ = self.inner.events.send(DeviceEvent::JoinRequest { device: req.sender, name: req.name });
@@ -1446,7 +1554,7 @@ impl Device {
             tokio::time::sleep(wait).await;
             dev.readmit(device).await;
         });
-        self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+        self.keep(h);
     }
 
     /// Readmit `device` with its newest key package, unless that package is
@@ -1633,7 +1741,8 @@ impl Device {
 
     async fn on_advert(&self, ev: AppEvent) {
         let device = ev.pubkey;
-        let name = ev.tag("name").map(str::to_string);
+        // Shown in terminals and apps: no escapes, no overrides.
+        let name = ev.tag("name").and_then(crate::clean_name);
         if let Ok(mut r) = self.inner.reachable.lock() {
             if ev.tag("reachable") == Some("1") {
                 r.insert(device);
@@ -1695,9 +1804,17 @@ impl Device {
                 }
                 due
             };
-            if due {
+            // One reply answers every member that needs it (an advert goes
+            // to the whole mesh): a device back from offline sees each
+            // member stale at once, and one reply per member made N
+            // adverts that every member decrypted and saved.
+            if due && !self.inner.reply_pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 let dev = self.clone();
-                tokio::spawn(async move { dev.send_advert().await });
+                tokio::spawn(async move {
+                    tokio::time::sleep(ADVERT_REPLY_GATHER + Duration::from_millis(rand::random::<u64>() % 1000)).await;
+                    dev.inner.reply_pending.store(false, std::sync::atomic::Ordering::SeqCst);
+                    dev.send_advert().await;
+                });
             }
         }
         if !ev.content.is_empty() {
@@ -2190,6 +2307,7 @@ impl Device {
         for h in tasks {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
         }
+        self.flush().await;
         self.inner.streams.close();
         let _ = self.inner.dp.shutdown().await;
         self.inner.client.shutdown().await;

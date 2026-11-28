@@ -384,7 +384,7 @@ pub fn unwrap_join_request(keys: &Keys, gift_wrap: &Event) -> Result<Option<Join
     if rumor.pubkey != unwrapped.sender {
         return bad("rumor author is not the seal signer");
     }
-    let name: String = rumor.content.chars().filter(|c| !c.is_control()).take(64).collect();
+    let name: String = crate::clean_name(&rumor.content).unwrap_or_default();
     let tag = |n: &str| rumor.tags.iter().find(|t| t.as_slice().first().map(String::as_str) == Some(n)).and_then(|t| t.as_slice().get(1).cloned());
     let epoch = tag("epoch").and_then(|e| e.parse::<u64>().ok());
     let fp = tag("branch").and_then(|h| {
