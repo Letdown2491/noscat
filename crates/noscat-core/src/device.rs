@@ -308,7 +308,12 @@ struct Inner {
     /// A reply advert is about to go (see [`ADVERT_REPLY_GATHER`]).
     reply_pending: std::sync::atomic::AtomicBool,
     /// An advert of this run has reached a relay: later ones no longer
-    /// say `hello`.
+    /// say `hello`. Every start says it, short ones too (a CLI command
+    /// with no `up` running, the FFI's `mesh_*` helpers): the replies are
+    /// how a fresh start learns the members' endpoints within a second,
+    /// which a one-shot `send`, `forward` or `shell` needs. The cost is one
+    /// reply advert per member per start (the 2026-11-28 audit; fine at
+    /// today's mesh sizes, see the relay-only idea in the 0.9.0 plan).
     greeted: std::sync::atomic::AtomicBool,
     /// Newest join request time per device, so relays replaying the inbox
     /// do not repeat a prompt.

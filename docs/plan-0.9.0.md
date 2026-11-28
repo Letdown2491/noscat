@@ -78,6 +78,14 @@ relay over FIPS lands in):
 
 Ideas, not decided:
 
+- [ ] Starts that only talk to the relay (`mesh members`, `requests`,
+      `invite`, and the FFI's `mesh_*` helpers when no client runs) could
+      skip `hello`: today every start makes each member send a reply
+      advert that every member decrypts, so the cost grows with the
+      square of the mesh. Fine at a handful of devices; worth a start
+      option in `ClientConfig` if meshes grow to dozens (raised in the
+      2026-11-28 audit).
+
 - [ ] A clipboard access rule, apart from send: today the send group
       covers files, chat and clipboard text alike, and the apps put
       shared text on the clipboard only after the user taps it (raised
