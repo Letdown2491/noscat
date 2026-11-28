@@ -70,7 +70,7 @@ mesh. `join()` alone switches to the code's relays only when it is called,
 after the device has already published at start.
 
 `set_storage_key(Option<[u8; 32]>)` seals the device's secret files
-(`identity.nsec`, `mesh-state.json`) at rest with XChaCha20-Poly1305 from
+(`identity.nsec`, `mesh-state.json`, `mesh-history.json`) at rest with XChaCha20-Poly1305 from
 then on; plain files migrate on their next write. It is process-wide:
 call it once at start, before any client or device-directory helper. The
 apps keep the key in the platform keystore (Android Keystore, the desktop
@@ -296,7 +296,7 @@ same `mesh_dir`), and otherwise run the device just for the call.
 | Function | Contract |
 |---|---|
 | `set_storage_key(key?)` | Seal secret files with this 32-byte key (see `set_storage_key` above). Call first. Throws for a key of the wrong length. |
-| `start_debug_log(path, filter)` | Append noscat's logs at `filter` (a RUST_LOG filter, such as `noscat_core=debug`) to the file at `path`, for diagnosing; phones have no stderr. The first call wins. A new file is owner-only (0600) where modes exist. Call before the client starts to log its start. |
+| `start_debug_log(path, filter)` | Append noscat's logs at `filter` (a RUST_LOG filter, such as `noscat_core=debug`) to the file at `path`, for diagnosing; phones have no stderr. The first call wins. The file is owner-only (0600) where modes exist. Call before the client starts to log its start. |
 | `generate_identity()` | New `Identity { npub, secret_hex }`. |
 | `identity_from_secret(secret)` | Restore from hex or nsec. |
 | `mesh_prepare(dir, owner?, relays?)` | This directory's npub, creating `identity.nsec` if missing. `owner` is unused (kept for call compatibility). |
@@ -397,8 +397,10 @@ to be invited: show a prompt, then `invite(peer)`). New in 0.6: `AccessRequest {
 ## Mesh behavior contracts (both surfaces)
 
 - One device per state directory: `mesh-state.json` (group keys and
-  membership, written 0600 and atomically) and `relay-sync.json` (where
-  the relay subscription resumes). The identity lives wherever
+  membership, written 0600 and atomically), `mesh-history.json` (the
+  rollback snapshots of recent commits, written with each commit; state
+  from 0.7 moves its history there on first open) and `relay-sync.json`
+  (where the relay subscription resumes). The identity lives wherever
   `IdentitySource` says; the CLI and apps keep `identity.nsec` next to
   the state.
 - A mesh is a Marmot group (MLS). Noscat meshes interoperate with

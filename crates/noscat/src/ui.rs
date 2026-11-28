@@ -280,9 +280,19 @@ pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
 /// escapes that could set the clipboard, the title, or fake a status
 /// line) shown as `\u{..}`; newlines and tabs kept.
 fn printable(text: &str) -> String {
+    // Bidi overrides would reorder what follows them on the line.
+    let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     text.chars()
         .flat_map(|c| {
-            if c.is_control() && c != '\n' && c != '\t' { c.escape_unicode().collect::<Vec<_>>() } else { vec![c] }
+            if (c.is_control() && c != '\n' && c != '\t') || bidi(c) {
+                c.escape_unicode().collect::<Vec<_>>()
+            } else if c == '\n' {
+                // A member's text never starts a line of its own: an
+                // indented line cannot pass for one of our `# ` lines.
+                vec!['\n', ' ', ' ']
+            } else {
+                vec![c]
+            }
         })
         .collect()
 }
@@ -291,7 +301,10 @@ fn printable(text: &str) -> String {
 mod printable_tests {
     #[test]
     fn escapes_cannot_reach_the_terminal() {
-        assert_eq!(super::printable("hi\n\tthere"), "hi\n\tthere");
+        assert_eq!(super::printable("hi\n\tthere"), "hi\n  \tthere");
+        // A faked status line stays inside the message.
+        assert_eq!(super::printable("ok\n# ✅ laptop <-> /etc/x"), "ok\n  # ✅ laptop <-> /etc/x");
+        assert_eq!(super::printable("a\u{202e}b"), "a\\u{202e}b");
         assert_eq!(super::printable("a\u{1b}]52;c;Zm9v\u{7}b"), "a\\u{1b}]52;c;Zm9v\\u{7}b");
     }
 }

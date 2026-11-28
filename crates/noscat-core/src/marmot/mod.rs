@@ -112,6 +112,10 @@ const BEHIND_RECENT_SECS: u64 = 10 * 60;
 const BEHIND_WINDOW_SECS: u64 = 30 * 60;
 const UNDECRYPTABLE_KEEP: usize = 64;
 const STATE_FILE: &str = "mesh-state.json";
+/// The rollback snapshots ([`Meta::history`]), kept apart: they are most
+/// of the state and change only with a commit, while the rest is saved
+/// for every few adverts.
+const HISTORY_FILE: &str = "mesh-history.json";
 const STATE_VERSION: u32 = 1;
 
 /// Errors from the mesh group.
@@ -331,7 +335,10 @@ struct Meta {
     epoch_keys: Vec<(u64, String)>,
     /// Routing ids this group has used, newest last.
     routing_ids: Vec<String>,
-    /// Commits inside the rewind horizon, oldest first.
+    /// Commits inside the rewind horizon, oldest first. Saved in
+    /// [`HISTORY_FILE`]; read from the state file only to migrate one
+    /// written before 0.8.0.
+    #[serde(default, skip_serializing)]
     history: Vec<Applied>,
     /// Distinct app-event senders per epoch on the current branch.
     witnesses: BTreeMap<u64, BTreeSet<String>>,
@@ -382,6 +389,70 @@ struct Persisted {
     storage: Dump,
 }
 
+/// [`Persisted`] as written: borrows the meta instead of copying it.
+#[derive(Serialize)]
+struct PersistedRef<'a> {
+    version: u32,
+    meta: &'a Meta,
+    storage: Dump,
+}
+
+#[derive(Serialize)]
+struct HistoryRef<'a> {
+    version: u32,
+    history: &'a [Applied],
+}
+
+#[derive(Deserialize)]
+struct HistoryOwned {
+    version: u32,
+    history: Vec<Applied>,
+}
+
+/// Which history was last handed to a [`Snapshot`]: the parent epoch and
+/// digest of each commit in it.
+type HistoryMark = Vec<(u64, [u8; 32])>;
+
+/// The highest snapshot sequence written, of the state and of the
+/// history, shared by every snapshot of one group so an older one never
+/// lands over a newer one.
+#[derive(Debug, Default)]
+struct Written {
+    state: u64,
+    history: u64,
+}
+
+/// The mesh state serialized for writing ([`MeshGroup::snapshot`]): made
+/// under the group's lock, written (sealed, fsynced) by
+/// [`Snapshot::write`] wherever the caller likes, such as a blocking
+/// thread.
+pub struct Snapshot {
+    seq: u64,
+    state: (PathBuf, Vec<u8>),
+    history: Option<(PathBuf, Vec<u8>)>,
+    written: std::sync::Arc<std::sync::Mutex<Written>>,
+}
+
+impl Snapshot {
+    /// Write it, unless a newer snapshot already was: the history first,
+    /// so a crash in between never leaves state that names commits the
+    /// history lacks (an extra history entry is dropped on open).
+    pub fn write(self) -> Result<(), MeshError> {
+        let mut w = self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((path, bytes)) = &self.history
+            && self.seq > w.history
+        {
+            crate::fsutil::write_secret(path, bytes)?;
+            w.history = self.seq;
+        }
+        if self.seq > w.state {
+            crate::fsutil::write_secret(&self.state.0, &self.state.1)?;
+            w.state = self.seq;
+        }
+        Ok(())
+    }
+}
+
 // ---- the group ---------------------------------------------------------
 
 /// One device's view of its mesh. See the module docs.
@@ -405,6 +476,11 @@ pub struct MeshGroup {
     /// replayed advert or two: the seen set dedups the rest, and MLS
     /// decrypts later messages from an older ratchet state.
     unsaved: std::cell::Cell<bool>,
+    /// Snapshots taken so far (their sequence numbers).
+    seq: std::cell::Cell<u64>,
+    /// The history the newest snapshot carried (`None`: write it next).
+    history_mark: std::cell::RefCell<Option<HistoryMark>>,
+    written: std::sync::Arc<std::sync::Mutex<Written>>,
 }
 
 impl std::fmt::Debug for MeshGroup {
@@ -625,7 +701,19 @@ impl MeshGroup {
             if p.version != STATE_VERSION {
                 return Err(MeshError::State(format!("unsupported state version {}", p.version)));
             }
-            (p.meta, restore(&p.storage)?)
+            let mut meta = p.meta;
+            // The history file, or (state from before 0.8.0) the history
+            // inside the state file, written to its own file next save.
+            let history_path = dir.join(HISTORY_FILE);
+            if history_path.exists() {
+                let h: HistoryOwned = serde_json::from_slice(&crate::fsutil::read_secret(&history_path)?)
+                    .map_err(|e| MeshError::State(e.to_string()))?;
+                if h.version != STATE_VERSION {
+                    return Err(MeshError::State(format!("unsupported history version {}", h.version)));
+                }
+                meta.history = h.history;
+            }
+            (meta, restore(&p.storage)?)
         } else {
             let mut slot = [0u8; 32];
             rand::RngCore::fill_bytes(&mut rand::rng(), &mut slot);
@@ -659,22 +747,68 @@ impl MeshGroup {
             pending: None,
             dirty: false,
             unsaved: std::cell::Cell::new(false),
+            seq: std::cell::Cell::new(0),
+            history_mark: std::cell::RefCell::new(None),
+            written: std::sync::Arc::default(),
         };
+        let mut me = me;
+        // A crash between writing the history and the state can leave a
+        // history entry for a commit the state never reached.
+        if let Some(epoch) = me.epoch() {
+            me.meta.history.retain(|a| a.parent_epoch < epoch);
+        }
         me.save()?;
         Ok(me)
     }
 
     fn save(&self) -> Result<(), MeshError> {
-        let p = Persisted {
+        self.snapshot()?.write()
+    }
+
+    /// Serialize the state for [`Snapshot::write`] (and the history, when
+    /// it changed since the last snapshot). Clears the unsaved mark: on a
+    /// failed write, call [`Self::mark_unsaved`].
+    pub fn snapshot(&self) -> Result<Snapshot, MeshError> {
+        let state = serde_json::to_vec(&PersistedRef {
             version: STATE_VERSION,
-            meta: serde_json::from_value(serde_json::to_value(&self.meta).map_err(|e| MeshError::State(e.to_string()))?)
-                .map_err(|e| MeshError::State(e.to_string()))?,
+            meta: &self.meta,
             storage: dump(&self.provider.storage),
+        })
+        .map_err(|e| MeshError::State(e.to_string()))?;
+        let mark: HistoryMark = self.meta.history.iter().map(|a| (a.parent_epoch, a.digest)).collect();
+        let history = if self.history_mark.borrow().as_ref() == Some(&mark) {
+            None
+        } else {
+            let bytes = serde_json::to_vec(&HistoryRef {
+                version: STATE_VERSION,
+                history: &self.meta.history,
+            })
+            .map_err(|e| MeshError::State(e.to_string()))?;
+            *self.history_mark.borrow_mut() = Some(mark);
+            Some((self.path.with_file_name(HISTORY_FILE), bytes))
         };
-        let bytes = serde_json::to_vec(&p).map_err(|e| MeshError::State(e.to_string()))?;
-        crate::fsutil::write_secret(&self.path, &bytes)?;
+        let seq = self.seq.get() + 1;
+        self.seq.set(seq);
         self.unsaved.set(false);
-        Ok(())
+        Ok(Snapshot {
+            seq,
+            state: (self.path.clone(), state),
+            history,
+            written: self.written.clone(),
+        })
+    }
+
+    /// A snapshot did not reach disk: the next [`Self::flush`] writes
+    /// everything again.
+    pub fn mark_unsaved(&self) {
+        self.unsaved.set(true);
+        *self.history_mark.borrow_mut() = None;
+    }
+
+    /// Whether state is waiting for [`Self::flush`].
+    #[must_use]
+    pub fn has_unsaved(&self) -> bool {
+        self.unsaved.get()
     }
 
     /// Write state that [`MeshGroup::process`] left unsaved (call it now
@@ -2044,6 +2178,14 @@ impl MeshGroup {
             pending: None,
             dirty: false,
             unsaved: std::cell::Cell::new(false),
+            seq: std::cell::Cell::new(0),
+            history_mark: std::cell::RefCell::new(None),
+            // A trial runs on a copy and must never write the real
+            // files: every snapshot of it counts as already written.
+            written: std::sync::Arc::new(std::sync::Mutex::new(Written {
+                state: u64::MAX,
+                history: u64::MAX,
+            })),
         };
         trial.reload()?;
         trial.note_epoch()?;
