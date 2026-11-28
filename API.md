@@ -54,6 +54,7 @@ pub struct ClientConfig {
     pub max_incoming_bytes: Option<u64>,       // None = MAX_INCOMING_BYTES (64 GiB)
     pub static_peers: Vec<(String, SocketAddr)>, // known addresses (npub or hex)
     pub stun_servers: Option<Vec<String>>,     // None = data plane defaults
+    pub proxy_port: Option<u16>,               // services proxy on 127.0.0.1; None = DEFAULT_PROXY_PORT (7080), Some(0) = any free port (new in 0.8.0)
 }
 ```
 
@@ -87,7 +88,9 @@ Also exported: `parse_pairing_target(&str)` (a QR's `noscat:` URI, a bare
 npub or hex key to a public key; what the join screens use to validate
 input), `parse_pairing_relays(&str)` and `pairing_uri(npub, relays)` (a
 private mesh's relay hints in a pairing URI), `DEFAULT_RELAYS` / `default_relays()`, `MAX_INCOMING_BYTES`
-(64 GiB) and `DEFAULT_LISTEN_PORT` (41641, used when reachable).
+(64 GiB) and `DEFAULT_LISTEN_PORT` (41641, used when reachable). New in
+0.8.0: `Service { name, port, kind }`, `ServiceKind { Web, Tcp }` and
+`DEFAULT_PROXY_PORT` (7080).
 
 `Client::start(config) -> Result<Client, ClientError>` starts the device
 right away (relay connections, key package, data plane). It blocks for a
@@ -110,7 +113,7 @@ Mesh:
 | `device_name()` | `String` | This device's name, as members see it. |
 | `set_device_name(name)` | `()` | Rename; blocks until the advert carrying it is published, so members see it within seconds. Blank is ignored. The caller saves the name for the next start (config `device_name`). |
 | `create_mesh(name)` | `()` | New mesh with this device as the only member. |
-| `invite(target)` | `Invited` | Add a device (npub or `noscat:` URI). The device must be running or waiting in `join`. Once this returns the device is a member. `Invited { welcome_accepted }`: whether a relay also took its invitation (the Welcome). When `false`, say "added, invitation not delivered yet": the Welcome is resent in the background (wrapped afresh each time) while a client runs for this directory, until the device shows up or a week passes, and `Member::state` is `Pending` meanwhile. A relay accepting it is not proof of delivery either, so it is resent (more slowly) until the device is seen. A used key package (one an earlier Add consumed) is refused; with nothing else to use, the error says the device must publish a fresh one (`noscat join`). (New in 0.7.0; was `()`.) With none of the mesh's relays reachable it fails within about 10 seconds with an error starting "no relay reachable" (new in 0.8.0): show it as is, the device is cut off from the relays, not the invitee at fault. |
+| `invite(target)` | `Invited` | Add a device (npub or `noscat:` URI). The device must be running or waiting in `join`. Once this returns the device is a member. `Invited { welcome_accepted }`: whether a relay also took its invitation (the Welcome). When `false`, say "added, invitation not delivered yet": the Welcome is resent in the background (wrapped afresh each time) while a client runs for this directory, until the device shows up or a week passes, and `Member::state` is `Pending` meanwhile. A relay accepting it is not proof of delivery either, so it is resent (more slowly) until the device is seen. A used key package (one an earlier Add consumed) is refused; with nothing else to use, the error says the device must publish a fresh one (`noscat join`). (New in 0.7.0; was `()`.) With none of the mesh's relays reachable it fails with an error starting "no relay reachable" (new in 0.8.0): within about 10 seconds, or after the 15 second publish wait when a relay still looked connected (nothing had been sent on it since the network went away): show it as is, the device is cut off from the relays, not the invitee at fault. |
 | `join(inviter, timeout)` | `()` | Wait for the inviter's invitation and join. The scanned QR (the inviter) is the trust anchor: invitations from anyone else are ignored. Pass the scanned code whole: when it names relays (`?relay=`, a private mesh's), the join goes through them alone, logged in (NIP-42). A device the mesh still lists (reinstalled with the same identity, or it never got its invitation) joins the same way: the inviter readmits it (new in 0.8.0; before, nothing happened and invite refused it as already a member). |
 | `mesh_relays()` / `is_private()` | `Vec<String>` / `bool` | The mesh's relays; whether it is private. |
 | `set_mesh_relays(relays)` | `()` | Replace the mesh's relays (1 to 16 `wss://` URLs). Every member moves to the new list. |
@@ -119,7 +122,7 @@ Mesh:
 | `pairing_uri()` | `String` | What the pairing QR shows: `noscat:<npub>`, plus `?relay=` for each of a private mesh's relays. |
 | `remove(target)` | `()` | Remove a member. Every member is an admin and may do this. Fails with "no relay reachable ..." when none of the mesh's relays is (see `invite`); so do `leave`, `set_mesh_relays`, `set_private` and `set_mesh_stun`, which commit too (new in 0.8.0). |
 | `leave(timeout)` | `()` | Leave; waits for another member to commit it. With none in time it forgets the mesh locally anyway: the request stays on the relays and the next member to come online completes it. The last member just forgets the mesh. When there is nothing to leave, the error message contains "this device is not in a mesh". |
-| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state`. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: offer to remove it and invite it again). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
+| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state, services`. `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: offer to remove it and invite it again). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
 | `member_age_secs(npub)` / `member_online(npub)` | `Option<u64>` / `bool` | Presence from adverts (sent every 2 minutes, fresh for 10). |
 | `join_requests()` | `Vec<JoinRequest>` | `npub, name, age_secs`: devices that asked to join in the last 15 minutes and are not members yet, oldest first. Read from the relays, so a process started after the request (a CLI next to a service) sees it too; the `JoinRequest` event is the live signal. Invite one with `invite(npub)`. Not in the FFI (the apps use the event). |
 | `network_changed()` | `()` | Re-check paths after a network switch. Apps call it when the platform reports a new default network (Wi-Fi to cellular and back): without it, paths through the old address take minutes to time out. |
@@ -172,7 +175,8 @@ Receiving:
 | `up(out_dir, bridge_to)` | `SocketAddr` | Accept files into `out_dir`; bridge default-service streams to `bridge_to` when set. Emits `Listening`. |
 | `receive_file(out_dir)` | `()` | Accept files into `out_dir` without touching the bridge. |
 | `expose(to)` | `SocketAddr` | Bridge default-service streams to the TCP service `to`. Emits `Listening`. |
-| `serve_port(port, enabled)` | `()` | Let members forward to `127.0.0.1:port` here by number. |
+| `serve_port(port, enabled)` | `()` | A quick expose: members may forward to `127.0.0.1:port` here by number while this client runs. Since 0.8.0 it is announced as a web service named by the number. Not saved. |
+| `served_ports()` | `Vec<u16>` | The quick exposes running (new in 0.8.0). |
 | `serve_stdio()` | `()` | Netcat mode: bridge the first default-service stream to stdio. Blocks. |
 
 Sending:
@@ -185,8 +189,30 @@ Sending:
 | `cancel_transfer(target, path)` | `bool` | The receiver keeps its partial for a resume. |
 | `send_chat(target, text)` / `send_clipboard(target, text)` | `()` | Delivery is `ChatDelivered` or `ChatFailed`. Text up to 64 KiB. A send that fails on an existing connection is tried once more on a fresh one. Never resent automatically after `ChatFailed` (the member may have it already); apps offer a manual retry. |
 | `forward(target, local)` | `u64` | Listen on `local`; each TCP connection goes to the member's default service. |
-| `forward_port(target, local, remote_port)` | `u64` | Same, to a port the member serves (`serve_port`). |
+| `forward_port(target, local, remote_port)` | `u64` | Same, to a port the member serves (one of its services, or a quick expose). How the apps reach a member's TCP service. |
 | `list_forwards()` / `cancel_forward(id)` | `Vec<ForwardInfo>` / `bool` | `ForwardInfo { id, target, local, remote_port }` (`remote_port` 0 = default service). `cancel_forward` is confirmed by `ForwardStopped`. |
+
+Services (new in 0.8.0, #21). A service is a port on this device's
+loopback with a name; members see it in this device's adverts and reach
+it by port number, as the services access group allows. The proxy, which
+`up` and `expose` start (never one-shot commands), serves members' web
+services to this machine's browsers at `*.localhost` URLs.
+
+| Method | Returns | Contract |
+|---|---|---|
+| `services()` | `Vec<Service>` | This device's saved services (`services.json` in the state directory, sealed like the rest), in the order added. |
+| `add_service(service)` | `()` | Save and announce (the advert goes out now). The same name again replaces it. `ClientError::Invalid` with a message for people: a name that is not a DNS label (lowercase letters, digits, `-`, at most 63) or is only digits (those name quick exposes), port 0, a port another saved service has, more than 32. |
+| `remove_service(name)` | `bool` | `false` when there was none by that name. |
+| `mesh_services()` | `Vec<MeshService>` | Every member's services, this device's included, members in roster order: `npub, member_name, this_device, online, service, url`. `url`: `http://<service>.<device>.localhost:<proxy port>`; for a quick expose whose port is free here `http://<device>.localhost:<port>`; for this device's own `http://localhost:<port>`; `None` for a TCP service (use `forward_port`) and while the proxy is not running. `<device>` is the member's name made a URL label (`Pixel 9a` is `pixel-9a`), with a dash and three npub characters after the first of two members whose names give the same label; the npub always works too. Read it again on `ServicesChanged`. An offline member's services stay listed: show them as offline. |
+| `proxy_port()` | `Option<u16>` | The proxy's port once running. A port in use leaves it off, with a `Stopped { what: "services proxy" }` event; the client runs on. |
+
+The proxy routes each connection by the `Host` of its first request and
+passes `Host` on unchanged. It refuses any request (every one on a
+connection, not only the first) whose `Origin` or `Referer` is not a
+`*.localhost` URL, so web sites cannot reach members' services; other
+users of the machine can, as with a forward. An unknown name gets a page
+listing the services; a device's old URL name redirects to its new one
+for 30 days after a rename.
 
 Scope: only members of this device's mesh can reach it or be reached.
 Streams from anyone else never get past the data plane. A device that is
@@ -216,6 +242,7 @@ Peers are bech32 npubs.
 | `MeshJoined` | `name` | This device is in a mesh now (created or joined). |
 | `Roster` | `members` | The member list changed; `members` is in `members()` order. |
 | `MemberSeen` | `peer, name` | A member's advert arrived. |
+| `ServicesChanged` | | A member's services changed, or the name of one that has some (so its URLs), or the roster: read `mesh_services()` again. New in 0.8.0. |
 | `MeshChangeUndone` | | A membership change of ours lost a race with another member's; retry it. |
 | `MeshLeft` | | Removed, or left. |
 | `JoinRequest` | `peer, name` | A device that scanned this device's QR (or otherwise knows its npub) asks to be invited: prompt, then `invite(peer)`. Only while in a mesh; at most once per request. |
@@ -239,7 +266,9 @@ Delivery contracts:
 
 ### Errors
 
-`ClientError`: `Identity(String) | Mesh(String) | Io(io::Error) | Stream(String) | Busy(PathBuf)`.
+`ClientError`: `Identity(String) | Mesh(String) | Io(io::Error) | Stream(String) | Busy(PathBuf) | Invalid(String)`.
+`Invalid` (new in 0.8.0): an argument was refused (a bad service name, a
+taken port); its message says why, for people.
 Match on the variant, show the display string. `Busy` means another
 client holds the state directory.
 
@@ -314,6 +343,15 @@ New in 0.7.0: `invite(npub)` returns `Boolean` (a relay accepted the
 invitation; `false` = added, invitation not delivered yet, resent in the
 background), and `MeshMember` gains `state: MemberState`.
 
+New in 0.8.0 (services): `MeshMember` gains `services: List<Service>`;
+records `Service { name, port, kind }` and `MeshService { npub,
+memberName?, thisDevice, online, service, url? }`, enum `ServiceKind {
+Web, Tcp }`; `services()`, `addService(service)` and `removeService(name)`
+(both blocking: they publish an advert), `meshServices()`, `proxyPort()`,
+and `forwardPort(target, localPort, remotePort)` (a member's TCP
+service). The proxy runs on 7080 once `up` is called; the FFI config has
+no port setting yet.
+
 Threading contract (the Android app's rules 5 and 6, restated because they
 are the ones apps keep violating):
 
@@ -334,7 +372,8 @@ to be invited: show a prompt, then `invite(peer)`). New in 0.6: `AccessRequest {
 `AccessResolved { id, peer, group, outcome }`, `TerminalWaiting { peer }`,
 `TerminalOpened { id, peer }`, `TerminalClosed { id, peer, secs, error? }`,
 `TerminalOutput { session, data: ByteArray }` and
-`TerminalExited { session, code?, error? }`, as in Rust.
+`TerminalExited { session, code?, error? }`, as in Rust. New in 0.8.0:
+`ServicesChanged`.
 
 ---
 

@@ -30,33 +30,43 @@ it as a secure context, so there is no DNS and no certificate. The
 loopback leg is plain HTTP that never leaves the machine; the leg to the
 member is the existing forward path, end to end encrypted.
 
-- [ ] **Named, saved services**: `noscat expose add <name> <port>
+- [x] **Named, saved services**: `noscat expose add <name> <port>
       [--tcp]`, `expose list`, `expose remove <name>`, saved in the device
       directory and edited by the apps through the client API. A service is
       on the member itself (a port on its loopback); no LAN targets for
       now. `--tcp` marks a service a browser cannot use (SSH, a
-      database).
-- [ ] **Quick, temporary exposes**: `noscat expose <port>` exposes a port
+      database). As built: `services.json`, sealed like the rest of the
+      device directory; `expose list` also shows every member's services
+      with their URLs; the old `expose --to` stays hidden for one release.
+- [x] **Quick, temporary exposes**: `noscat expose <port>` exposes a port
       while the command runs, named by its number, and is gone when it
       stops (a dev server). `up --serve-port` becomes a hidden alias for
       one release, then goes.
-- [ ] **Announced in adverts**: the advert gains a services field (name,
+- [x] **Announced in adverts**: the advert gains a services field (name,
       port, kind). Check first that 0.7 ignores an unknown advert field;
       spec change in `docs/nip-noscat.md`. Every member sees the names;
-      the services access group still decides who may connect.
-- [ ] **The proxy**, on every member while a client runs (CLI `up`, both
+      the services access group still decides who may connect. As built:
+      a `["service", name, port, kind]` tag per service (0.7 reads only
+      the tags it knows, so it ignores them), spec "Services" under
+      Adverts.
+- [x] **The proxy**, on every member while a client runs (CLI `up`, both
       apps): one listener on `127.0.0.1:7080` (configurable) for named
       services, `http://<service>.<device>.localhost:7080`, and a listener
       on each announced port number for `http://<device>.localhost:<port>`
       (the dev server case), falling back to the 7080 form when that local
       port is taken. Always 7080, never port 80: ports below 1024 need
-      root on Linux, the BSDs and Android.
-- [ ] **Routing per connection**: read the `Host` of a connection's first
+      root on Linux, the BSDs and Android. As built: `up` and `expose`
+      start it (never one-shot commands); `--proxy-port`, and
+      `ClientConfig::proxy_port`.
+- [x] **Routing per connection**: read the `Host` of a connection's first
       request, pick the member and service, then splice bytes like
       `forward` (browsers keep a connection per host name, and WebSockets
       keep working). `Host` reaches the service unchanged. An unknown name
-      gets a page listing the known ones.
-- [ ] **Device names in URLs**: the member's current name, lowercased,
+      gets a page listing the known ones. As built: requests are framed
+      on the way in (Content-Length, chunked, raw after an Upgrade) so the
+      Origin check below runs on every request of a kept-alive
+      connection, not just the first; responses pass untouched.
+- [x] **Device names in URLs**: the member's current name, lowercased,
       anything but a letter or digit turned into `-`, repeats merged, at
       most 63 characters ("Pixel 9a" is `pixel-9a`, "Noscat VPS"
       `noscat-vps`). Read from the roster at each connection, so a rename
@@ -64,21 +74,26 @@ member is the existing forward path, end to end encrypted.
       Two members with the same name: the second in roster order gets a
       short tag from its key (`pixel-9a-x7k`). The npub (63 characters,
       one DNS label) always works as a name that never changes.
-- [ ] **Web pages cannot use it**: refuse a request whose `Origin` or
+- [x] **Web pages cannot use it**: refuse a request whose `Origin` or
       `Referer` is not a `*.localhost` URL, so a site in the same browser
       cannot send requests to a member's service. Other users on the same
       machine can still connect to the loopback listener, as with
       `forward`; documented.
-- [ ] **Client and FFI API** (API.md in the same commit): this device's
+- [x] **Client and FFI API** (API.md in the same commit): this device's
       saved services (list, add, remove), quick exposes, every member's
       announced services with the URL that works on this device, and an
       event when either list changes. The proxy runs with the client, so
-      the apps get it without starting anything.
+      the apps get it without starting anything. As built:
+      `services`/`add_service`/`remove_service`, `serve_port` (now
+      announced) and `served_ports`, `mesh_services` (`MeshService` with
+      its URL), `proxy_port`, `Event::ServicesChanged`,
+      `ClientError::Invalid`; the FFI adds `forward_port` for TCP
+      services. Tested end to end in `noscat-client/tests/services.rs`.
 
 Apps (both replace today's Services tab, which is built around a single
 expose target and the port forwards):
 
-- [ ] **Desktop**: the Services tab becomes two lists. "On this device":
+- [x] **Desktop**: the Services tab becomes two lists. "On this device":
       this device's services (name, port, web or TCP), add and remove,
       plus any quick exposes running. Exposing no longer switches the app
       into an expose mode with a Stop button: services are served whenever
@@ -86,23 +101,28 @@ expose target and the port forwards):
       member, with Open (in the default browser) and Copy URL for web
       services and Forward to a local port for TCP ones. Port forwards
       stay, under the TCP services. Each member's card in Devices shows
-      its services too.
-- [ ] **Android**: the Services tab shows "In the mesh" as on the
+      its services too. (As built: the desktop starts no quick exposes, so
+      "On this device" lists the saved services; `expose` mode and
+      `RunMode::Expose` are gone. A URL naming an unnamed member by its
+      npub opens but is not shown, per the apps' no-npub rule.)
+- [x] **Android**: the Services tab shows "In the mesh" as on the
       desktop: Open hands the URL to the browser (the proxy runs in the
       app's foreground service, so it works while the app runs), Copy URL,
       Forward for TCP. Members' cards show their services. The phone
       offering services itself stays out of 0.8.0 (it rarely runs one;
       Termux users have the CLI).
-- [ ] Both apps: a rename or a member leaving updates the lists live
+- [x] Both apps: a rename or a member leaving updates the lists live
       (the event above); a service whose member is offline shows as such
       instead of disappearing.
 - [ ] **Spike first**: `*.localhost` (subdomains included) in Chrome,
       Firefox, Safari and Edge on each platform, and in Chrome and Firefox
       on Android; Vite's host check and live reload through the proxy.
       Document the fallback where a browser does not resolve it.
-- [ ] Netrig: a member's HTTP service through the proxy by name and by
+- [x] Netrig: a member's HTTP service through the proxy by name and by
       port, a WebSocket through it, a rename, an unknown name, and a
-      request from another origin refused.
+      request from another origin refused. (`run.sh island services`; the
+      WebSocket is an upgraded connection echoing raw bytes, which the
+      proxy treats the same way.)
 
 Later, not 0.8.0: the desktop app offering to expose a port it sees a
 local dev server open; LAN targets (a router behind a member).
@@ -125,7 +145,10 @@ relays through the mesh in 0.10.0 (`docs/plan-0.10.0.md`, phase 4).
       commit (invite, remove, leave, relays, private, STUN) first waits up
       to 10 s for one of the mesh's relays and fails with
       `DeviceError::NoRelay` ("no relay reachable (...)") instead of a
-      misleading "no key package" or a 15 s publish timeout. The apps show
+      misleading "no key package" or a vague publish timeout. A relay
+      whose connection still looks up (nothing sent on it since the
+      split) is only found out by the publish timing out; that failure
+      is reported as `NoRelay` too (netrig caught it). The apps show
       the client's error text as is, so neither needed a change.
 - [x] Test in the netns rig: four devices, split into two islands, the
       online island adds a device and removes one; on heal the offline

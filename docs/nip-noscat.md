@@ -301,7 +301,7 @@ application message whose inner event is:
 |---|---|
 | kind | `21195` |
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
-| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts |
+| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below) |
 
 A member is online while its latest advert is under 10 minutes old.
 Members feed the FIPS advert to their data plane; it is how they learn
@@ -315,6 +315,34 @@ advert at once instead of at its next tick: always for `hello` (answers
 never carry it, so it cannot echo), and for the second case at most once
 per 10 seconds per member. Devices that predate `hello` ignore it, and only answer the
 second case.
+
+### Services
+
+A device may offer services: TCP ports on its own loopback that members
+reach through the forward protocol by port number (see Forward), each with
+a name. Its adverts list them, one tag each, at most 32:
+
+| Element | Value |
+|---|---|
+| name | a DNS label: 1 to 63 of `a-z`, `0-9` and `-`, not starting or ending with `-`; unique in the advert. A name of only digits is a quick expose of the port with that number |
+| port | the port, decimal, 1 to 65535 |
+| kind | `web` (HTTP: members may open it in a browser) or `tcp` (anything else: members forward a local port to it). An unknown kind is taken as `tcp` |
+
+Receivers drop malformed tags and later tags repeating a name. The list
+is a description, not a permission: the offering device still decides
+per stream who may connect (in Noscat, its services access group).
+Devices before 0.8.0 ignore the tag.
+
+Noscat gives members' web services browser URLs on each device: a proxy on
+`127.0.0.1:7080` routes `http://<service>.<device>.localhost:7080` by the
+request's `Host` (browsers resolve `*.localhost` to loopback themselves,
+RFC 6761), and a quick expose is also served at
+`http://<device>.localhost:<port>` where that port is free. `<device>` is
+the member's name made a DNS label (lowercase letters and digits, every
+other run of characters one `-`, at most 63), with a dash and three
+characters of its npub after the first when two members' names give the
+same label; the npub itself always works. These URLs are local to each
+device and not part of the protocol.
 
 ## Data plane
 
@@ -407,8 +435,8 @@ then raw bytes both ways until either side finishes
 
 Port `0` is the member's default service, whatever it chose to expose.
 Any other port is `127.0.0.1:<port>` on the member and is refused unless
-the member serves that port. Receivers MUST NOT bridge to ports they did
-not explicitly serve.
+the member serves that port (one of its services, see Services).
+Receivers MUST NOT bridge to ports they did not explicitly serve.
 
 ### Terminal (tag 4)
 
@@ -478,6 +506,11 @@ noscat:<npub>?relay=<url>&relay=<url>
   wraps, and which `h` routing ids it follows. They do not learn group
   membership, names or endpoints.
 - Endpoints (IP addresses) are visible to other members only.
+- Noscat's services proxy listens on loopback, so other users of the same
+  machine can reach members' web services through it, as they can a
+  forward. Web pages in the device's browsers cannot use it: it refuses
+  every request whose `Origin` or `Referer` is not a `*.localhost` URL,
+  checking each request on a connection, not only the first.
 - Each device keeps its group state in one file written atomically with
   owner-only permissions. Anyone who reads it can act as that device.
 - A member can do to a device only what that device's access rules

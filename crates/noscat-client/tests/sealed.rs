@@ -18,6 +18,7 @@ fn config(dir: &PathBuf, relay: &str) -> ClientConfig {
         mesh_dir: Some(dir.clone()),
         lan_discovery: false,
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     }
 }

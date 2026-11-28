@@ -612,16 +612,32 @@ async fn a_member_that_fell_behind_is_readmitted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_island_cannot_change_membership() {
     logs();
-    let relay = LocalRelay::new(RelayBuilder::default());
-    relay.run().await.unwrap();
-    let url = relay.url().await.to_string();
+    // The relay runs on a runtime of its own, so stopping it ends every
+    // connection: `LocalRelay::shutdown` only wakes the connection tasks
+    // waiting at that moment, and one busy with a message keeps serving.
+    let (url_tx, url_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+    let relay_thread = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let relay = rt.block_on(async {
+            let relay = LocalRelay::new(RelayBuilder::default());
+            relay.run().await.unwrap();
+            relay
+        });
+        url_tx.send(rt.block_on(relay.url()).to_string()).unwrap();
+        let _ = stop_rx.recv();
+        drop(relay);
+        rt.shutdown_timeout(Duration::from_secs(1));
+    });
+    let url = url_rx.recv().unwrap();
     let (na, nb, nx) = (node("ia"), node("ib"), node("ix"));
     let all = [&na, &nb, &nx];
     let a = start(&na, "alpha", &url, &all).await;
     let b = start(&nb, "bravo", &url, &all).await;
     a.create("home").await.unwrap();
     invite_and_join(&a, &b).await;
-    relay.shutdown();
+    stop_tx.send(()).unwrap();
+    tokio::task::spawn_blocking(move || relay_thread.join().unwrap()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let t0 = std::time::Instant::now();

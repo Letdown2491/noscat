@@ -231,17 +231,38 @@ Received files go to `~/Downloads` (`up --out <dir>` changes it).
 A member's *default service* is whatever it exposes:
 
 ```
-noscat up --to 127.0.0.1:22                # or: noscat expose --to 127.0.0.1:22
+noscat up --to 127.0.0.1:22
 noscat forward <npub> --port 2222          # on another member; then: ssh -p 2222 localhost
 ```
 
-A member can also allow specific local ports, which others reach by
-number:
+### Services
+
+A member offers local ports by name; members' browsers open web services
+at `*.localhost` URLs while their `noscat up` runs (no DNS, no
+certificate: browsers send `*.localhost` to their own machine, and the
+proxy there carries it to the member, end to end encrypted):
 
 ```
-noscat up --serve-port 8080
-noscat forward <npub> --port 9000 --remote-port 8080
+noscat expose add grafana 3000             # on "Home Server"; saved
+noscat expose add db 5432 --tcp            # not for browsers
+noscat expose 5173                         # a quick expose, until Ctrl-C (a dev server)
+noscat expose list                         # this device's, then every member's with its URL
+noscat expose remove db
 ```
+
+On another member running `noscat up`, open
+`http://grafana.home-server.localhost:7080` (`http://localhost:7080` lists
+them all; `--proxy-port` moves it). A quick expose also opens at
+`http://home-server.localhost:5173` when that port is free there. A TCP
+service is forwarded instead:
+
+```
+noscat forward <npub> --port 15432 --remote-port 5432
+```
+
+Who may connect is the member's services access group (`noscat access`).
+The proxy refuses requests from other web sites; other users of the same
+machine can reach it, as they can a forward.
 
 ### Netcat mode
 

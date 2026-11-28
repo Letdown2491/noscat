@@ -40,6 +40,7 @@ use crate::marmot::{
     MeshGroup, Outgoing, RELAY_LIST_KIND,
 };
 use crate::relay::{self, Presence};
+use crate::services::Service;
 use crate::streams::{Streams, StreamsError};
 
 /// How often a device re-sends its advert to the group. Well inside
@@ -182,6 +183,9 @@ pub struct MemberStatus {
     /// Its latest advert offers control (a terminal); whether this device
     /// may use it is the member's decision.
     pub control: bool,
+    /// The services its latest advert names (for this device, what it
+    /// offers); whether this device may connect is the member's decision.
+    pub services: Vec<Service>,
     /// Whether it has shown up since it was added.
     pub state: MemberState,
 }
@@ -206,6 +210,10 @@ pub enum DeviceEvent {
     Roster(Vec<PublicKey>),
     /// A member's advert arrived (presence and name).
     Advert { device: PublicKey, name: Option<String> },
+    /// The services a member's advert names changed, or the name of a
+    /// member that has some (its services' URLs change with it). This
+    /// device's own list changing ([`Device::set_offered_services`]) too.
+    Services { device: PublicKey },
     /// An app event of another kind from a member.
     App(AppEvent),
     /// One of this device's own commits lost a race and was undone; the
@@ -266,6 +274,10 @@ struct Inner {
     controls: StdMutex<std::collections::HashSet<PublicKey>>,
     /// This device offers control (set by its client).
     control_offered: std::sync::atomic::AtomicBool,
+    /// Services named in members' latest adverts.
+    services: StdMutex<HashMap<PublicKey, Vec<Service>>>,
+    /// The services this device offers (set by its client).
+    offered: StdMutex<Vec<Service>>,
     /// Accept a Welcome only from this device (set by [`Device::join`]).
     expected_inviter: StdMutex<Option<PublicKey>>,
     subscribed: StdMutex<Vec<[u8; 32]>>,
@@ -348,16 +360,32 @@ async fn publish_one(client: &Client, event: &Event, relay_url: &str) -> Result<
             Err(e) => e.to_string(),
         };
         relay::note_relay_failure(relay_url, &err);
-        let lower = err.to_lowercase();
-        let unconnected = ["not connected", "disconnected", "terminated", "not ready", "connection", "closed"]
-            .iter()
-            .any(|w| lower.contains(w));
-        if !unconnected {
+        if !unconnected(&err) {
             return Err(err);
         }
         last = err;
     }
     Err(last)
+}
+
+/// A publish error that says the relay was not reached (no connection, or
+/// no answer), as opposed to a relay that answered and refused.
+fn unconnected(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    ["not connected", "disconnected", "terminated", "not ready", "connection", "closed"].iter().any(|w| lower.contains(w))
+}
+
+/// Whether a failed publish reached no relay at all: every relay's error
+/// (`<relay>: <error>`, joined by `; `) is a missing connection or a
+/// timeout, or none answered in time.
+fn reached_no_relay(e: &DeviceError) -> bool {
+    let DeviceError::Publish(msg) = e else { return false };
+    msg == "no relay answered in time"
+        || msg == "no relays"
+        || msg.split("; ").all(|part| {
+            let err = part.rsplit_once(": ").map_or(part, |(_, e)| e);
+            unconnected(err) || err.to_lowercase().contains("timeout") || err.to_lowercase().contains("timed out")
+        })
 }
 
 /// Normal form of a relay URL for comparisons (nostr-sdk adds a slash).
@@ -478,6 +506,8 @@ impl Device {
             my_name: StdMutex::new(my_name),
             reachable: StdMutex::new(std::collections::HashSet::new()),
             controls: StdMutex::new(std::collections::HashSet::new()),
+            services: StdMutex::new(HashMap::new()),
+            offered: StdMutex::new(Vec::new()),
             control_offered: std::sync::atomic::AtomicBool::new(false),
             expected_inviter: StdMutex::new(None),
             subscribed: StdMutex::new(Vec::new()),
@@ -553,6 +583,8 @@ impl Device {
         let names = self.inner.names.lock().map(|n| n.clone()).unwrap_or_default();
         let reachable = self.inner.reachable.lock().map(|r| r.clone()).unwrap_or_default();
         let controls = self.inner.controls.lock().map(|r| r.clone()).unwrap_or_default();
+        let services = self.inner.services.lock().map(|s| s.clone()).unwrap_or_default();
+        let offered = self.offered_services();
         infos
             .into_iter()
             .map(|m| {
@@ -571,6 +603,11 @@ impl Device {
                     last_seen_secs: if m.this_device { Some(0) } else { self.inner.presence.age_secs(&hex) },
                     reachable: if m.this_device { self.is_reachable() } else { reachable.contains(&m.device) },
                     control: if m.this_device { self.control_offered() } else { controls.contains(&m.device) },
+                    services: if m.this_device {
+                        offered.clone()
+                    } else {
+                        services.get(&m.device).cloned().unwrap_or_default()
+                    },
                     state: m.state,
                 }
             })
@@ -1606,10 +1643,26 @@ impl Device {
                 r.remove(&device);
             }
         }
+        let offered = crate::services::from_tags(ev.tags.iter());
+        let mut services_changed = false;
+        if let Ok(mut s) = self.inner.services.lock() {
+            let before = s.get(&device).cloned().unwrap_or_default();
+            services_changed = before != offered;
+            if offered.is_empty() {
+                s.remove(&device);
+            } else {
+                s.insert(device, offered.clone());
+            }
+        }
         if let Some(n) = &name {
             if let Ok(mut names) = self.inner.names.lock() {
-                names.insert(device, n.clone());
+                if names.insert(device, n.clone()).as_ref() != Some(n) && !offered.is_empty() {
+                    services_changed = true;
+                }
             }
+        }
+        if services_changed {
+            let _ = self.inner.events.send(DeviceEvent::Services { device });
         }
         // A member that just started (its first advert says `hello`), or
         // that we have not heard from lately (back from offline), needs our
@@ -1690,6 +1743,29 @@ impl Device {
         }
     }
 
+    /// The services this device offers, as its advert names them.
+    #[must_use]
+    pub fn offered_services(&self) -> Vec<Service> {
+        self.inner.offered.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
+    /// Offer these services (at most [`crate::services::MAX_SERVICES`] are
+    /// announced): members learn them from the next advert, sent now when
+    /// the list changed. Serving them is the client's job.
+    pub async fn set_offered_services(&self, services: Vec<Service>) {
+        let changed = match self.inner.offered.lock() {
+            Ok(mut o) if *o != services => {
+                *o = services;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            let _ = self.inner.events.send(DeviceEvent::Services { device: self.inner.identity.public_key() });
+            self.send_advert().await;
+        }
+    }
+
     /// Whether this device runs reachable from the internet.
     fn is_reachable(&self) -> bool {
         matches!(self.inner.cfg.dataplane.reachability, crate::dataplane::Reachability::Public { .. })
@@ -1732,7 +1808,14 @@ impl Device {
             if !g.in_mesh() {
                 return;
             }
-            g.send_advert(advert.as_deref(), &self.name(), self.is_reachable(), self.control_offered(), hello)
+            g.send_advert(
+                advert.as_deref(),
+                &self.name(),
+                self.is_reachable(),
+                self.control_offered(),
+                hello,
+                &self.offered_services(),
+            )
         };
         match ev {
             Ok(ev) => {
@@ -1767,6 +1850,12 @@ impl Device {
         let relays = self.all_relays().await;
         if let Err(e) = self.publish(&out.commit, &relays).await {
             self.inner.group.lock().await.abandon()?;
+            // A relay that still looked connected (nothing sent on it since
+            // the network went away) times out instead of failing at once:
+            // the same island, found out later.
+            if reached_no_relay(&e) {
+                return Err(DeviceError::NoRelay(relays.join(", ")));
+            }
             return Err(e);
         }
         let changes = self.inner.group.lock().await.confirm()?;
@@ -2104,7 +2193,18 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
-    use super::effective_stun;
+    use super::{DeviceError, effective_stun, reached_no_relay};
+
+    #[test]
+    fn a_publish_that_reached_no_relay_is_told_from_a_refusal() {
+        let p = |m: &str| DeviceError::Publish(m.into());
+        assert!(reached_no_relay(&p("ws://r1:7777: timeout")));
+        assert!(reached_no_relay(&p("ws://r1:7777: relay not connected; wss://r2.example: timed out")));
+        assert!(reached_no_relay(&p("no relay answered in time")));
+        assert!(!reached_no_relay(&p("ws://r1:7777: timeout; wss://r2.example: blocked: not a member")));
+        assert!(!reached_no_relay(&p("wss://r2.example: auth-required: log in first")));
+        assert!(!reached_no_relay(&DeviceError::Timeout("x")));
+    }
 
     #[test]
     fn stun_comes_from_the_flag_then_the_mesh_and_never_public_for_a_private_mesh() {

@@ -148,6 +148,7 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         },
         Event::MeshJoined { name } => eprintln!("# ✅ in mesh {name:?}"),
         Event::Roster { members } => eprintln!("# 👥 mesh now has {} member(s)", members.len()),
+        Event::ServicesChanged => {}
         Event::MemberSeen { .. } => {}
         Event::MeshChangeUndone => {
             eprintln!("# ⚠️  another member changed the mesh at the same moment and won; retry your change");

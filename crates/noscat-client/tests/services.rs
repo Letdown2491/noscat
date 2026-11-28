@@ -1,0 +1,263 @@
+//! Named services (#21): a member's web service through another member's
+//! proxy by name, a rename redirecting, a quick expose, an unknown name,
+//! and requests from other web sites refused.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use noscat_client::{Client, ClientConfig, Event, IdentitySource, Service, ServiceKind};
+
+const T: Duration = Duration::from_secs(30);
+
+fn free_udp() -> SocketAddr {
+    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("noscat-services-{}-{}-{tag}", std::process::id(), rand::random::<u32>()));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// A keep-alive HTTP server on loopback that answers every request with
+/// `<tag> <method> <path> host=<Host it got>`.
+fn http_server(tag: &'static str) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut w = s;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                    let (mut host, mut len) = (String::new(), 0usize);
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let h = h.trim_end();
+                        if h.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = h.split_once(':') {
+                            match k.trim().to_ascii_lowercase().as_str() {
+                                "host" => host = v.trim().to_string(),
+                                "content-length" => len = v.trim().parse().unwrap_or(0),
+                                _ => {}
+                            }
+                        }
+                    }
+                    let mut body = vec![0; len];
+                    if r.read_exact(&mut body).is_err() {
+                        return;
+                    }
+                    let out = format!("{tag} {method} {path} host={host}");
+                    if write!(w, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{out}", out.len()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// Send one request on `s` and read one response: (status, headers, body).
+fn request(s: &mut TcpStream, head: &str) -> Option<(u16, String, String)> {
+    s.write_all(head.as_bytes()).ok()?;
+    let mut r = BufReader::new(s.try_clone().ok()?);
+    let mut status = String::new();
+    if r.read_line(&mut status).ok()? == 0 {
+        return None;
+    }
+    let code = status.split_whitespace().nth(1)?.parse().ok()?;
+    let (mut headers, mut len) = (String::new(), None);
+    loop {
+        let mut h = String::new();
+        r.read_line(&mut h).ok()?;
+        if h.trim_end().is_empty() {
+            break;
+        }
+        if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+            len = v.trim().parse().ok();
+        }
+        headers.push_str(&h);
+    }
+    let mut body = Vec::new();
+    match len {
+        Some(n) => {
+            body.resize(n, 0);
+            r.read_exact(&mut body).ok()?;
+        }
+        None => {
+            r.read_to_end(&mut body).ok()?;
+        }
+    }
+    Some((code, headers, String::from_utf8_lossy(&body).into_owned()))
+}
+
+fn get(proxy: u16, host: &str, extra: &str) -> (u16, String, String) {
+    let mut s = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    request(&mut s, &format!("GET /page HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n")).expect("no response")
+}
+
+/// The URL host of `http://<host>/...`.
+fn url_host(url: &str) -> &str {
+    url.strip_prefix("http://").unwrap().split('/').next().unwrap()
+}
+
+fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + T;
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn drain(rx: &Receiver<Event>) {
+    while rx.try_recv().is_ok() {}
+}
+
+#[test]
+fn a_members_web_service_opens_through_the_proxy() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
+    let (pa, pb) = (free_udp(), free_udp());
+    let peers = vec![(ida.npub(), pa), (idb.npub(), pb)];
+    let cfg = |id: &noscat_core::Identity, listen, name: &str| ClientConfig {
+        identity: IdentitySource::Secret(id.secret_hex()),
+        relays: Some(vec![url.clone()]),
+        listen: Some(listen),
+        mesh_dir: Some(tmp(name)),
+        device_name: Some(name.into()),
+        lan_discovery: false,
+        static_peers: peers.clone(),
+        stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
+        ..ClientConfig::default()
+    };
+    let mut host = Client::start(cfg(&ida, pa, "Alpha")).unwrap();
+    let mut viewer = Client::start(cfg(&idb, pb, "viewer")).unwrap();
+    let (_eh, ev) = (host.events().unwrap(), viewer.events().unwrap());
+    host.create_mesh("home").unwrap();
+    let joiner = {
+        let v = viewer.clone();
+        let inviter = host.npub().to_string();
+        std::thread::spawn(move || v.join(&inviter, T))
+    };
+    wait_for("the join request", || host.join_requests().iter().any(|r| r.npub == viewer.npub()).then_some(()));
+    host.invite(viewer.npub()).unwrap();
+    joiner.join().unwrap().unwrap();
+
+    let site = http_server("site");
+    assert!(host.add_service(Service { name: "Bad".into(), port: site, kind: ServiceKind::Web }).is_err());
+    host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
+    host.add_service(Service { name: "db".into(), port: 1, kind: ServiceKind::Tcp }).unwrap();
+    assert!(
+        host.add_service(Service { name: "other".into(), port: site, kind: ServiceKind::Web }).is_err(),
+        "one port, one service"
+    );
+    host.up(tmp("in-a"), None).unwrap();
+    viewer.up(tmp("in-b"), None).unwrap();
+    let proxy = viewer.proxy_port().expect("the proxy runs with up");
+
+    // The viewer learns both services; the web one gets a URL.
+    let site_url = wait_for("the site's URL", || {
+        viewer.mesh_services().into_iter().find(|m| m.service.name == "site").and_then(|m| m.url)
+    });
+    assert_eq!(site_url, format!("http://site.alpha.localhost:{proxy}"));
+    let db = viewer.mesh_services().into_iter().find(|m| m.service.name == "db").unwrap();
+    assert_eq!((db.url, db.service.kind), (None, ServiceKind::Tcp));
+    assert_eq!(
+        host.mesh_services().into_iter().find(|m| m.service.name == "site").unwrap().url.as_deref(),
+        Some(format!("http://localhost:{site}").as_str()),
+        "this device's own service opens directly"
+    );
+
+    // Through the proxy: Host reaches the service unchanged, and a second
+    // request rides the same connection.
+    let h = url_host(&site_url).to_string();
+    let mut s = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    let (code, _, body) = request(&mut s, &format!("GET /one HTTP/1.1\r\nHost: {h}\r\n\r\n")).unwrap();
+    assert_eq!((code, body), (200, format!("site GET /one host={h}")));
+    let post = format!(
+        "POST /two HTTP/1.1\r\nHost: {h}\r\nOrigin: http://{h}\r\nContent-Length: 5\r\n\r\nhello"
+    );
+    let (code, _, body) = request(&mut s, &post).unwrap();
+    assert_eq!((code, body), (200, format!("site POST /two host={h}")));
+    // A request from another site on that connection ends it.
+    assert!(
+        request(&mut s, &format!("GET /three HTTP/1.1\r\nHost: {h}\r\nOrigin: https://evil.example\r\n\r\n")).is_none(),
+        "a later cross-site request must not get through"
+    );
+    // And on a connection of its own it is refused outright.
+    let (code, _, _) = get(proxy, &h, "Origin: https://evil.example\r\n");
+    assert_eq!(code, 403);
+    let (code, _, _) = get(proxy, &h, "Referer: https://evil.example/page\r\n");
+    assert_eq!(code, 403);
+
+    // Unknown names get a page listing what there is.
+    let (code, _, body) = get(proxy, &format!("nope.alpha.localhost:{proxy}"), "");
+    assert_eq!(code, 404);
+    assert!(body.contains("offers no service nope") && body.contains(&site_url), "{body}");
+    let (code, _, body) = get(proxy, &format!("localhost:{proxy}"), "");
+    assert_eq!(code, 200);
+    assert!(body.contains(&site_url), "{body}");
+    // A TCP service is no web page.
+    let (code, _, _) = get(proxy, &format!("db.alpha.localhost:{proxy}"), "");
+    assert_eq!(code, 400);
+
+    // A rename: the new name works at once, the old one redirects.
+    drain(&ev);
+    host.set_device_name("Alpha Two");
+    let renamed = wait_for("the renamed URL", || {
+        viewer.mesh_services().into_iter().find(|m| m.service.name == "site").and_then(|m| m.url).filter(|u| *u != site_url)
+    });
+    assert_eq!(renamed, format!("http://site.alpha-two.localhost:{proxy}"));
+    assert!(ev.try_iter().any(|e| matches!(e, Event::ServicesChanged)), "a rename is a services change");
+    let (code, headers, _) = get(proxy, &h, "");
+    assert_eq!(code, 308);
+    assert!(headers.contains(&format!("location: http://site.alpha-two.localhost:{proxy}/page")), "{headers}");
+    let (code, _, body) = get(proxy, url_host(&renamed), "");
+    assert_eq!((code, body.starts_with("site GET /page")), (200, true));
+
+    // A quick expose, named by its port. Its port is taken here (the
+    // server runs on this machine), so its URL falls back to the proxy's.
+    let dev = http_server("dev");
+    host.serve_port(dev, true);
+    let dev_url = wait_for("the quick expose", || {
+        viewer.mesh_services().into_iter().find(|m| m.service.name == dev.to_string()).and_then(|m| m.url)
+    });
+    assert_eq!(dev_url, format!("http://{dev}.alpha-two.localhost:{proxy}"));
+    let (code, _, body) = get(proxy, url_host(&dev_url), "");
+    assert_eq!((code, body.starts_with("dev GET /page")), (200, true));
+
+    // Gone once removed.
+    assert!(host.remove_service("site").unwrap());
+    assert!(!host.remove_service("site").unwrap());
+    wait_for("the site to go", || (!viewer.mesh_services().iter().any(|m| m.service.name == "site")).then_some(()));
+    // Saved: a restart offers what was saved, not the quick expose.
+    let dir = host.state_dir().to_path_buf();
+    assert_eq!(noscat_core::services::load(&dir).into_iter().map(|s| s.name).collect::<Vec<_>>(), vec!["db".to_string()]);
+
+    drop(viewer);
+    drop(host);
+    drop(relay);
+}
