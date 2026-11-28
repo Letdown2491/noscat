@@ -63,7 +63,13 @@ pub async fn host(t: IncomingTerminal, end: oneshot::Receiver<()>) -> Result<i32
     let mut reader = master.try_clone_reader().map_err(|e| format!("pty: {e}"))?;
     let mut writer = master.take_writer().map_err(|e| format!("pty: {e}"))?;
 
-    // PTY output: a blocking reader thread into the async side.
+    // PTY output: a blocking reader thread into the async side. A job
+    // the shell left running that still holds the terminal (`nohup ... &`,
+    // a daemon) keeps this thread blocked in `read`, and its copy of the
+    // master open, until the job exits or writes: one idle thread per such
+    // session. Kept that way on purpose (2026-11-28 audit): unblocking it
+    // means closing the terminal under the job or killing its process
+    // group, and jobs left running must survive, as over ssh.
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 16 * 1024];
