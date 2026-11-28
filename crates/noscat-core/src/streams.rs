@@ -131,6 +131,8 @@ impl AsyncUdpSocket for FipsSocket {
             ));
         };
         // A datagram FIPS cannot take is a lost packet; QUIC recovers.
+        // FIPS takes the datagram by value, hence the copy (a memcpy of
+        // at most an MTU, small next to the two layers of encryption).
         let _ = self.dp.send_now(&to, QUIC_PORT, t.contents.to_vec());
         Ok(())
     }
@@ -159,6 +161,7 @@ impl AsyncUdpSocket for FipsSocket {
                     Err(_) => break,
                 }
             };
+            // quinn hands us its own buffers to fill: this copy cannot go.
             let len = data.len().min(bufs[n].len());
             bufs[n][..len].copy_from_slice(&data[..len]);
             // RecvMeta is #[non_exhaustive]: start from Default, then fill.
@@ -275,21 +278,21 @@ pub struct Connection {
 }
 
 /// Counts an incoming handshake for its member while alive.
-struct HandshakeGuard<'a> {
-    map: &'a Mutex<HashMap<PublicKey, usize>>,
+struct HandshakeGuard {
+    map: Arc<Mutex<HashMap<PublicKey, usize>>>,
     peer: PublicKey,
 }
 
-impl<'a> HandshakeGuard<'a> {
-    fn new(map: &'a Mutex<HashMap<PublicKey, usize>>, peer: PublicKey) -> Self {
+impl HandshakeGuard {
+    fn new(map: &Arc<Mutex<HashMap<PublicKey, usize>>>, peer: PublicKey) -> Self {
         if let Ok(mut m) = map.lock() {
             *m.entry(peer).or_default() += 1;
         }
-        Self { map, peer }
+        Self { map: map.clone(), peer }
     }
 }
 
-impl Drop for HandshakeGuard<'_> {
+impl Drop for HandshakeGuard {
     fn drop(&mut self) {
         if let Ok(mut m) = self.map.lock()
             && let Some(n) = m.get_mut(&self.peer)
@@ -298,6 +301,14 @@ impl Drop for HandshakeGuard<'_> {
         }
     }
 }
+
+/// An incoming handshake under way: the connection when it completes,
+/// and the guard that counts it until `accept` has checked it.
+type Handshake = Pin<Box<dyn std::future::Future<Output = (Option<quinn::Connection>, Option<HandshakeGuard>)> + Send>>;
+
+/// Incoming handshakes in flight at once; more are refused (only members
+/// reach this endpoint, so this is a bound, not a limit anyone meets).
+const MAX_HANDSHAKES: usize = 64;
 
 /// Probe replies: device -> waiters.
 type ProbeWaiters = Arc<Mutex<HashMap<PublicKey, Arc<Notify>>>>;
@@ -312,7 +323,10 @@ pub struct Streams {
     /// Members allowed to hold connections; `None` until first set.
     allowed: Mutex<Option<std::collections::HashSet<PublicKey>>>,
     /// Incoming handshakes in progress, per member.
-    handshaking: Mutex<HashMap<PublicKey, usize>>,
+    handshaking: Arc<Mutex<HashMap<PublicKey, usize>>>,
+    /// Incoming handshakes still running, awaited together so one that
+    /// stalls (a member on a lossy link) does not hold up the others.
+    pending: tokio::sync::Mutex<futures_util::stream::FuturesUnordered<Handshake>>,
     /// `accept` closed a connection from a non-member since the last
     /// `retain_members` (its close frame may still be leaving).
     refused: std::sync::atomic::AtomicBool,
@@ -403,7 +417,8 @@ impl Streams {
             probes,
             live: Mutex::new(HashMap::new()),
             allowed: Mutex::new(None),
-            handshaking: Mutex::new(HashMap::new()),
+            handshaking: Arc::new(Mutex::new(HashMap::new())),
+            pending: tokio::sync::Mutex::new(futures_util::stream::FuturesUnordered::new()),
             refused: std::sync::atomic::AtomicBool::new(false),
             tasks,
         })
@@ -578,20 +593,33 @@ impl Streams {
     /// Next incoming connection, with the member it came from. `None` once
     /// the endpoint is closed.
     pub async fn accept(&self) -> Option<Connection> {
+        use futures_util::StreamExt as _;
         let me = device_name(&self.dp.device());
+        let mut pending = self.pending.lock().await;
         loop {
-            let incoming = self.endpoint.accept().await?;
-            // Never call into quinn while holding the book: quinn's
-            // connection driver holds its connection lock while it calls
-            // `try_send`, which takes the book (a lock-order deadlock).
-            let addr = incoming.remote_address();
-            let from = self.book.lock().ok().and_then(|b| b.by_addr.get(&addr).copied());
-            if from.is_some_and(|p| !self.is_allowed(&p)) {
-                incoming.refuse();
-                continue;
-            }
-            let _guard = from.map(|p| HandshakeGuard::new(&self.handshaking, p));
-            let Ok(conn) = incoming.await else { continue };
+            // New connections and finished handshakes, whichever comes
+            // first: each handshake runs on its own (quinn's driver moves
+            // it along), and is checked here once it completes.
+            let (conn, _guard) = tokio::select! {
+                incoming = self.endpoint.accept() => {
+                    let incoming = incoming?;
+                    // Never call into quinn while holding the book: quinn's
+                    // connection driver holds its connection lock while it
+                    // calls `try_send`, which takes the book (a lock-order
+                    // deadlock).
+                    let addr = incoming.remote_address();
+                    let from = self.book.lock().ok().and_then(|b| b.by_addr.get(&addr).copied());
+                    if from.is_some_and(|p| !self.is_allowed(&p)) || pending.len() >= MAX_HANDSHAKES {
+                        incoming.refuse();
+                        continue;
+                    }
+                    let guard = from.map(|p| HandshakeGuard::new(&self.handshaking, p));
+                    pending.push(Box::pin(async move { (incoming.await.ok(), guard) }));
+                    continue;
+                }
+                Some(done) = pending.next(), if !pending.is_empty() => done,
+            };
+            let Some(conn) = conn else { continue };
             // A dialer that asked for another device's name was mis-routed.
             let sni = conn
                 .handshake_data()
