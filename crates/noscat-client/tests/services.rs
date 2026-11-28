@@ -182,7 +182,7 @@ fn a_members_web_service_opens_through_the_proxy() {
         viewer.mesh_services().into_iter().find(|m| m.service.name == "site").and_then(|m| m.url)
     });
     assert_eq!(site_url, format!("http://site.alpha.localhost:{proxy}"));
-    let db = viewer.mesh_services().into_iter().find(|m| m.service.name == "db").unwrap();
+    let db = wait_for("the db service", || viewer.mesh_services().into_iter().find(|m| m.service.name == "db"));
     assert_eq!((db.url, db.service.kind), (None, ServiceKind::Tcp));
     assert_eq!(
         host.mesh_services().into_iter().find(|m| m.service.name == "site").unwrap().url.as_deref(),

@@ -51,6 +51,10 @@ mod terminal;
 pub use noscat_core::services::{Service, ServiceKind};
 pub use proxy::DEFAULT_PROXY_PORT;
 
+/// A stream whose header (a text message whole) has not arrived in this
+/// long is dropped.
+const STREAM_HEADER_WAIT: Duration = Duration::from_secs(20);
+
 pub use noscat_core::access::{Group as AccessGroup, Rule as AccessRule};
 pub use noscat_core::apps::TermFrame;
 pub use noscat_core::device::Invited;
@@ -62,6 +66,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the prober (`start_probing`) dials online members it has no
 /// connection to.
 const PROBE_INTERVAL: Duration = Duration::from_secs(30);
+/// A member that fresh adverts call online but no probe reaches is probed
+/// less and less often, down to this (each probe pings for seconds: a
+/// phone's radio and battery pay for it).
+const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(600);
 /// Default receive cap per file transfer: 64 GiB.
 pub const MAX_INCOMING_BYTES: u64 = 64 << 30;
 /// Default UDP port for a reachable device.
@@ -578,6 +586,8 @@ struct Inner {
     probing: std::sync::atomic::AtomicBool,
     /// Members a probe is connecting to right now.
     probes: Mutex<std::collections::HashSet<PublicKey>>,
+    /// Members whose last probes failed: (failures in a row, not before).
+    probe_backoff: Mutex<HashMap<PublicKey, (u32, Instant)>>,
     /// Who may do what to this device (saved in the state directory).
     access: Mutex<Access>,
     asks: Mutex<Asks>,
@@ -795,8 +805,15 @@ impl Inner {
         let me = self.clone();
         self.rt().spawn(async move {
             loop {
-                for m in me.device.members().await {
+                let members = me.device.members().await;
+                if let Ok(mut b) = me.probe_backoff.lock() {
+                    b.retain(|pk, _| members.iter().any(|m| m.device == *pk && m.online));
+                }
+                for m in members {
                     if m.this_device || !m.online {
+                        continue;
+                    }
+                    if me.probe_backoff.lock().is_ok_and(|b| b.get(&m.device).is_some_and(|(_, next)| Instant::now() < *next)) {
                         continue;
                     }
                     let open = me
@@ -814,8 +831,15 @@ impl Inner {
                         if let Ok(mut p) = me2.probes.lock() {
                             p.remove(&m.device);
                         }
-                        if !ok {
-                            tracing::debug!(peer = %npub_of(&m.device), "probe: no connection");
+                        if let Ok(mut b) = me2.probe_backoff.lock() {
+                            if ok {
+                                b.remove(&m.device);
+                            } else {
+                                let fails = b.get(&m.device).map_or(0, |(n, _)| *n).saturating_add(1);
+                                let wait = (PROBE_INTERVAL * 2u32.saturating_pow(fails.min(5))).min(PROBE_BACKOFF_MAX);
+                                b.insert(m.device, (fails, Instant::now() + wait));
+                                tracing::debug!(peer = %npub_of(&m.device), ?wait, "probe: no connection");
+                            }
                         }
                     });
                 }
@@ -854,17 +878,19 @@ impl Inner {
             // `connected` changed: refresh the roster for UIs.
             let members = me.members().await;
             me.emit(Event::Roster { members });
-            loop {
-                match apps::accept(&c).await {
-                    Ok(Some(incoming)) => {
-                        let me = me.clone();
-                        let peer = peer.clone();
-                        let pk = c.peer;
-                        tokio::spawn(async move { me.handle(pk, peer, incoming).await });
+            // Each stream's header is read in its own task, in bounded
+            // time: one stalled stream must not hold up the member's others.
+            while let Some(stream) = apps::accept_stream(&c).await {
+                let me = me.clone();
+                let peer = peer.clone();
+                let pk = c.peer;
+                tokio::spawn(async move {
+                    match tokio::time::timeout(STREAM_HEADER_WAIT, stream.header()).await {
+                        Ok(Ok(incoming)) => me.handle(pk, peer, incoming).await,
+                        Ok(Err(e)) => tracing::debug!(%peer, "bad stream: {e}"),
+                        Err(_) => tracing::debug!(%peer, "stream header timed out"),
                     }
-                    Ok(None) => break,
-                    Err(e) => tracing::debug!(%peer, "bad stream: {e}"),
-                }
+                });
             }
             let reason = c.inner.close_reason();
             if let Ok(mut m) = me.conns.lock() {
@@ -1323,6 +1349,7 @@ impl Client {
             next_forward_id: AtomicU64::new(1),
             probing: std::sync::atomic::AtomicBool::new(false),
             probes: Mutex::new(std::collections::HashSet::new()),
+            probe_backoff: Mutex::new(HashMap::new()),
             access: Mutex::new(access),
             asks: Mutex::new(Asks::default()),
             prompts: AtomicBool::new(false),
@@ -1951,6 +1978,9 @@ impl Client {
         let target = target.to_string();
         let key = (target.clone(), path.clone());
         let id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+        // Held across the spawn: the task's own cleanup (it may fail at
+        // once) waits for its entry to exist, so none is left behind.
+        let mut sends = self.inner.sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let task = self.inner.rt().spawn({
             let inner = inner.clone();
             let key = key.clone();
@@ -1978,14 +2008,19 @@ impl Client {
                     Ok(peer) => inner.emit(Event::TransferDone { id, peer, path: path.clone() }),
                     Err(e) => inner.emit(Event::TransferFailed { id, peer: target.clone(), path: Some(path.clone()), error: e.to_string() }),
                 }
+                // Only this send's entry: others of the same path to the
+                // same member may still run.
                 if let Ok(mut m) = inner.sends.lock() {
-                    m.remove(&key);
+                    if let Some(v) = m.get_mut(&key) {
+                        v.retain(|(i, _)| *i != id);
+                        if v.is_empty() {
+                            m.remove(&key);
+                        }
+                    }
                 }
             }
         });
-        if let Ok(mut m) = self.inner.sends.lock() {
-            m.entry(key).or_default().push((id, task.abort_handle()));
-        }
+        sends.entry(key).or_default().push((id, task.abort_handle()));
         id
     }
 
@@ -2032,14 +2067,18 @@ impl Client {
         self.inner.rt().spawn(async move {
             let error = async {
                 let listener = tokio::net::TcpListener::bind(local).await?;
+                // The bridged connections end with the forward: dropping
+                // the set (cancel, a listener error) aborts them.
+                let mut conns = tokio::task::JoinSet::new();
                 loop {
                     let (tcp, _) = tokio::select! {
                         a = listener.accept() => a?,
                         () = cancel.notified() => return Ok::<(), io::Error>(()),
+                        Some(_) = conns.join_next(), if !conns.is_empty() => continue,
                     };
                     let inner = inner.clone();
                     let target = target.clone();
-                    tokio::spawn(async move {
+                    conns.spawn(async move {
                         match inner.open_forward(&target, remote_port).await {
                             Ok((_, s, r)) => {
                                 let _ = apps::bridge(tcp, s, r).await;
@@ -2069,7 +2108,8 @@ impl Client {
         v
     }
 
-    /// Stop a forward; `ForwardStopped` confirms it.
+    /// Stop a forward and the connections running through it;
+    /// `ForwardStopped` confirms it.
     pub fn cancel_forward(&self, id: u64) -> bool {
         let entry = self.inner.forwards.lock().ok().and_then(|m| m.get(&id).map(|e| e.cancel.clone()));
         match entry {

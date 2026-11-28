@@ -115,19 +115,23 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             None => eprintln!("# 🔁 connection to {} closed", label(members, peer)),
         },
         Event::TransferStarted { .. } => {}
-        Event::TransferDone { peer, path, .. } => eprintln!("# ✅ {} <-> {}", label(members, peer), path.display()),
+        Event::TransferDone { peer, path, .. } => {
+            eprintln!("# ✅ {} <-> {}", label(members, peer), printable(&path.display().to_string()));
+        }
         Event::TransferPartial { path, .. } => eprintln!(
             "# ⚠️  transfer ended incomplete: partial kept at {} (a resend of the same file resumes)",
-            path.display()
+            printable(&path.display().to_string())
         ),
         Event::TransferProgress { .. } => {}
         Event::TransferFailed { error, .. } => eprintln!("# ⚠️  transfer failed: {error}"),
-        Event::TransferCancelled { path, .. } => eprintln!("# ✋ transfer cancelled: {}", path.display()),
+        Event::TransferCancelled { path, .. } => {
+            eprintln!("# ✋ transfer cancelled: {}", printable(&path.display().to_string()));
+        }
         Event::ForwardStopped { id, error: Some(e) } => eprintln!("# ⚠️  forward {id} failed: {e}"),
         Event::ForwardStopped { id, error: None } => eprintln!("# ✋ forward {id} stopped"),
         Event::ChatMessage { peer, text } => {
             let who = label(members, peer);
-            println!("# 💬 {who}: {text}");
+            println!("# 💬 {who}: {}", printable(text));
         }
         Event::Clipboard { peer, text } => {
             let who = label(members, peer);
@@ -135,7 +139,7 @@ pub fn print_event(ev: &Event, members: &[Member]) {
                 Ok(()) => println!("# 📋 clipboard from {who}: copied {} bytes", text.len()),
                 Err(e) => {
                     println!("# 📋 clipboard from {who}:");
-                    println!("{text}");
+                    println!("{}", printable(text));
                     eprintln!("# ⚠️  no clipboard tool worked ({e}); text above");
                 }
             }
@@ -271,4 +275,24 @@ pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
             }
         }
     });
+}
+
+/// Text a member sent, safe to print: control characters (terminal
+/// escapes that could set the clipboard, the title, or fake a status
+/// line) shown as `\u{..}`; newlines and tabs kept.
+fn printable(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() && c != '\n' && c != '\t' { c.escape_unicode().collect::<Vec<_>>() } else { vec![c] }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod printable_tests {
+    #[test]
+    fn escapes_cannot_reach_the_terminal() {
+        assert_eq!(super::printable("hi\n\tthere"), "hi\n\tthere");
+        assert_eq!(super::printable("a\u{1b}]52;c;Zm9v\u{7}b"), "a\\u{1b}]52;c;Zm9v\\u{7}b");
+    }
 }

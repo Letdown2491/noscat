@@ -76,6 +76,11 @@ const EXPORTER_CONTEXT: &[u8] = b"group-event";
 const SEEN_KEEP: usize = 4096;
 /// How many undecryptable or future-epoch inputs to keep for retry.
 const DEFERRED_KEEP: usize = 512;
+/// A group payload larger than this is not kept for a later epoch (a
+/// commit adding many members is tens of KB).
+const DEFERRED_ITEM_MAX: usize = 256 * 1024;
+/// Deferred payloads kept, in base64 bytes, at most.
+const DEFERRED_BYTES_MAX: usize = 4 * 1024 * 1024;
 /// Domain separation for the leaf signing key (same scheme as 0.4).
 const MLS_DERIVE_INFO: &[u8] = b"noscat/mls-ed25519-v1";
 /// State file inside the device directory.
@@ -394,6 +399,12 @@ pub struct MeshGroup {
     /// nothing, and saving the whole state for each one cost a phone
     /// about 175 ms an event.
     dirty: bool,
+    /// State changed that need not reach disk at once (an app message: an
+    /// advert every 120 s from every member), written by
+    /// [`MeshGroup::flush`] or the next save. Lost on a crash, it costs a
+    /// replayed advert or two: the seen set dedups the rest, and MLS
+    /// decrypts later messages from an older ratchet state.
+    unsaved: std::cell::Cell<bool>,
 }
 
 impl std::fmt::Debug for MeshGroup {
@@ -647,6 +658,7 @@ impl MeshGroup {
             group,
             pending: None,
             dirty: false,
+            unsaved: std::cell::Cell::new(false),
         };
         me.save()?;
         Ok(me)
@@ -661,7 +673,14 @@ impl MeshGroup {
         };
         let bytes = serde_json::to_vec(&p).map_err(|e| MeshError::State(e.to_string()))?;
         crate::fsutil::write_secret(&self.path, &bytes)?;
+        self.unsaved.set(false);
         Ok(())
+    }
+
+    /// Write state that [`MeshGroup::process`] left unsaved (call it now
+    /// and then, and before shutting down).
+    pub fn flush(&self) -> Result<(), MeshError> {
+        if self.unsaved.get() { self.save() } else { Ok(()) }
     }
 
     /// This device.
@@ -1676,16 +1695,27 @@ impl MeshGroup {
             return Ok(Vec::new());
         }
         self.dirty = false;
+        let epoch = self.epoch();
         let p = B64.encode(&payload);
         let known = self.meta.deferred_payloads.contains(&p);
         let mut changes = self.process_payload(&payload, true)?;
-        if !known && self.meta.deferred_payloads.contains(&p) {
+        let deferred = !known && self.meta.deferred_payloads.contains(&p);
+        if deferred {
             self.note_undecryptable(event.created_at.as_secs());
             // Perhaps a witness for a branch that lost a race here.
             changes.extend(self.reconsider_rivals()?);
         }
         if self.dirty {
-            self.save()?;
+            // An app message, or a payload this device cannot open yet
+            // (anyone may publish those under the mesh's routing id), waits
+            // for flush; a new epoch, a proposal or a roster change is
+            // written now.
+            let lazy = self.epoch() == epoch && changes.iter().all(|c| matches!(c, Change::App(_)));
+            if lazy {
+                self.unsaved.set(true);
+            } else {
+                self.save()?;
+            }
         }
         Ok(changes)
     }
@@ -1710,11 +1740,21 @@ impl MeshGroup {
             .find_map(|(_, k)| transport::decrypt_group_payload(&k, payload));
         let Some(mls_bytes) = opened else {
             if defer {
+                // Anyone who sees the routing id may publish under it: what
+                // is kept for later is bounded in bytes, not just count.
+                if payload.len() > DEFERRED_ITEM_MAX {
+                    return Ok(Vec::new());
+                }
                 let p = B64.encode(payload);
                 if !self.meta.deferred_payloads.contains(&p) {
                     self.dirty = true;
                 }
                 push_bounded(&mut self.meta.deferred_payloads, p);
+                let mut total: usize = self.meta.deferred_payloads.iter().map(String::len).sum();
+                while total > DEFERRED_BYTES_MAX {
+                    let Some(old) = self.meta.deferred_payloads.pop_front() else { break };
+                    total -= old.len();
+                }
             }
             return Ok(Vec::new());
         };
@@ -1769,7 +1809,9 @@ impl MeshGroup {
     fn apply(&mut self, proto: ProtocolMessage, digest: [u8; 32]) -> Result<Vec<Change>, MeshError> {
         let parent_epoch = self.epoch().ok_or(MeshError::NoMesh)?;
         let parent_state = group_state(self.group()?).map_err(MeshError::Mls)?;
-        let snapshot = dump(&self.provider.storage);
+        // Only a commit can be rolled back or kept in history; dumping the
+        // whole storage for every advert was most of what one cost.
+        let snapshot = if proto.content_type() == ContentType::Commit { dump(&self.provider.storage) } else { Dump::new() };
         let g = self.group.as_mut().ok_or(MeshError::NoMesh)?;
         let Ok(processed) = g.process_message(&self.provider, proto) else {
             return Ok(Vec::new());
@@ -2001,6 +2043,7 @@ impl MeshGroup {
             group: None,
             pending: None,
             dirty: false,
+            unsaved: std::cell::Cell::new(false),
         };
         trial.reload()?;
         trial.note_epoch()?;

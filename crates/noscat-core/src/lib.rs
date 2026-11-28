@@ -34,6 +34,18 @@ pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// A device name another device chose, made safe to show: no control
+/// characters (terminal escapes), no bidirectional overrides (text that
+/// reads differently than it is), trimmed, at most 64 characters.
+/// `None` when nothing is left.
+#[must_use]
+pub fn clean_name(name: &str) -> Option<String> {
+    let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let out: String = name.chars().filter(|c| !c.is_control() && !bidi(*c)).take(64).collect();
+    let out = out.trim();
+    (!out.is_empty()).then(|| out.to_string())
+}
+
 /// A key's npub (bech32 encoding of a public key cannot fail).
 #[must_use]
 pub fn npub(pk: &nostr::prelude::PublicKey) -> String {
