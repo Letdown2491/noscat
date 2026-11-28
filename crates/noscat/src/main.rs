@@ -377,12 +377,12 @@ enum MeshCommand {
     /// Print this device's pairing QR. In a private mesh it names the
     /// mesh's relays, so a new device joins through them.
     Qr,
-    /// List the mesh's relays, or change them (admins).
+    /// List the mesh's relays, or change them (any member).
     Relays {
         #[command(subcommand)]
         cmd: Option<RelaysCommand>,
     },
-    /// List the mesh's STUN servers, or change them (admins). Devices learn
+    /// List the mesh's STUN servers, or change them (any member). Devices learn
     /// their public address from these instead of public STUN servers; a
     /// private mesh without any uses none. Applies from each device's next
     /// start.

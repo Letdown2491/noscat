@@ -68,7 +68,7 @@ pub fn print_members(mesh: Option<&str>, rows: &[Row]) {
         } else if r.state == RowState::Pending {
             "joining (invited, not seen yet)".to_string()
         } else if r.state == RowState::NeverJoined {
-            "never joined (remove it and invite it again)".to_string()
+            "never joined (join again from that device)".to_string()
         } else {
             match (r.online, r.last_seen_secs) {
                 (true, Some(s)) => format!("online, seen {} ago", age(s)),

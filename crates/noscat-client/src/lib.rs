@@ -197,7 +197,8 @@ pub struct Member {
     pub connected: bool,
     /// Whether it has shown up since it was added: `Pending` while its
     /// invitation may still be on its way, `NeverJoined` once a week has
-    /// passed without a word from it (remove it and invite it again).
+    /// passed without a word from it (joining again from that device
+    /// readmits it).
     pub state: MemberState,
     /// The services its latest advert names (this device: what it
     /// offers). URLs come with [`Client::mesh_services`].

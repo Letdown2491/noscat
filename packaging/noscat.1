@@ -228,7 +228,11 @@ Ask the member
 (the device whose QR you scanned) to invite this device, wait for the
 invitation and join. Only that member's invitation is accepted.
 .B \-\-timeout <secs>
-gives up (default 600).
+gives up (default 600). On a device the mesh still lists (it never
+opened its invitation, or lost its state), the request asks for
+readmission: a member gives it a fresh place in the mesh, with no
+removal and no prompt. A running device that fell behind the mesh for
+good asks for that by itself.
 .TP
 .BI "mesh invite " target
 Add a device. It must be running, or waiting in
@@ -268,8 +272,9 @@ flow to them now; only known while
 runs) and which are reachable, with a note when none is. A member can be
 online (its advert arrived over the relays) without being connected. A
 member added since this device joined shows as joining until it is heard
-from, and as never joined after a week without a word (remove it and
-invite it again).
+from, and as never joined after a week without a word (run
+.B mesh join
+on it again: a member readmits it).
 .TP
 .B mesh qr
 Print this device's pairing QR. In a private mesh it also names the

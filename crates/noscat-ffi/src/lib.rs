@@ -137,7 +137,7 @@ pub enum MemberState {
     /// on its way. Show it as "joining".
     Pending,
     /// Not heard from a week after it was added: it most likely never got
-    /// its invitation. Offer to remove it and invite it again.
+    /// its invitation. Offer to join again from that device, which readmits it.
     NeverJoined,
 }
 
