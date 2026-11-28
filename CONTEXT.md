@@ -49,6 +49,10 @@ _Avoid_: pairing request
 A joining device's message to the member whose QR it scanned, asking to be invited. It grants nothing by itself: a member still has to invite the device.
 _Avoid_: key package (that is what makes the invitation possible, not the request)
 
+**Readmission**:
+A member that lost its group state, never opened its invitation, or fell behind the mesh for good gets a fresh place in it: another member replaces its old entry with its new key package in one change, with no prompt. It is asked for with a join request from a member.
+_Avoid_: re-invite (nobody is removed and invited by hand)
+
 **Leave**:
 A member asking the others to remove it. Someone else completes it; the last device of a mesh just forgets the mesh.
 

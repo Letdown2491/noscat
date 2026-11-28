@@ -194,6 +194,55 @@ A joining device SHOULD repeat its request while it waits (Noscat every
 15 seconds): a single gift wrap can be lost while relay connections come
 up.
 
+### Readmission
+
+A member can be in the roster without usable group state: it lost its
+state (reinstalled with the same key), never opened its Welcome, or fell
+behind for good (it missed commits no relay keeps any more, or its branch
+lost a race by more than the 5 commits a member can rewind). Such a member
+asks for readmission with a join request. A member that still holds
+group state adds two tags naming its branch:
+
+| Tag | Value |
+|---|---|
+| `["epoch", "<n>"]` | its current MLS epoch, decimal |
+| `["branch", "<32 hex>"]` | the first 16 bytes of SHA-256(`"noscat/branch"` \|\| its epoch authenticator) |
+
+It sends the request to every member it knows, after publishing a fresh
+key package. Noscat asks on its own once group events it cannot open keep
+arriving (at least 3 newer than its current epoch, spanning at least 5
+minutes, the newest under 10 minutes old), and again every 10 minutes
+while that lasts. A member without group state sends the plain request of
+a joining device, to the device it scanned.
+
+A member that receives a join request from a current member answers only
+if it is ahead of the requester: the request has no branch tags, or the
+receiver's epoch is higher, or the epochs are equal and the receiver's
+branch fingerprint is higher (compared as bytes). So members on the
+requester's branch ignore a device that is not behind, and past the
+rewind horizon the longer branch readmits the devices of the shorter one,
+never the other way round. A member that answers fetches the requester's
+newest key package:
+
+- If an Add this member applied already consumed it, the requester is
+  waiting for a Welcome made for it: the member resends it if it owes it
+  (see above), and does nothing else.
+- Otherwise it commits a readmission: one commit with a Remove of the
+  requester's leaf and an Add of the fresh package, then sends the
+  Welcome as for any Add. The requester stays an admin.
+
+Members answer in turns to avoid racing commits: each orders the other
+members by SHA-256(member pubkey \|\| requester pubkey) and waits 10
+seconds per place before it starts (Noscat adds up to 2 seconds of
+jitter); by then the readmission of a member before it has consumed the
+package. Two readmissions that do race converge like any two commits.
+
+A requester that holds group state accepts a Welcome, while in the mesh,
+for one of its key packages into the same MLS group (the group id is known
+only to members), from an admin of the resulting group, and replaces its
+group state with the new one. Devices before 0.8.0 ignore the branch tags
+and answer a member's request only by resending a Welcome they owe.
+
 A device keeps at most its two newest key packages. While it is in no
 mesh it SHOULD publish the same package again (in a newer event) rather
 than a new one, until fewer than 8 days of its lifetime remain: an

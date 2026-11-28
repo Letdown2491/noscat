@@ -507,6 +507,105 @@ async fn catch_up_pages_on_a_relay_without_nip77() {
     }
 }
 
+/// Wait for an app event with `content` on `rx`.
+async fn app_arrives(rx: &mut tokio::sync::broadcast::Receiver<DeviceEvent>, content: &str) -> bool {
+    tokio::time::timeout(T, async {
+        loop {
+            if let Ok(DeviceEvent::App(ev)) = rx.recv().await {
+                if ev.content == content {
+                    return;
+                }
+            }
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// A member reinstalled (same key, no group state) joins again through
+/// the device it scanned, which readmits it: before 0.8.0 it stayed a
+/// member nobody could reach, and invite refused it as already a member.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_lost_its_state_is_readmitted() {
+    logs();
+    let relay = MockRelay::run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let (na, nb) = (node("la"), node("lb"));
+    let all = [&na, &nb];
+    let a = start(&na, "alpha", &url, &all).await;
+    let b = start(&nb, "bravo", &url, &all).await;
+    a.create("home").await.unwrap();
+    invite_and_join(&a, &b).await;
+    b.shutdown().await;
+    std::fs::remove_dir_all(&nb.dir).unwrap();
+
+    let mut undone = a.subscribe();
+    let b = start(&nb, "bravo", &url, &all).await;
+    assert!(!b.in_mesh().await);
+    b.join(a.device(), &[], T).await.unwrap();
+    assert_eq!(b.members().await.len(), 2);
+    assert_eq!(a.members().await.len(), 2);
+    let mut rx = b.subscribe();
+    a.send_app(21196, Vec::new(), "welcome back".into()).await.unwrap();
+    assert!(app_arrives(&mut rx, "welcome back").await, "b is not on the current epoch");
+    while let Ok(ev) = undone.try_recv() {
+        assert!(!matches!(ev, DeviceEvent::Superseded), "an automatic readmission is not the user's change");
+    }
+
+    for d in [a, b] {
+        d.shutdown().await;
+    }
+    for n in all {
+        let _ = std::fs::remove_dir_all(&n.dir);
+    }
+}
+
+/// A member that missed commits no relay keeps any more (here the relay
+/// lost everything while it was away) asks for readmission, and is back on
+/// the current epoch, roster included.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_fell_behind_is_readmitted() {
+    logs();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let relay = LocalRelay::new(RelayBuilder::default().port(port));
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let (na, nb, nc) = (node("fa"), node("fb"), node("fc"));
+    let all = [&na, &nb, &nc];
+    let a = start(&na, "alpha", &url, &all).await;
+    let b = start(&nb, "bravo", &url, &all).await;
+    a.create("home").await.unwrap();
+    invite_and_join(&a, &b).await;
+    b.shutdown().await;
+
+    // While b is away, c joins; then the relay forgets it all.
+    let c = start(&nc, "charlie", &url, &all).await;
+    invite_and_join(&a, &c).await;
+    relay.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let relay = LocalRelay::new(RelayBuilder::default().port(port));
+    relay.run().await.unwrap();
+
+    let b = start(&nb, "bravo", &url, &all).await;
+    assert_eq!(b.members().await.len(), 2, "b knows nothing of charlie");
+    b.request_readmission().await.unwrap();
+    until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
+    let mut rx = b.subscribe();
+    let mut rxc = c.subscribe();
+    a.send_app(21196, Vec::new(), "all three".into()).await.unwrap();
+    assert!(app_arrives(&mut rx, "all three").await, "b is not on the current epoch");
+    b.send_app(21196, Vec::new(), "from b".into()).await.unwrap();
+    assert!(app_arrives(&mut rxc, "from b").await, "c cannot read b");
+    assert_eq!(a.members().await.len(), 3);
+
+    for d in [a, b, c] {
+        d.shutdown().await;
+    }
+    for n in all {
+        let _ = std::fs::remove_dir_all(&n.dir);
+    }
+}
+
 /// A member restarted moments after its last advert knows nobody's
 /// endpoints (the adverts it saw are marked seen, so catching up skips
 /// them), and the others still count it as online. Its first advert says

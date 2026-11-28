@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-11-26
+status: accepted
+date: 2026-11-27
 ---
 
 # A member that fell behind rejoins by re-admission, committed automatically
@@ -22,3 +22,11 @@ Such a device notices it is behind (undecryptable events for its routing id that
 - Only npubs in the current roster are re-admitted. A removed device is not in the roster, so a rejoin request gives it nothing. A compromised member could already add and remove devices (ADR 0007), so this grants it nothing new.
 - A re-admitted device starts at the current epoch with fresh secrets; noscat keeps no group history, so nothing is lost.
 - Two members answering the same request race like any two commits and converge by ADR 0007; the loser's commit is superseded, not retried, if the device is already re-admitted.
+
+## As built (0.8.0)
+
+- The rejoin request is the join request (kind 21196) sent by a current member, with `epoch` and `branch` tags when it still holds group state. Devices before 0.8.0 read it as a join request from a member and only resend a Welcome they owe.
+- A member answers only if it is ahead of the requester (no branch tags, a higher epoch, or the same epoch with a higher branch fingerprint). Without this, after a split past the rewind horizon each side would see the other's traffic as undecryptable, ask, and readmit the other side's devices onto its own branch. With it, the longer branch wins and members on the requester's branch ignore a request from a device that is not behind.
+- A member that never opened its Welcome is readmitted as soon as its key package is fresh, not after the Welcome deadline: if an Add already consumed the package it fetched, the member resends that Welcome (the device still holds the package); otherwise the device made a new one (reinstalled, or the old one expired) and could never open the old Welcome.
+- Members answer in turns (10 seconds per place in an order derived from both keys), so two members rarely commit the same readmission. An automatic readmission that loses a race is not reported as the user's change undone.
+- A device notices it is behind from at least 3 undecryptable group events newer than its current epoch, spanning at least 5 minutes, the newest under 10 minutes old.

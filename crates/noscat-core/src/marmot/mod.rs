@@ -95,6 +95,17 @@ const WELCOME_RESEND_MAX_SECS: u64 = 24 * 60 * 60;
 /// Key package refs remembered from applied Adds, so a consumed package
 /// found on a relay is never used again.
 const USED_KEY_PACKAGES_KEEP: usize = 1024;
+/// A device is behind ([`MeshGroup::behind`]) once group events it cannot
+/// open, all newer than its current epoch, number at least this many...
+const BEHIND_MIN_EVENTS: usize = 3;
+/// ...span at least this long (over two advert intervals: a mesh's members
+/// speak every 2 minutes)...
+const BEHIND_SPAN_SECS: u64 = 5 * 60;
+/// ...and the newest is this recent: traffic that stopped is history.
+const BEHIND_RECENT_SECS: u64 = 10 * 60;
+/// How far back undecryptable events are remembered for the above.
+const BEHIND_WINDOW_SECS: u64 = 30 * 60;
+const UNDECRYPTABLE_KEEP: usize = 64;
 const STATE_FILE: &str = "mesh-state.json";
 const STATE_VERSION: u32 = 1;
 
@@ -349,6 +360,14 @@ struct Meta {
     /// opens arrives.
     #[serde(default)]
     rivals: VecDeque<String>,
+    /// When this device reached its current epoch (Unix seconds; 0 when
+    /// unknown, state from before 0.8.0).
+    #[serde(default)]
+    epoch_since: u64,
+    /// created_at of recent group events no retained key opened that are
+    /// newer than the current epoch, oldest first (see [`MeshGroup::behind`]).
+    #[serde(default)]
+    undecryptable: VecDeque<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -836,6 +855,10 @@ impl MeshGroup {
         let epoch = g.epoch().as_u64();
         let key = Self::group_event_key(g, &self.provider.crypto)?;
         let routing = group_state(g).map_err(MeshError::Mls)?.routing;
+        if self.meta.epoch_keys.last().map(|(e, _)| *e) != Some(epoch) {
+            self.meta.epoch_since = now_secs();
+            self.meta.undecryptable.clear();
+        }
         self.meta.epoch_keys.retain(|(e, _)| *e < epoch && epoch - *e <= MAX_REWIND);
         self.meta.epoch_keys.push((epoch, hex::encode(key)));
         let h = hex::encode(routing.nostr_group_id);
@@ -1237,6 +1260,13 @@ impl MeshGroup {
         Ok((ev, welcome))
     }
 
+    /// The digest of the staged own commit (its MLSMessage bytes), until it
+    /// is confirmed or abandoned: what [`Change::Superseded`] names.
+    #[must_use]
+    pub fn pending_digest(&self) -> Option<[u8; 32]> {
+        self.pending.as_ref().map(|(_, d)| *d)
+    }
+
     /// The staged commit was acknowledged by a relay: apply it.
     pub fn confirm(&mut self) -> Result<Vec<Change>, MeshError> {
         let Some((snapshot, digest)) = self.pending.take() else {
@@ -1399,6 +1429,24 @@ impl MeshGroup {
         if self.group.is_some() {
             return Err(MeshError::AlreadyInMesh);
         }
+        let Some((trial, group)) = self.open_welcome(gift_wrap, inviter, None)? else {
+            return Ok(None);
+        };
+        self.adopt(trial, group)?;
+        Ok(Some(vec![Change::Roster(self.roster())]))
+    }
+
+    /// Open a Welcome gift wrap for one of this device's key packages and
+    /// build the group it invites to, on a copy of the storage (a rejected
+    /// Welcome leaves the key package as it was). With `inviter`, only that
+    /// device's Welcome; with `group_id`, only a Welcome into that group
+    /// (this device's state for it is dropped from the copy first).
+    fn open_welcome(
+        &self,
+        gift_wrap: &Event,
+        inviter: Option<PublicKey>,
+        group_id: Option<&str>,
+    ) -> Result<Option<(Provider, MlsGroup)>, MeshError> {
         let Some(env) = transport::unwrap_welcome(&self.keys, gift_wrap)? else {
             return Ok(None);
         };
@@ -1413,12 +1461,16 @@ impl MeshGroup {
         let MlsMessageBodyIn::Welcome(welcome) = msg.extract() else {
             return Err(MeshError::Welcome("not a Welcome".into()));
         };
-        // Stage on a copy so a rejected Welcome leaves the key package as
-        // it was.
         let trial = Provider {
             crypto: RustCrypto::default(),
             storage: restore(&dump(&self.provider.storage))?,
         };
+        if let Some(gid) = group_id {
+            let gid = GroupId::from_slice(&hex::decode(gid).map_err(|_| MeshError::State("bad group id".into()))?);
+            if let Some(mut old) = MlsGroup::load(trial.storage(), &gid).map_err(mls("load group"))? {
+                old.delete(trial.storage()).map_err(mls("drop old group state"))?;
+            }
+        }
         let config = MlsGroupJoinConfig::builder()
             .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
@@ -1432,11 +1484,21 @@ impl MeshGroup {
         if author != xonly(&env.sender) {
             return Err(MeshError::Welcome("gift wrap sender is not the Welcome author".into()));
         }
+        if let Some(gid) = group_id {
+            if hex::encode(staged.group_context().group_id().as_slice()) != gid {
+                return Err(MeshError::Welcome("a Welcome into another mesh".into()));
+            }
+        }
         let group = staged.into_group(&trial).map_err(|e| MeshError::Welcome(format!("{e:?}")))?;
         let st = check_group(&group).map_err(MeshError::Welcome)?;
         if !st.admins.contains(&author) {
             return Err(MeshError::Welcome("the inviter is not an admin of the mesh".into()));
         }
+        Ok(Some((trial, group)))
+    }
+
+    /// Make a group opened by [`Self::open_welcome`] this device's mesh.
+    fn adopt(&mut self, trial: Provider, group: MlsGroup) -> Result<(), MeshError> {
         self.provider = trial;
         // In a mesh this device takes no Welcome, so its key packages have
         // no use left: drop their private keys now (Marmot requires it
@@ -1451,7 +1513,155 @@ impl MeshGroup {
         self.meta.group_id = Some(hex::encode(group.group_id().as_slice()));
         self.group = Some(group);
         self.note_epoch()?;
-        self.save()?;
+        self.save()
+    }
+
+    // ---- falling behind and readmission (ADR 0009) ----------------------
+
+    /// A group event no retained key opened: count it toward
+    /// [`Self::behind`] if it is newer than the current epoch (older ones
+    /// were sent before this device got here: a joiner's catch-up brings
+    /// them).
+    fn note_undecryptable(&mut self, created_at: u64) {
+        if created_at < self.meta.epoch_since {
+            return;
+        }
+        let q = &mut self.meta.undecryptable;
+        let at = q.partition_point(|t| *t <= created_at);
+        q.insert(at, created_at);
+        while q.len() > UNDECRYPTABLE_KEEP {
+            q.pop_front();
+        }
+        self.dirty = true;
+    }
+
+    /// Whether this device seems to have fallen behind its mesh for good:
+    /// group events keep arriving that it cannot open, and its epoch has
+    /// not moved since they started. It missed commits that no relay keeps
+    /// any more, or its branch lost by more than [`MAX_REWIND`] commits.
+    /// A device that is not behind and asks anyway is ignored by members on
+    /// its branch (see [`Self::branch`]).
+    #[must_use]
+    pub fn behind(&self) -> bool {
+        self.behind_at(now_secs())
+    }
+
+    fn behind_at(&self, now: u64) -> bool {
+        if self.group.is_none() {
+            return false;
+        }
+        let from = now.saturating_sub(BEHIND_WINDOW_SECS);
+        let recent: Vec<u64> = self.meta.undecryptable.iter().copied().filter(|t| *t >= from).collect();
+        match (recent.first(), recent.last()) {
+            (Some(first), Some(last)) => {
+                recent.len() >= BEHIND_MIN_EVENTS
+                    && last.saturating_sub(*first) >= BEHIND_SPAN_SECS
+                    && now.saturating_sub(*last) <= BEHIND_RECENT_SECS
+            }
+            _ => false,
+        }
+    }
+
+    /// This device's branch: its epoch and a fingerprint of that epoch
+    /// (derived from MLS's epoch authenticator, so two devices on the same
+    /// branch agree and nobody outside the group can compute it). A rejoin
+    /// request carries both, so members answer only a device that is truly
+    /// behind them (see [`Self::answers_rejoin`]).
+    #[must_use]
+    pub fn branch(&self) -> Option<(u64, [u8; 16])> {
+        let g = self.group.as_ref()?;
+        let mut h = Sha256::new();
+        h.update(b"noscat/branch");
+        h.update(g.epoch_authenticator().as_slice());
+        let d: [u8; 32] = h.finalize().into();
+        let mut fp = [0u8; 16];
+        fp.copy_from_slice(&d[..16]);
+        Some((g.epoch().as_u64(), fp))
+    }
+
+    /// Whether this device should readmit a member whose rejoin request
+    /// named `theirs` (`None`: it has no group state, or predates 0.8.0).
+    /// Only a device ahead of the requester answers: a later epoch, or the
+    /// same epoch on another branch with the higher fingerprint. Past the
+    /// rewind horizon the longer branch wins, and two branches never
+    /// readmit each other's devices back and forth.
+    #[must_use]
+    pub fn answers_rejoin(&self, theirs: Option<(u64, [u8; 16])>) -> bool {
+        let Some((mine_epoch, mine_fp)) = self.branch() else { return false };
+        match theirs {
+            None => true,
+            Some((e, fp)) => mine_epoch > e || (mine_epoch == e && mine_fp > fp),
+        }
+    }
+
+    /// Readmit a member that lost its group state, never opened its
+    /// Welcome, or fell behind: one commit removes its old leaf and adds
+    /// its fresh key package. It stays an admin. Fails with
+    /// [`MeshError::KeyPackage`] when the package is not fresh (an Add
+    /// already consumed it: the member is waiting for that Welcome, or
+    /// another member readmitted it meanwhile). Publish `commit`, then call
+    /// [`Self::confirm`].
+    pub fn readmit(&mut self, key_package: &Event) -> Result<Outgoing, MeshError> {
+        let st = self.require_admin()?;
+        let (device, kp) = self.validate_key_package(key_package)?;
+        if device == self.device() {
+            return Err(MeshError::NotAllowed("a device cannot readmit itself".into()));
+        }
+        let r = kp.hash_ref(&self.provider.crypto).map_err(mls("key package ref"))?;
+        if self.meta.used_key_packages.contains(&hex::encode(r.as_slice())) {
+            return Err(MeshError::KeyPackage("already used to join this mesh".into()));
+        }
+        let id = xonly(&device);
+        let leaves: Vec<LeafNodeIndex> = self
+            .group()?
+            .members()
+            .filter(|m| identity_of(&m.credential) == Some(id))
+            .map(|m| m.index)
+            .collect();
+        if leaves.is_empty() {
+            return Err(MeshError::NotAllowed(format!("{} is not a member", device.to_hex())));
+        }
+        let until = now_secs().saturating_add(WELCOME_DEADLINE_SECS).min(kp.life_time().not_after());
+        let (commit, welcome) = self.stage_own(vec![kp], leaves, Vec::new())?;
+        let welcome = welcome.ok_or_else(|| MeshError::Mls("readmission produced no Welcome".into()))?;
+        let wbytes = welcome.tls_serialize_detached().map_err(mls("serialize welcome"))?;
+        Ok(Outgoing {
+            commit,
+            welcomes: vec![PendingWelcome {
+                invitee: device,
+                key_package_event: key_package.id,
+                welcome: wbytes,
+                relays: st.routing.relays.clone(),
+                deliver_until: until,
+            }],
+        })
+    }
+
+    /// Take a readmission into the mesh this device is in: a Welcome for
+    /// one of its key packages into the same MLS group (its id is private
+    /// to the members). The device's group state is replaced; it starts at
+    /// the current epoch. `Ok(None)` for a gift wrap that is not such a
+    /// Welcome.
+    pub fn accept_readmission(&mut self, gift_wrap: &Event) -> Result<Option<Vec<Change>>, MeshError> {
+        let Some(gid) = self.meta.group_id.clone() else {
+            return Err(MeshError::NoMesh);
+        };
+        if self.meta.key_packages.is_empty() {
+            return Ok(None);
+        }
+        let Some((trial, group)) = self.open_welcome(gift_wrap, None, Some(&gid))? else {
+            return Ok(None);
+        };
+        let keep = Meta {
+            slot: std::mem::take(&mut self.meta.slot),
+            key_packages: std::mem::take(&mut self.meta.key_packages),
+            last_key_package_at: self.meta.last_key_package_at,
+            used_key_packages: std::mem::take(&mut self.meta.used_key_packages),
+            ..Meta::default()
+        };
+        self.meta = keep;
+        self.pending = None;
+        self.adopt(trial, group)?;
         Ok(Some(vec![Change::Roster(self.roster())]))
     }
 
@@ -1474,6 +1684,7 @@ impl MeshGroup {
         let known = self.meta.deferred_payloads.contains(&p);
         let mut changes = self.process_payload(&payload, true)?;
         if !known && self.meta.deferred_payloads.contains(&p) {
+            self.note_undecryptable(event.created_at.as_secs());
             // Perhaps a witness for a branch that lost a race here.
             changes.extend(self.reconsider_rivals()?);
         }

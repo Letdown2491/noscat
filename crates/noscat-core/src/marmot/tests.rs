@@ -560,3 +560,130 @@ fn a_witness_arriving_after_the_race_moves_the_loser() {
     assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
     assert_eq!(apps(&d.g.process(&ev).unwrap()).len(), 1);
 }
+
+/// `c` commits `n` times (STUN changes) and `others` follow; anyone left
+/// out falls behind.
+fn commit_away(c: &mut Dev, others: &mut [&mut Dev], n: usize) {
+    for i in 0..n {
+        let out = c.g.set_stun(&[format!("192.0.2.{}:3478", i + 1)]).unwrap();
+        c.g.confirm().unwrap();
+        for o in others.iter_mut() {
+            o.g.process(&out.commit).unwrap();
+        }
+    }
+}
+
+#[test]
+fn falling_behind_needs_lasting_traffic_newer_than_the_epoch() {
+    let (_a, mut b) = mesh_of_two();
+    let since = b.g.meta.epoch_since;
+    assert!(since > 0);
+    assert!(!b.g.behind());
+    // Older than the epoch: a joiner's catch-up brings those.
+    for t in [since - 600, since - 300, since - 60] {
+        b.g.note_undecryptable(t);
+    }
+    assert!(!b.g.behind_at(since + 60));
+    // Three over five minutes, the newest recent: behind.
+    b.g.note_undecryptable(since + 10);
+    b.g.note_undecryptable(since + 120);
+    assert!(!b.g.behind_at(since + 130), "two are not enough");
+    b.g.note_undecryptable(since + 320);
+    assert!(b.g.behind_at(since + 330));
+    // Traffic that stopped long ago is history.
+    assert!(!b.g.behind_at(since + 320 + BEHIND_RECENT_SECS + 1));
+    // An epoch change starts over.
+    let (mut a2, mut b2) = mesh_of_two();
+    for t in [10, 130, 330] {
+        b2.g.note_undecryptable(b2.g.meta.epoch_since + t);
+    }
+    commit_away(&mut a2, &mut [&mut b2], 1);
+    assert!(b2.g.meta.undecryptable.is_empty());
+}
+
+#[test]
+fn a_device_that_fell_behind_is_readmitted() {
+    let (mut a, mut b) = mesh_of_two();
+    let mut c = Dev::new("c");
+    let commit = invite(&mut a, &mut c);
+    b.g.process(&commit).unwrap();
+    // b misses more commits than it could ever rewind.
+    commit_away(&mut a, &mut [&mut c], MAX_REWIND as usize + 2);
+    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    assert!(b.g.process(&ev).unwrap().is_empty(), "b cannot open the current epoch");
+    assert_eq!(b.g.meta.undecryptable.len(), 1);
+
+    // Only devices ahead of b answer its request; b answers nobody's.
+    let theirs = b.g.branch();
+    assert!(a.g.answers_rejoin(theirs) && c.g.answers_rejoin(theirs));
+    assert!(!b.g.answers_rejoin(a.g.branch()));
+    assert!(!c.g.answers_rejoin(a.g.branch()), "same branch: not behind");
+    assert!(a.g.answers_rejoin(None), "no state: always answered");
+
+    let kp = b.g.key_package_event().unwrap();
+    let out = a.g.readmit(&kp).unwrap();
+    a.g.confirm().unwrap();
+    assert!(matches!(c.g.process(&out.commit).unwrap().as_slice(), [Change::Roster(r)] if r.len() == 3));
+    // Another member that sees the request too finds the package used.
+    assert!(matches!(c.g.readmit(&kp), Err(MeshError::KeyPackage(_))));
+    assert!(matches!(a.g.readmit(&kp), Err(MeshError::KeyPackage(_))));
+
+    let gw = a.g.wrap_welcome(&out.welcomes[0]).unwrap();
+    let changes = b.g.accept_readmission(&gw).unwrap().expect("readmitted");
+    assert!(matches!(changes.as_slice(), [Change::Roster(r)] if r.len() == 3));
+    assert_eq!(b.g.epoch(), a.g.epoch());
+    assert_eq!(b.g.branch(), a.g.branch());
+    assert!(b.g.meta.key_packages.is_empty(), "the used package's keys are gone");
+    assert!(b.g.meta.undecryptable.is_empty());
+    assert!(b.g.members().unwrap().iter().all(|m| m.admin));
+
+    // Everyone talks again, in both directions; and it survives a restart.
+    b.reopen();
+    let ev = b.g.send_app(ADVERT_KIND, Vec::new(), "back".into()).unwrap();
+    assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
+    assert_eq!(apps(&c.g.process(&ev).unwrap()).len(), 1);
+    let ev = c.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    assert_eq!(apps(&b.g.process(&ev).unwrap()).len(), 1);
+    assert_eq!(b.roster(), set(&[&a, &b, &c]));
+}
+
+#[test]
+fn a_member_that_lost_its_state_is_readmitted() {
+    let (mut a, b) = mesh_of_two();
+    // The same device, reinstalled: same key, no group state.
+    let mut b2 = Dev {
+        id: b.id.clone(),
+        dir: std::env::temp_dir().join(format!("noscat-marmot-{}-{}-b2", std::process::id(), rand::random::<u32>())),
+        g: MeshGroup::open(
+            &std::env::temp_dir().join(format!("noscat-marmot-{}-{}-b2s", std::process::id(), rand::random::<u32>())),
+            &b.id,
+        )
+        .unwrap(),
+    };
+    // A plain add refuses a member; readmission takes it.
+    let kp = b2.g.key_package_event().unwrap();
+    assert!(matches!(a.g.add(std::slice::from_ref(&kp)), Err(MeshError::NotAllowed(_))));
+    let out = a.g.readmit(&kp).unwrap();
+    a.g.confirm().unwrap();
+    let gw = a.g.wrap_welcome(&out.welcomes[0]).unwrap();
+    b2.g.join(&gw, Some(a.pk())).unwrap().expect("joined");
+    assert_eq!(b2.roster(), set(&[&a, &b]));
+    let ev = b2.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
+}
+
+#[test]
+fn a_readmission_must_be_into_the_same_mesh() {
+    let (_a, mut b) = mesh_of_two();
+    let mut x = Dev::new("x");
+    x.g.create("elsewhere", &[RELAY.into()]).unwrap();
+    // b is in a mesh: x cannot add it as a member of x's.
+    let kp = b.g.key_package_event().unwrap();
+    let out = x.g.add(&[kp]).unwrap();
+    x.g.confirm().unwrap();
+    let gw = x.g.wrap_welcome(&out.welcomes[0]).unwrap();
+    let epoch = b.g.epoch();
+    assert!(matches!(b.g.accept_readmission(&gw), Err(MeshError::Welcome(_))));
+    assert_eq!(b.g.epoch(), epoch);
+    assert_eq!(b.g.name().unwrap(), "home");
+}
