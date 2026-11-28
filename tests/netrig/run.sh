@@ -8,6 +8,7 @@
 #   DUMP=A RUST_LOG=info tests/netrig/run.sh cone cone yes connect
 #   QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 60 3 16
 #   TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
+#   tests/netrig/run.sh island linear        # or: island fork
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -17,13 +18,18 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
   -v noscat-netrig-target:/target:Z -e CARGO_TARGET_DIR=/target \
   -v "$ROOT:/work:Z" -w /work/tests/netrig/node localhost/noscat-netrig \
   cargo build -q --release
+# The island scenarios run the real CLI.
+podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
+  -v noscat-netrig-target:/target:Z -e CARGO_TARGET_DIR=/target \
+  -v "$ROOT:/work:Z" -w /work localhost/noscat-netrig \
+  cargo build -q --release -p noscat
 
 scenario() {
   podman run --rm --privileged \
-    -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-warn}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" \
+    -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
     -v noscat-netrig-target:/target:ro \
-    -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh /rig/rig.sh "$@"
+    -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'if [ "$1" = island ]; then shift; exec sh /rig/island.sh "$@"; fi; exec sh /rig/rig.sh "$@"' rig "$@"
 }
 
 if [ $# -gt 0 ]; then
@@ -42,5 +48,8 @@ QUIC_WAIT_DIRECT=yes scenario cone cone yes connect 75 3 16 || failed=1
 # A terminal relayed through the reachable member at 3% loss: keystroke
 # echoes stay quick, a 4 MiB burst arrives intact, the exit status comes back
 TERM_TEST=yes scenario symmetric symmetric yes connect 60 3 || failed=1
+# Splits and healing: the full device (relays, Marmot group) in islands
+scenario island linear || failed=1
+scenario island fork || failed=1
 [ "$failed" = 0 ] && echo "netrig: all scenarios passed" || echo "netrig: FAILURES"
 exit "$failed"

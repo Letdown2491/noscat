@@ -606,6 +606,43 @@ async fn a_member_that_fell_behind_is_readmitted() {
     }
 }
 
+/// On an island (no relay reachable) a membership change fails at once
+/// with an error that says why, and changes nothing; the data plane
+/// between members goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_island_cannot_change_membership() {
+    logs();
+    let relay = LocalRelay::new(RelayBuilder::default());
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let (na, nb, nx) = (node("ia"), node("ib"), node("ix"));
+    let all = [&na, &nb, &nx];
+    let a = start(&na, "alpha", &url, &all).await;
+    let b = start(&nb, "bravo", &url, &all).await;
+    a.create("home").await.unwrap();
+    invite_and_join(&a, &b).await;
+    relay.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let t0 = std::time::Instant::now();
+    let err = a.remove(&[b.device()]).await.unwrap_err();
+    assert!(matches!(err, noscat_core::device::DeviceError::NoRelay(_)), "{err}");
+    assert!(err.to_string().starts_with("no relay reachable"), "{err}");
+    let err = a.invite(nx.id.public_key()).await.unwrap_err();
+    assert!(matches!(err, noscat_core::device::DeviceError::NoRelay(_)), "{err}");
+    // Well short of a publish timing out on every relay.
+    assert!(t0.elapsed() < Duration::from_secs(25), "took {:?}", t0.elapsed());
+    assert_eq!(a.members().await.len(), 2);
+    assert_eq!(b.members().await.len(), 2);
+
+    for d in [a, b] {
+        d.shutdown().await;
+    }
+    for n in all {
+        let _ = std::fs::remove_dir_all(&n.dir);
+    }
+}
+
 /// A member restarted moments after its last advert knows nobody's
 /// endpoints (the adverts it saw are marked seen, so catching up skips
 /// them), and the others still count it as online. Its first advert says

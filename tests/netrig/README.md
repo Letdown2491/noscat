@@ -40,8 +40,24 @@ protocol (`TERM_HOST`), since rig devices run as `nobody` with no shell;
 the real PTY host, and who may open one, are tested in noscat-client.
 
 The client and CLI now run on these same modules; the rig still drives
-`node/`, which gives it direct control over adverts and probes. Swapping in
-the real `noscat` binary would also need advert delivery through a relay.
+`node/` for the NAT scenarios, which gives it direct control over adverts
+and probes.
+
+## Islands (splits and healing)
+
+`run.sh island linear` and `run.sh island fork` (`island.sh`) run the real
+`noscat up` in each namespace, with in-memory relays (`node`'s
+`netrig-relay` binary) on the same bridge, and split the mesh with
+nftables (TCP to a cut-off address gets a reset, everything else is
+dropped):
+
+| scenario | split | must show |
+|---|---|---|
+| linear | C and D cut off from the only relay and from A, B | C cannot remove anyone ("no relay reachable"), C still reaches D, A adds E and removes D; on heal C lists A, B, C, E and D knows it is out |
+| fork | A, B reach only relay 1; C, D only relay 2 | A commits 8 times, C 6 times; on heal A's deeper branch wins, and C and D, which would have to roll back 6 commits (one past the 5 a member can rewind), end on it with all four members by readmission (ADR 0009) |
+
+The fork scenario takes about 6 minutes: C and D first have to notice
+they fell behind (group events they cannot open, spanning 5 minutes).
 
 Gotchas already paid for:
 - FIPS ignores RFC 5737 documentation addresses, so the fake internet uses
