@@ -3,5 +3,5 @@
 # nftables NAT, netem, coturn as STUN).
 FROM localhost/noscat-dev
 RUN dnf install -y -q dbus-devel clang-devel pkgconf-pkg-config \
-      nftables iproute iproute-tc python3 util-linux procps-ng coturn \
+      nftables conntrack-tools iproute iproute-tc python3 util-linux procps-ng coturn \
     && dnf clean all

@@ -22,11 +22,17 @@
 # QUIC scenario is the guard for the MTU: FIPS does not fragment on relayed
 # paths, and below MTU 1310 every relayed QUIC connection fails.
 #
-#   wan bridge 37.120.10.0/24 (the "internet"; FIPS ignores RFC 5737
-#   documentation ranges, so this must be an ordinary global range)
+#   the "internet": two bridges joined by a core router, so a packet
+#   from one NAT to the other crosses a hop (as it does on the real
+#   internet; FIPS ignores RFC 5737 documentation ranges, so these must
+#   be ordinary global ranges)
+#   37.120.10.0/24
+#     .254 core  router to 37.120.20.0/24
 #     .3  stun   coturn, STUN only
 #     .10 pub    member C (public: true), when with_c=yes
 #     .1  r1 --NAT, 10 ms each way-- 10.1.0.0/24 -- h1 (member A)
+#   37.120.20.0/24
+#     .254 core
 #     .2  r2 --NAT, 10 ms each way-- 10.2.0.0/24 -- h2 (member B)
 #
 # cone NAT = nft masquerade (port-preserving, punchable)
@@ -42,16 +48,21 @@ ns() { n=$1; shift; nsenter --net=/run/netns/"$n" "$@"; }
 ip netns add wan
 ns wan ip link add br0 type bridge
 ns wan ip link set br0 up
+ns wan ip link add br1 type bridge
+ns wan ip link set br1 up
 ns wan ip link set lo up
 
-link_wan() { # ns ip
+link_wan() { # ns ip [bridge]
+  br=${3:-br0}
   ip netns add "$1"
   ip link add "v-$1" type veth peer name eth0 netns "$1"
   ip link set "v-$1" netns wan
-  ns wan ip link set "v-$1" master br0 up
+  ns wan ip link set "v-$1" master "$br" up
   ns "$1" ip addr add "$2/24" dev eth0
   ns "$1" ip link set eth0 up
   ns "$1" ip link set lo up
+  gw=37.120.10.254; [ "$br" = br1 ] && gw=37.120.20.254
+  ns "$1" ip route add default via "$gw"
 }
 link_lan() { # router host subnet-prefix
   ip link add lan0 netns "$1" type veth peer name eth0 netns "$2"
@@ -72,10 +83,29 @@ nat() { # router mode
   ns "$1" tc qdisc add dev eth0 root netem delay 10ms loss "$LOSS%"
 }
 
+ip netns add core
+ip link add v-core0 type veth peer name eth0 netns core
+ip link add v-core1 type veth peer name eth1 netns core
+ip link set v-core0 netns wan
+ip link set v-core1 netns wan
+ns wan ip link set v-core0 master br0 up
+ns wan ip link set v-core1 master br1 up
+ns core ip addr add 37.120.10.254/24 dev eth0
+ns core ip addr add 37.120.20.254/24 dev eth1
+ns core ip link set eth0 up
+ns core ip link set eth1 up
+ns core ip link set lo up
+ns core sysctl -qw net.ipv4.ip_forward=1
 link_wan stun 37.120.10.3
 link_wan pub 37.120.10.10
+# PUB_DELAY_MS: extra delay on the reachable member's link, so signaling
+# relayed through it is slower than the direct path (as through a distant
+# VPS); a hole punch whose two sides start apart fails there.
+[ -n "${PUB_DELAY_MS:-}" ] && ns pub tc qdisc add dev eth0 root netem delay "${PUB_DELAY_MS}ms"
 link_wan r1 37.120.10.1
-link_wan r2 37.120.10.2
+# FLAT=yes: both NATs on one bridge, no hop between them (the rig before
+# the core router; NAT hole punching races harder there).
+if [ "${FLAT:-}" = yes ]; then link_wan r2 37.120.10.2; else link_wan r2 37.120.20.2 br1; fi
 ip netns add h1
 ip netns add h2
 link_lan r1 h1 10.1.0
@@ -117,6 +147,8 @@ for f in /logs/A.log /logs/B.log; do
   grep -h '^t=' "$f" | awk '{k=$3; last[k]=$0} END {for (k in last) print "LAST " last[k]}'
 done | sort -k3
 [ -n "${DUMP:-}" ] && { echo "--- $DUMP log"; grep -v '^t=' "/logs/$DUMP.log" | cut -c1-220 | head -60; }
+# KEEP_LOGS on the host: every log, whole.
+[ -d /keep ] && { cp /logs/* /keep/ 2>/dev/null; for r in r1 r2; do ns $r conntrack -L -p udp > /keep/$r.conntrack 2>&1; done; }
 
 if [ -n "$QUIC_MIB" ] && ! grep -q "RESULT quic A->B .* ok " /logs/A.log; then
   echo "FAIL ($(grep -h 'RESULT quic' /logs/A.log || echo 'no QUIC result'))"

@@ -11,10 +11,21 @@ tests/netrig/run.sh cone symmetric yes connect
 DUMP=A RUST_LOG=info tests/netrig/run.sh cone cone yes connect
 QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 75 3 16
 TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
+KEEP_LOGS=/some/dir tests/netrig/run.sh cone cone yes connect   # every log, whole
+FLAT=yes tests/netrig/run.sh cone cone yes connect              # no hop between the NATs
+PUB_DELAY_MS=40 tests/netrig/run.sh cone cone yes connect       # slow relayed signaling
 ```
 
+`KEEP_LOGS` copies each node's full log, the STUN server's and both
+routers' UDP conntrack tables (`r1.conntrack`, `r2.conntrack`) to a host
+directory: what to read when a hole punch fails.
+
 Topology, NAT modes and the scenario arguments are documented at the top of
-`rig.sh`. Each device runs `node/` as `nobody` with every capability
+`rig.sh`. The two NATs sit on different bridges joined by a core router,
+so a packet from one NAT to the other crosses a hop, as on the internet;
+`FLAT=yes` puts them on one bridge instead. `PUB_DELAY_MS` delays the
+reachable member's link, so signaling relayed through it is slower than
+the direct path, as through a distant VPS. Each device runs `node/` as `nobody` with every capability
 dropped: a thin driver around noscat-core's `Dataplane` and `Streams`, so
 the rig tests the code that ships (it is a standalone crate, not part of
 the published workspace). Devices swap signed adverts through a shared
@@ -56,7 +67,7 @@ dropped):
 | linear | C and D cut off from the only relay and from A, B | C cannot remove anyone ("no relay reachable"), C still reaches D, A adds E and removes D; on heal C lists A, B, C, E and D knows it is out |
 | fork | A, B reach only relay 1; C, D only relay 2 | A commits 8 times, C 6 times; on heal A's deeper branch wins, and C and D, which would have to roll back 6 commits (one past the 5 a member can rewind), end on it with all four members by readmission (ADR 0009) |
 
-| services | none (A and B on one bridge) | B gets A's named web service through its proxy (`site.a.localhost:7080`), A's quick expose by its port (`a.localhost:8001`, free in B's namespace), an upgraded connection echoing, a 404 page for an unknown name, a 403 for another site's Origin; after A's rename the new name works and the old one redirects |
+| services | none (A and B on one bridge) | B gets A's named web service through its proxy (`site.a.localhost:7080`), A's quick expose by its port number (`8001.a.localhost:7080`), an upgraded connection echoing, a 404 page for an unknown name, a 403 for another site's Origin; after A's rename the new name works and the old one redirects |
 
 (`svc.py` is the services scenario's HTTP server and client.)
 
@@ -71,6 +82,12 @@ Gotchas already paid for:
 - `ip netns exec` / `ip -n` remount `/sys`, which rootless podman refuses;
   use `nsenter --net=/run/netns/<name>`.
 - nftables spells the symmetric-NAT flag `fully-random`.
+- Linux masquerade (the rig's cone NAT, and most home routers) gives a
+  host's outgoing packet a different port when a packet from that peer
+  arrived first and was recorded as a new inbound flow. A hole punch only
+  works if both sides send before either side's packets arrive; the
+  conntrack dumps under `KEEP_LOGS` show the stale `[UNREPLIED]` entries
+  and the shifted ports when it does not.
 - FIPS fragments service datagrams only on a direct link. Through a relay
   the limit is the FIPS UDP MTU minus 110 bytes, so FIPS's default 1280
   (limit 1170) silently drops every 1200-byte QUIC packet. noscat-core
