@@ -8,7 +8,7 @@
 #   DUMP=A RUST_LOG=info tests/netrig/run.sh cone cone yes connect
 #   QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 60 3 16
 #   TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
-#   tests/netrig/run.sh island linear        # or: island fork
+#   tests/netrig/run.sh island linear        # or: island fork, island services
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -51,5 +51,7 @@ TERM_TEST=yes scenario symmetric symmetric yes connect 60 3 || failed=1
 # Splits and healing: the full device (relays, Marmot group) in islands
 scenario island linear || failed=1
 scenario island fork || failed=1
+# Services by name through the proxy, across namespaces
+scenario island services || failed=1
 [ "$failed" = 0 ] && echo "netrig: all scenarios passed" || echo "netrig: FAILURES"
 exit "$failed"

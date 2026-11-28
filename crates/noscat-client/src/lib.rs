@@ -11,6 +11,9 @@
 //! - Receiving: [`Client::up`] (files into a directory, other streams to a
 //!   local TCP service), [`Client::expose`] (every stream to a TCP service),
 //!   [`Client::serve_port`] (members may reach one local port by number).
+//! - Services (0.8.0): [`Client::add_service`] and friends (named ports
+//!   this device offers), [`Client::mesh_services`] (every member's, with
+//!   the `*.localhost` URL the proxy serves them at).
 //! - Sending: [`Client::send_file`], [`Client::send_chat`],
 //!   [`Client::send_clipboard`], [`Client::forward`], [`Client::connect`],
 //!   [`Client::pipe_stdio`].
@@ -43,7 +46,11 @@ use quinn::{RecvStream, SendStream};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use noscat_core::{pairing_uri, parse_pairing_relays, parse_pairing_target};
+mod proxy;
 mod terminal;
+
+pub use noscat_core::services::{Service, ServiceKind};
+pub use proxy::DEFAULT_PROXY_PORT;
 
 pub use noscat_core::access::{Group as AccessGroup, Rule as AccessRule};
 pub use noscat_core::apps::TermFrame;
@@ -121,6 +128,10 @@ pub struct ClientConfig {
     /// STUN servers for learning the public address. `None` uses the
     /// data plane's defaults.
     pub stun_servers: Option<Vec<String>>,
+    /// Port of the services proxy on `127.0.0.1` (0.8.0), started by
+    /// [`Client::up`] or [`Client::expose`]. `None` uses
+    /// [`DEFAULT_PROXY_PORT`]; `Some(0)` any free port.
+    pub proxy_port: Option<u16>,
 }
 
 impl Default for ClientConfig {
@@ -137,6 +148,7 @@ impl Default for ClientConfig {
             max_incoming_bytes: None,
             static_peers: Vec::new(),
             stun_servers: None,
+            proxy_port: None,
         }
     }
 }
@@ -180,6 +192,29 @@ pub struct Member {
     /// invitation may still be on its way, `NeverJoined` once a week has
     /// passed without a word from it (remove it and invite it again).
     pub state: MemberState,
+    /// The services its latest advert names (this device: what it
+    /// offers). URLs come with [`Client::mesh_services`].
+    pub services: Vec<Service>,
+}
+
+/// One member's service, as this device reaches it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeshService {
+    /// The member offering it.
+    pub npub: String,
+    pub member_name: Option<String>,
+    pub this_device: bool,
+    /// The member's advert is fresh. An offline member's services stay
+    /// listed (show them as offline).
+    pub online: bool,
+    pub service: Service,
+    /// Where a browser on this device opens it: the proxy's
+    /// `http://<service>.<device>.localhost:<port>`, or
+    /// `http://<device>.localhost:<number>` for a quick expose whose port
+    /// is free here, or `http://localhost:<port>` for this device's own.
+    /// `None` for a TCP service (forward a local port to it) and while
+    /// the proxy is not running.
+    pub url: Option<String>,
 }
 
 /// What the client does on its own, surfaced for UIs. Peers are bech32
@@ -224,6 +259,10 @@ pub enum Event {
     Roster { members: Vec<Member> },
     /// A member's advert arrived (presence and name).
     MemberSeen { peer: String, name: Option<String> },
+    /// Some member's services changed, or its name (and so its services'
+    /// URLs), or the roster: read [`Client::mesh_services`] again (new in
+    /// 0.8.0).
+    ServicesChanged,
     /// One of this device's membership changes lost a race with another
     /// member's and did not happen; it may be retried.
     MeshChangeUndone,
@@ -435,6 +474,10 @@ pub enum ClientError {
     /// Another process is running a device on this state directory.
     #[error("another noscat client is using {} (in this process or another)", .0.display())]
     Busy(PathBuf),
+    /// An argument was refused (a bad service name, a taken port); the
+    /// message says why, for people (new in 0.8.0).
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl From<noscat_core::device::DeviceError> for ClientError {
@@ -548,6 +591,11 @@ struct Inner {
     next_viewer_id: AtomicU64,
     /// The state directory (the terminal session log).
     dir: PathBuf,
+    /// Saved services ([`noscat_core::services::FILE`]).
+    services: Mutex<Vec<Service>>,
+    /// The services proxy, once `up` or `expose` started it.
+    proxy: tokio::sync::Mutex<Option<Arc<proxy::Proxy>>>,
+    proxy_port: u16,
 }
 
 /// What only [`Client`] handles hold: the runtime, the directory lock and
@@ -732,6 +780,7 @@ impl Inner {
                 control: m.control,
                 connected: !m.this_device && (direct.contains(&m.device) || live.contains(&m.device)),
                 state: m.state,
+                services: m.services,
             })
             .collect();
         sort_members(&mut members);
@@ -911,7 +960,9 @@ impl Inner {
                             Some(tx) => (Some(tx), None),
                             None => (None, s.bridge),
                         }
-                    } else if s.ports.contains(&fw.port) {
+                    } else if s.ports.contains(&fw.port)
+                        || self.services.lock().is_ok_and(|v| v.iter().any(|x| x.port == fw.port))
+                    {
                         (None, Some(SocketAddr::from(([127, 0, 0, 1], fw.port))))
                     } else {
                         (None, None)
@@ -976,6 +1027,67 @@ impl Inner {
                     || a.devices().iter().any(|d| a.own_rule(d, AccessGroup::Control).is_some_and(opens))
             });
         self.device.set_control_offered(offered).await;
+    }
+
+    /// What this device offers, saved services first, then the quick
+    /// exposes (named by their port number).
+    fn offered_services(&self) -> Vec<Service> {
+        let mut out = self.services.lock().map(|s| s.clone()).unwrap_or_default();
+        let mut quick: Vec<u16> = self.serving.lock().map(|s| s.ports.iter().copied().collect()).unwrap_or_default();
+        quick.sort_unstable();
+        for port in quick {
+            if !out.iter().any(|s| s.port == port) {
+                out.push(Service { name: port.to_string(), port, kind: ServiceKind::Web });
+            }
+        }
+        out
+    }
+
+    /// Announce what this device offers (from the next advert, sent now
+    /// when it changed).
+    async fn announce_services(&self) {
+        self.device.set_offered_services(self.offered_services()).await;
+    }
+
+    /// Start the services proxy unless it runs. A port in use is logged
+    /// and reported as an event; the client runs on without it.
+    async fn ensure_proxy(self: &Arc<Self>) {
+        let mut p = self.proxy.lock().await;
+        if p.is_some() {
+            return;
+        }
+        match proxy::Proxy::start(self, self.proxy_port, Some(self.dir.clone())).await {
+            Ok(started) => *p = Some(started),
+            Err(e) => {
+                tracing::warn!(port = self.proxy_port, "services proxy not started: {e}");
+                self.emit(Event::Stopped { what: "services proxy", error: Some(format!("127.0.0.1:{}: {e}", self.proxy_port)) });
+            }
+        }
+    }
+
+    async fn refresh_proxy(self: &Arc<Self>) {
+        let p = self.proxy.lock().await.clone();
+        if let Some(p) = p {
+            p.refresh(self).await;
+        }
+    }
+
+    async fn mesh_services(&self) -> Vec<MeshService> {
+        let p = self.proxy.lock().await.clone();
+        proxy::directory(self.device.members().await)
+            .into_iter()
+            .flat_map(|e| {
+                let p = p.clone();
+                e.services.clone().into_iter().map(move |service| MeshService {
+                    npub: e.npub.clone(),
+                    member_name: e.name.clone(),
+                    this_device: e.this_device,
+                    online: e.online,
+                    url: p.as_ref().and_then(|p| p.url(&e, &service)),
+                    service,
+                })
+            })
+            .collect()
     }
 
     /// Whether `peer` may do what `group` covers. Allow and deny rules
@@ -1089,6 +1201,12 @@ impl Inner {
                     DeviceEvent::Roster(_) => {
                         let members = me.members().await;
                         me.emit(Event::Roster { members });
+                        me.refresh_proxy().await;
+                        me.emit(Event::ServicesChanged);
+                    }
+                    DeviceEvent::Services { .. } => {
+                        me.refresh_proxy().await;
+                        me.emit(Event::ServicesChanged);
                     }
                     DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen { peer: npub_of(&device), name }),
                     DeviceEvent::Superseded => me.emit(Event::MeshChangeUndone),
@@ -1213,8 +1331,12 @@ impl Client {
             next_terminal_id: AtomicU64::new(1),
             next_viewer_id: AtomicU64::new(1),
             dir: dir.clone(),
+            services: Mutex::new(noscat_core::services::load(&dir)),
+            proxy: tokio::sync::Mutex::new(None),
+            proxy_port: config.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
         });
         inner.rt().block_on(inner.refresh_control_offer());
+        inner.rt().block_on(inner.announce_services());
         inner.pump();
         let owner = Arc::new(Owner { rt: Some(rt), inner: inner.clone(), dir, temp_dir, _lock: lock });
         if let Ok(mut r) = registry().lock() {
@@ -1643,6 +1765,7 @@ impl Client {
             s.bridge = bridge_to;
         }
         self.inner.start_probing();
+        self.inner.rt().block_on(self.inner.ensure_proxy());
         let addr = self.local_addr();
         self.inner.emit(Event::Listening { npub: self.inner.npub.clone(), addr });
         Ok(addr)
@@ -1661,13 +1784,18 @@ impl Client {
             s.bridge = Some(to);
         }
         self.inner.start_probing();
+        self.inner.rt().block_on(self.inner.ensure_proxy());
         let addr = self.local_addr();
         self.inner.emit(Event::Listening { npub: self.inner.npub.clone(), addr });
         Ok(addr)
     }
 
-    /// Let members forward to `127.0.0.1:port` on this device by number
-    /// ([`Client::forward_port`]); `false` withdraws it.
+    /// A quick expose: let members reach `127.0.0.1:port` on this device
+    /// by number ([`Client::forward_port`]) while this client runs; `false`
+    /// withdraws it. Since 0.8.0 it is announced as a web service named by
+    /// the number (members' browsers open it at
+    /// `http://<device>.localhost:<port>`). Not saved: see
+    /// [`Client::add_service`].
     pub fn serve_port(&self, port: u16, enabled: bool) {
         if let Ok(mut s) = self.inner.serving.lock() {
             if enabled {
@@ -1676,6 +1804,94 @@ impl Client {
                 s.ports.remove(&port);
             }
         }
+        self.inner.rt().block_on(self.inner.announce_services());
+    }
+
+    /// The quick exposes running ([`Client::serve_port`]), by port.
+    #[must_use]
+    pub fn served_ports(&self) -> Vec<u16> {
+        let mut v: Vec<u16> = self.inner.serving.lock().map(|s| s.ports.iter().copied().collect()).unwrap_or_default();
+        v.sort_unstable();
+        v
+    }
+
+    /// This device's saved services, in the order added.
+    #[must_use]
+    pub fn services(&self) -> Vec<Service> {
+        self.inner.services.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Save a service and announce it: members may then connect to
+    /// `127.0.0.1:<port>` here, as the services access group allows, and
+    /// see it by name. Adding a name again replaces it.
+    ///
+    /// # Errors
+    /// A bad name ([`noscat_core::services::check_name`]), port 0, another
+    /// service already on that port, more than
+    /// [`noscat_core::services::MAX_SERVICES`], or the file not written.
+    pub fn add_service(&self, service: Service) -> Result<(), ClientError> {
+        noscat_core::services::check_name(&service.name).map_err(ClientError::Invalid)?;
+        if service.port == 0 {
+            return Err(ClientError::Invalid("port 0 cannot be a service".into()));
+        }
+        let saved = {
+            let mut v = self.inner.services.lock().map_err(|_| ClientError::Invalid("services unavailable".into()))?;
+            if let Some(other) = v.iter().find(|s| s.port == service.port && s.name != service.name) {
+                return Err(ClientError::Invalid(format!("port {} is already the service {}", service.port, other.name)));
+            }
+            let mut next = v.clone();
+            match next.iter_mut().find(|s| s.name == service.name) {
+                Some(s) => *s = service,
+                None => next.push(service),
+            }
+            if next.len() > noscat_core::services::MAX_SERVICES {
+                return Err(ClientError::Invalid(format!("at most {} services", noscat_core::services::MAX_SERVICES)));
+            }
+            noscat_core::services::save(&self.inner.dir, &next)?;
+            *v = next;
+            v.clone()
+        };
+        drop(saved);
+        self.inner.rt().block_on(self.inner.announce_services());
+        Ok(())
+    }
+
+    /// Remove a saved service; `false` when there was none by that name.
+    ///
+    /// # Errors
+    /// When the file cannot be written.
+    pub fn remove_service(&self, name: &str) -> Result<bool, ClientError> {
+        let removed = {
+            let mut v = self.inner.services.lock().map_err(|_| ClientError::Invalid("services unavailable".into()))?;
+            let mut next = v.clone();
+            next.retain(|s| s.name != name);
+            if next.len() == v.len() {
+                false
+            } else {
+                noscat_core::services::save(&self.inner.dir, &next)?;
+                *v = next;
+                true
+            }
+        };
+        if removed {
+            self.inner.rt().block_on(self.inner.announce_services());
+        }
+        Ok(removed)
+    }
+
+    /// Every member's services (this device's included), members in roster
+    /// order, with the URL that works on this device.
+    /// [`Event::ServicesChanged`] says when to ask again.
+    #[must_use]
+    pub fn mesh_services(&self) -> Vec<MeshService> {
+        self.inner.rt().block_on(self.inner.mesh_services())
+    }
+
+    /// The services proxy's port, once [`Client::up`] or
+    /// [`Client::expose`] started it.
+    #[must_use]
+    pub fn proxy_port(&self) -> Option<u16> {
+        self.inner.rt().block_on(async { self.inner.proxy.lock().await.as_ref().map(|p| p.port()) })
     }
 
     // ---- sending ---------------------------------------------------------
@@ -1915,6 +2131,7 @@ mod tests {
             control: false,
             connected: online,
             state: MemberState::Active,
+            services: Vec::new(),
         }
     }
 

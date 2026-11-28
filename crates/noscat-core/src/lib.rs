@@ -23,6 +23,7 @@ pub mod fsutil;
 pub mod identity;
 pub mod marmot;
 pub mod relay;
+pub mod services;
 pub mod streams;
 
 pub use identity::Identity;

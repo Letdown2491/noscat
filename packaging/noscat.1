@@ -36,8 +36,6 @@ there, created (mode 0600) on first use.
 .PP
 Only one process runs a device. While
 .B noscat up
-(or
-.BR expose )
 runs, every other
 .B noscat
 command on the same directory goes through it; when none runs, a command
@@ -74,18 +72,38 @@ Bridge members' default-service streams (see
 .BR PORTS )
 to this TCP service, e.g. 127.0.0.1:22.
 .TP
-.B \-\-serve\-port <port>
-Let members forward to this local port by number (repeatable).
-.TP
 .B \-\-accept\-joins
 Invite every device that sends a join request, without asking. A join
 request only needs this device's npub, which is not secret, so use it
 while setting devices up and turn it off afterwards.
 .RE
 .TP
-.BI "expose \-\-to " addr
-Run this device and expose one TCP service to members as its default
-service.
+.BI "expose add " "name port" " \fR[\fB\-\-tcp\fR]"
+Save a service: members see it by name and may connect to
+.RI 127.0.0.1: port
+here, as the services access group allows (see
+.BR access ).
+The name is lowercase letters, digits and
+.BR \- ,
+since it becomes part of a URL. With
+.BR \-\-tcp
+it is not for browsers (SSH, a database): members forward a local port to
+it. Adding a name again replaces it.
+.TP
+.B expose list
+This device's services, then every member's, with the URL that opens
+each in a browser here (see
+.BR SERVICES ).
+.TP
+.BI "expose remove " name
+Stop offering a saved service.
+.TP
+.BI expose " port"
+A quick expose: offer a local port (a dev server), named by its number,
+until Ctrl-C. Members open it at
+.RI http:// device .localhost: port
+when that port is free on their machine, else at
+.RI http:// port . device .localhost:7080.
 .TP
 .B serve
 Netcat listen: bridge the first member stream to stdio.
@@ -111,8 +129,8 @@ Listen on local TCP
 .I port
 and carry each connection to a member's default service, or with
 .B \-\-remote\-port <port>
-to a port the member serves
-.RB ( "up \-\-serve\-port" ).
+to a port the member serves (one of its services, see
+.BR "expose list" ).
 The listener binds 127.0.0.1;
 .B \-\-bind <ip>
 exposes it further, and anyone who can reach it can use the forward.
@@ -294,11 +312,45 @@ that member otherwise. Members on the same LAN find each other by mDNS.
 A member's
 .I default service
 is whatever it exposes
-.RB ( "up \-\-to"
+.RB ( "up \-\-to" ).
+Other local ports are reachable only if the member offers them as
+services
+.RB ( "expose add" ", " "expose " \fIport\fR).
+.SH SERVICES
+While
+.B noscat up
+runs, it serves members' web services to this machine's browsers on
+127.0.0.1:7080
+.RB ( \-\-proxy\-port
+changes it):
+.RS
+.TP
+.RI http:// service . device .localhost:7080
+a named service, where
+.I device
+is the member's name in lowercase with every other run of characters a
+.B \-
+.RB ( "Pixel 9a"
+is
+.BR pixel\-9a ),
+or its npub;
+.TP
+.RI http://localhost:7080
+a page listing every member's services.
+.RE
+.PP
+Browsers resolve
+.I *.localhost
+to this machine themselves, so there is no DNS and no certificate; the
+connection to the member is end to end encrypted. A renamed device's old
+URL redirects to its new one for 30 days. The proxy refuses requests from
+other web sites (an
+.B Origin
 or
-.BR expose ).
-Other local ports are reachable only if the member serves them by number
-.RB ( "up \-\-serve\-port" ).
+.B Referer
+that is not a
+.I *.localhost
+URL); other users of this machine can reach it, as they can a forward.
 .SH CHAT
 .B up
 runs a terminal chat on stdin. Incoming messages print with the
@@ -348,6 +400,12 @@ A known address of a device (repeatable).
 .TP
 .B \-\-no\-lan
 Do not look for members on the LAN (mDNS).
+.TP
+.BI \-\-proxy\-port " port"
+Where
+.B up
+serves members' web services on 127.0.0.1 (default 7080; see
+.BR SERVICES ).
 .TP
 .BI \-\-stun " host:port"
 A STUN server for learning this device's public address (repeatable).
@@ -404,6 +462,14 @@ line:
 .PP
 .nf
     noscat mesh join npub1...
+.fi
+.PP
+A web app on a home server, opened from a laptop's browser:
+.PP
+.nf
+    noscat expose add grafana 3000         # on the server ("home server")
+    noscat up                              # on the laptop
+    # then open http://grafana.home\-server.localhost:7080
 .fi
 .PP
 SSH to a member through the mesh:

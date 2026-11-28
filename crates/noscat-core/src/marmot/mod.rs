@@ -2105,6 +2105,7 @@ impl MeshGroup {
         reachable: bool,
         control: bool,
         hello: bool,
+        services: &[crate::services::Service],
     ) -> Result<Event, MeshError> {
         let mut tags = Vec::new();
         if hello {
@@ -2120,6 +2121,7 @@ impl MeshGroup {
         if control {
             tags.push(vec!["control".to_string(), "1".to_string()]);
         }
+        tags.extend(services.iter().take(crate::services::MAX_SERVICES).map(crate::services::Service::tag));
         self.send_app(ADVERT_KIND, tags, fips_advert_json.unwrap_or_default().to_string())
     }
 }

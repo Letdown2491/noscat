@@ -66,6 +66,10 @@ struct DeviceArgs {
     /// Do not look for members on the LAN (mDNS).
     #[arg(long, global = true)]
     no_lan: bool,
+    /// Port on 127.0.0.1 where `up` serves members' web services to this
+    /// machine's browsers [default: 7080].
+    #[arg(long, global = true)]
+    proxy_port: Option<u16>,
     /// STUN server, `host:port` (repeatable). Overrides the mesh's own
     /// (`mesh stun`); without it a shared mesh with none uses public STUN
     /// servers and a private mesh uses none.
@@ -95,11 +99,21 @@ enum Command {
     /// unit on Linux, launchd agent on macOS).
     #[command(subcommand)]
     Service(ServiceCommand),
-    /// Run this device and expose one TCP service to members.
+    /// Offer services to members by name: `expose add`, `expose list`,
+    /// `expose remove`, or `expose <port>` for a quick expose while the
+    /// command runs. Members' browsers open web services at
+    /// http://<service>.<device>.localhost:7080 while their `up` runs.
+    #[command(args_conflicts_with_subcommands = true)]
     Expose {
-        /// The local service, e.g. 127.0.0.1:8000.
-        #[arg(long)]
-        to: SocketAddr,
+        #[command(subcommand)]
+        cmd: Option<ExposeCommand>,
+        /// Quick expose: a local port (a dev server), named by its number,
+        /// until Ctrl-C.
+        port: Option<u16>,
+        /// Before 0.8.0: run this device with every member stream going to
+        /// this TCP service. Use `up --to` instead.
+        #[arg(long, hide = true)]
+        to: Option<SocketAddr>,
     },
     /// Netcat listen: bridge the first member stream to stdio.
     Serve,
@@ -139,7 +153,8 @@ enum Command {
         /// can reach it can use the forward.
         #[arg(long, default_value = "127.0.0.1")]
         bind: IpAddr,
-        /// A port the member serves (`up --serve-port`) [default: its default service].
+        /// A port the member serves (one of its services, `noscat expose list`)
+    /// [default: its default service].
         #[arg(long, default_value_t = 0)]
         remote_port: u16,
     },
@@ -208,13 +223,36 @@ struct UpArgs {
     /// Bridge members' default-service streams to this TCP service, e.g. 127.0.0.1:22.
     #[arg(long)]
     to: Option<SocketAddr>,
-    /// Let members forward to this local port by number (repeatable).
-    #[arg(long = "serve-port")]
+    /// Before 0.8.0: let members forward to this local port. Now a quick
+    /// expose for as long as `up` runs (`noscat expose <port>`).
+    #[arg(long = "serve-port", hide = true)]
     serve_ports: Vec<u16>,
     /// Invite every device that asks to join (scanned this device's QR, or
     /// otherwise knows its npub) without asking. Off by default.
     #[arg(long)]
     accept_joins: bool,
+}
+
+#[derive(Subcommand)]
+enum ExposeCommand {
+    /// Save a service: members see it by name and may connect to the local
+    /// port, as the services access group allows. Adding a name again
+    /// replaces it.
+    Add {
+        /// Lowercase letters, digits and '-' (it is part of a URL).
+        name: String,
+        /// The port on this device's loopback (127.0.0.1).
+        port: u16,
+        /// Not for browsers (SSH, a database): members forward a local port
+        /// to it instead of opening a URL.
+        #[arg(long)]
+        tcp: bool,
+    },
+    /// This device's services, then every member's, with the URL that
+    /// opens each here.
+    List,
+    /// Stop offering a saved service.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -262,6 +300,9 @@ fn service_argv(cli_dir: Option<&Path>, verbose: bool, d: &DeviceArgs, up: &UpAr
         .or_else(|| std::env::var_os("NOSCAT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from));
     if let Some(dir) = dir {
         a.extend(["--dir".into(), abs(&dir)?]);
+    }
+    if let Some(p) = d.proxy_port {
+        a.extend(["--proxy-port".into(), p.to_string()]);
     }
     for r in &d.relays {
         a.extend(["--relay".into(), r.clone()]);
@@ -479,6 +520,7 @@ fn config(dir: &Path, d: &DeviceArgs) -> Result<ClientConfig> {
         lan_discovery: !d.no_lan,
         static_peers,
         stun_servers: (!d.stun.is_empty()).then(|| d.stun.clone()),
+        proxy_port: d.proxy_port,
         ..ClientConfig::default()
     })
 }
@@ -864,18 +906,34 @@ fn main() -> Result<()> {
                 }
                 for p in &serve_ports {
                     c.serve_port(*p, true);
-                    eprintln!("# 🔓 members may forward to local port {p}");
+                    eprintln!("# 🔓 exposing local port {p} to members (`--serve-port` is deprecated: `noscat expose {p}`)");
+                }
+                if let Some(port) = c.proxy_port() {
+                    eprintln!("# 🌐 members' web services open at http://<service>.<device>.localhost:{port} (`noscat expose list`)");
                 }
                 Ok(())
             })?;
         }
-        Command::Expose { to } => {
+        Command::Expose { cmd: _, port: _, to: Some(to) } => {
+            eprintln!("# note: `expose --to` is deprecated and goes away in 0.9.0; use `noscat up --to {to}`");
             run_device(&dir, d, false, |c| {
                 c.expose(to)?;
                 eprintln!("# 🔗 exposing tcp/{to} to members");
                 Ok(())
             })?;
         }
+        Command::Expose { cmd: Some(cmd), .. } => {
+            let op = match cmd {
+                ExposeCommand::Add { name, port, tcp } => Op::ServiceAdd { name, port, tcp },
+                ExposeCommand::List => Op::Services,
+                ExposeCommand::Remove { name } => Op::ServiceRemove { name },
+            };
+            run_op(&dir, d, op)?;
+        }
+        Command::Expose { cmd: None, port: Some(port), to: None } => {
+            run_op(&dir, d, Op::ExposePort { port })?;
+        }
+        Command::Expose { cmd: None, port: None, to: None } => run_op(&dir, d, Op::Services)?,
         Command::Serve => {
             let rt = tokio::runtime::Runtime::new()?;
             let ctx = start_service(&dir, d, &rt)?;

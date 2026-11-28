@@ -80,6 +80,52 @@ pub struct MeshMember {
     pub connected: bool,
     /// Whether it has shown up since it was added.
     pub state: MemberState,
+    /// The services its latest advert names (this device: its own). URLs
+    /// come with `mesh_services` (new in 0.8.0).
+    pub services: Vec<Service>,
+}
+
+/// How a service is used (new in 0.8.0).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceKind {
+    /// HTTP: open it in a browser.
+    Web,
+    /// Anything else (SSH, a database): forward a local port to it.
+    Tcp,
+}
+
+/// A named service: a port on the member's own loopback (new in 0.8.0).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    pub name: String,
+    pub port: u16,
+    pub kind: ServiceKind,
+}
+
+/// A member's service as this device reaches it (new in 0.8.0).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct MeshService {
+    pub npub: String,
+    pub member_name: Option<String>,
+    pub this_device: bool,
+    /// Its member's advert is fresh; an offline member's services stay
+    /// listed (show them as offline).
+    pub online: bool,
+    pub service: Service,
+    /// Where a browser on this device opens it; None for a TCP service
+    /// (use `forward_port`) and while the proxy is not running.
+    pub url: Option<String>,
+}
+
+fn service(s: noscat_client::Service) -> Service {
+    Service {
+        name: s.name,
+        port: s.port,
+        kind: match s.kind {
+            noscat_client::ServiceKind::Web => ServiceKind::Web,
+            noscat_client::ServiceKind::Tcp => ServiceKind::Tcp,
+        },
+    }
 }
 
 /// Whether a member has shown up since it was added.
@@ -117,6 +163,7 @@ fn member(m: noscat_client::Member) -> MeshMember {
         control: m.control,
         connected: m.connected,
         state: m.state.into(),
+        services: m.services.into_iter().map(service).collect(),
     }
 }
 
@@ -281,6 +328,9 @@ pub enum Event {
     Roster { members: Vec<MeshMember> },
     /// A member's advert arrived (presence, name).
     MemberSeen { peer: String, name: Option<String> },
+    /// Some member's services, or the names in their URLs, changed: read
+    /// `mesh_services` again (new in 0.8.0).
+    ServicesChanged,
     /// A membership change of ours lost a race with another member's and
     /// did not happen; it may be retried.
     MeshChangeUndone,
@@ -339,6 +389,7 @@ fn event(ev: noscat_client::Event) -> Option<Event> {
         E::MeshJoined { name } => Event::MeshJoined { name },
         E::Roster { members } => Event::Roster { members: members.into_iter().map(member).collect() },
         E::MemberSeen { peer, name } => Event::MemberSeen { peer, name },
+        E::ServicesChanged => Event::ServicesChanged,
         E::MeshChangeUndone => Event::MeshChangeUndone,
         E::MeshLeft => Event::MeshLeft,
         E::JoinRequest { peer, name } => Event::JoinRequest { peer, name },
@@ -673,9 +724,65 @@ impl NoscatClient {
         self.client.expose(to).map(|a| a.port()).map_err(NoscatError::fail)
     }
 
-    /// Let members forward to 127.0.0.1:port here by number.
+    /// A quick expose: let members reach 127.0.0.1:port here by number
+    /// while the client runs, announced as a web service named by the
+    /// number (since 0.8.0). Not saved: see `add_service`.
     pub fn serve_port(&self, port: u16, enabled: bool) {
         self.client.serve_port(port, enabled);
+    }
+
+    /// Listen on 127.0.0.1:local_port; each connection goes to port
+    /// remote_port on the member (one of its services). Returns the
+    /// forward id (new in 0.8.0).
+    pub fn forward_port(&self, target_npub: String, local_port: u16, remote_port: u16) -> u64 {
+        self.client.forward_port(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port)), remote_port)
+    }
+
+    /// This device's saved services (new in 0.8.0).
+    pub fn services(&self) -> Vec<Service> {
+        self.client.services().into_iter().map(service).collect()
+    }
+
+    /// Save a service and announce it; a name again replaces it. Refused
+    /// for a bad name, port 0 or a port another service has (new in
+    /// 0.8.0). Blocking (it publishes an advert).
+    pub fn add_service(&self, service: Service) -> Result<(), NoscatError> {
+        let kind = match service.kind {
+            ServiceKind::Web => noscat_client::ServiceKind::Web,
+            ServiceKind::Tcp => noscat_client::ServiceKind::Tcp,
+        };
+        self.client
+            .add_service(noscat_client::Service { name: service.name, port: service.port, kind })
+            .map_err(NoscatError::fail)
+    }
+
+    /// Remove a saved service; false when there was none by that name
+    /// (new in 0.8.0). Blocking.
+    pub fn remove_service(&self, name: String) -> Result<bool, NoscatError> {
+        self.client.remove_service(&name).map_err(NoscatError::fail)
+    }
+
+    /// Every member's services with the URL that works on this device
+    /// (new in 0.8.0). `ServicesChanged` says when to read it again.
+    pub fn mesh_services(&self) -> Vec<MeshService> {
+        self.client
+            .mesh_services()
+            .into_iter()
+            .map(|m| MeshService {
+                npub: m.npub,
+                member_name: m.member_name,
+                this_device: m.this_device,
+                online: m.online,
+                service: service(m.service),
+                url: m.url,
+            })
+            .collect()
+    }
+
+    /// The services proxy's port once `up` or `expose` started it (new in
+    /// 0.8.0).
+    pub fn proxy_port(&self) -> Option<u16> {
+        self.client.proxy_port()
     }
 
     /// Send a file; the outcome arrives as events. Resumes a partial the

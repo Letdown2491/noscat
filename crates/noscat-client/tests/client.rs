@@ -117,6 +117,7 @@ fn two_clients_end_to_end() {
         lan_discovery: false,
         static_peers: peers.clone(),
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     };
     let mut a = Client::start(cfg(&ida, pa, "alpha", tmp("alpha"))).unwrap();
@@ -285,6 +286,7 @@ fn dropping_the_client_frees_the_directory() {
         mesh_dir: Some(dir.clone()),
         lan_discovery: false,
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     };
 
@@ -317,6 +319,7 @@ fn join_over(rt: &tokio::runtime::Runtime, a_relays: Vec<String>, url: &str) {
         mesh_dir: Some(tmp(name)),
         lan_discovery: false,
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     };
     let a = Client::start(cfg(&ida, a_relays, "relay-a")).unwrap();
@@ -365,6 +368,7 @@ fn a_relay_that_comes_up_later_is_used() {
         mesh_dir: Some(tmp(name)),
         lan_discovery: false,
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     };
     let a = Client::start(cfg(&ida, "late-a")).unwrap();
@@ -413,6 +417,7 @@ fn join_requests_are_listed_until_invited() {
         device_name: Some(name.into()),
         lan_discovery: false,
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     };
     let a = Client::start(cfg(&ida, "req-a")).unwrap();
@@ -456,6 +461,7 @@ fn mesh_pair(url: &str) -> (Client, Client, Receiver<Event>, Receiver<Event>) {
         lan_discovery: false,
         static_peers: peers.clone(),
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
         ..ClientConfig::default()
     };
     let mut a = Client::start(cfg(&ida, pa, "viewer")).unwrap();

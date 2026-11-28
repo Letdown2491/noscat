@@ -67,6 +67,13 @@ pub enum Op {
     Qr,
     /// Devices that asked to join and are not members yet.
     Requests,
+    /// This device's services, then every member's with its URL.
+    Services,
+    /// Save a service (a name again replaces it).
+    ServiceAdd { name: String, port: u16, tcp: bool },
+    ServiceRemove { name: String },
+    /// A quick expose of a local port, until the command ends.
+    ExposePort { port: u16 },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -466,6 +473,68 @@ pub async fn exec(
                 err = stopped => if let Some(e) = err { return Err(e) },
                 () = stop => { ctx.client.cancel_forward(id); }
             }
+        }
+        Op::Services => {
+            let (saved, quick, all, proxy) =
+                ctx.blocking(|c| Ok((c.services(), c.served_ports(), c.mesh_services(), c.proxy_port()))).await?;
+            if saved.is_empty() && quick.is_empty() {
+                line(out, "this device offers no services (`noscat expose add <name> <port>`)");
+            } else {
+                line(out, "on this device:");
+                for s in &saved {
+                    line(out, format!("  {:<20} port {:<5} {}", s.name, s.port, s.kind));
+                }
+                for p in &quick {
+                    line(out, format!("  {:<20} port {:<5} quick expose, while its command runs", p, p));
+                }
+            }
+            let others: Vec<_> = all.iter().filter(|m| !m.this_device).collect();
+            if !others.is_empty() {
+                line(out, "in the mesh:");
+                for m in others {
+                    let who = m.member_name.clone().unwrap_or_else(|| m.npub.clone());
+                    let off = if m.online { "" } else { " (offline)" };
+                    let how = match (&m.url, m.service.kind) {
+                        (Some(url), _) => url.clone(),
+                        (None, noscat_client::ServiceKind::Tcp) => {
+                            format!("tcp: noscat forward {} --remote-port {} --port <local port>", m.npub, m.service.port)
+                        }
+                        (None, _) => "web: run `noscat up` for its browser URL".to_string(),
+                    };
+                    line(out, format!("  {who}{off}: {} ({}) {how}", m.service.name, m.service.port));
+                }
+            }
+            if proxy.is_none() && all.iter().any(|m| !m.this_device && m.service.kind == noscat_client::ServiceKind::Web) {
+                line(out, "browser URLs work while `noscat up` runs (it serves them on 127.0.0.1:7080)");
+            }
+        }
+        Op::ServiceAdd { name, port, tcp } => {
+            let kind = if tcp { noscat_client::ServiceKind::Tcp } else { noscat_client::ServiceKind::Web };
+            let n = name.clone();
+            ctx.blocking(move |c| c.add_service(noscat_client::Service { name: n, port, kind })).await?;
+            line(out, format!("members now see {name} (local port {port}, {kind}); the services access group decides who may connect"));
+        }
+        Op::ServiceRemove { name } => {
+            let n = name.clone();
+            if ctx.blocking(move |c| c.remove_service(&n)).await? {
+                line(out, format!("removed {name}"));
+            } else {
+                return Err(format!("no service called {name}"));
+            }
+        }
+        Op::ExposePort { port } => {
+            ctx.blocking(move |c| {
+                c.serve_port(port, true);
+                Ok::<_, noscat_client::ClientError>(())
+            })
+            .await?;
+            line(out, format!("exposing local port {port} to members until Ctrl-C (members open http://<this device>.localhost:{port})"));
+            stop.await;
+            ctx.blocking(move |c| {
+                c.serve_port(port, false);
+                Ok::<_, noscat_client::ClientError>(())
+            })
+            .await?;
         }
         Op::Rename { name } => {
             let n = name.clone();

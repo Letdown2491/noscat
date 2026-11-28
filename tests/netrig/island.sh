@@ -5,7 +5,7 @@
 # inside a --privileged rootless container; run.sh is the entry point
 # (`run.sh island linear`).
 #
-# Usage: island.sh linear | fork
+# Usage: island.sh linear | fork | services
 #   linear: one relay. C and D are cut off from it and from A and B: an
 #           island with no relay. It keeps its data plane (C stays
 #           connected to D). Meanwhile A adds E and removes D. On heal C
@@ -17,10 +17,16 @@
 #           branch (A's STUN list, all four members) by readmission
 #           (ADR 0009). That takes about 6 minutes: they first have to
 #           notice they fell behind.
+#   services: no split. A offers a named web service and a quick expose;
+#           B's browser side (svc.py, through B's proxy on 7080) must get
+#           the service by name, the quick expose by its port, an upgraded
+#           connection echoing, a 404 page for an unknown name, a 403 for
+#           another site's Origin, and after A's rename the new name and a
+#           redirect from the old one.
 #
 # env: DUMP=<a|b|c|d|e> (print that device's log at the end), RUST_LOG
 set -eu
-MODE=${1:?usage: island.sh linear|fork}
+MODE=${1:?usage: island.sh linear|fork|services}
 NOSCAT=${NOSCAT:-/target/release/noscat}
 RELAY=${RELAY:-/target/release/netrig-relay}
 ns() { n=$1; shift; nsenter --net=/run/netns/"$n" "$@"; }
@@ -55,6 +61,7 @@ for r in $RELAYS; do
 done
 DEVICES="a b c d"
 [ "$MODE" = linear ] && DEVICES="a b c d e"
+[ "$MODE" = services ] && DEVICES="a b"
 
 cli() { _c=$1; shift; asme "$_c" "$NOSCAT" --dir "/tmp/dev-$_c" $RELAY_ARGS "$@"; }
 npub() { cat "/tmp/npub-$1"; }
@@ -113,12 +120,39 @@ heal() { for _h in $DEVICES; do ns "$_h" nft delete table inet split 2> /dev/nul
 join_via() { cli "$1" mesh join "$(npub "$2")" --timeout 120 > "/logs/$1-join.log" 2>&1 & }
 sleep 3
 cli a mesh create home > /dev/null
-for d in b c d; do join_via "$d" a; done
+JOINERS=$(echo "$DEVICES" | sed 's/^a //; s/ e$//')
+for d in $JOINERS; do join_via "$d" a; done
 sleep 3
-for d in b c d; do cli a mesh invite "$(npub "$d")" > /dev/null || fail "invite $d"; done
-for d in a b c d; do until_ok 90 "$d lists four members" members_are "$d" a b c d; done
+for d in $JOINERS; do cli a mesh invite "$(npub "$d")" > /dev/null || fail "invite $d"; done
+if [ "$MODE" = services ]; then
+  for d in a b; do until_ok 90 "$d lists two members" members_are "$d" a b; done
+else
+  for d in a b c d; do until_ok 90 "$d lists four members" members_are "$d" a b c d; done
+fi
 
 case $MODE in
+services)
+  echo "=== services: A offers site (named) and 8001 (quick); B opens them through its proxy"
+  svc() { _s=$1; shift; asme "$_s" python3 /rig/svc.py "$@"; }
+  svc a serve 8000 site > /logs/svc-site.log 2>&1 &
+  svc a serve 8001 dev > /logs/svc-dev.log 2>&1 &
+  sleep 1
+  cli a expose add site 8000 > /dev/null || fail "expose add"
+  cli a expose 8001 > /logs/a-expose.log 2>&1 &
+  # svc_says <device> <expect prefix> <svc.py args...>
+  svc_says() { _d=$1; _want=$2; shift 2; svc "$_d" "$@" 2>&1 | grep -q "^$_want"; }
+  until_ok 60 "b opens site by name" svc_says b "200 site /x host=site.a.localhost:7080" get 7080 site.a.localhost:7080
+  until_ok 60 "b opens the quick expose by port" svc_says b "200 dev /x host=a.localhost:8001" get 8001 a.localhost:8001
+  until_ok 30 "an upgraded connection echoes" svc_says b "ws ok" ws 7080 site.a.localhost:7080
+  svc_says b "404" get 7080 nope.a.localhost:7080 || fail "an unknown name is not a 404 page"
+  svc_says b "403" get 7080 site.a.localhost:7080 https://evil.example || fail "another site's request was not refused"
+  svc_says b "200 site" get 7080 site.a.localhost:7080 http://other.a.localhost:7080 || fail "a *.localhost Origin was refused"
+  cli a name "Alpha Two" > /dev/null
+  until_ok 60 "b opens site by a's new name" svc_says b "200 site" get 7080 site.alpha-two.localhost:7080
+  svc_says b "308 location=http://site.alpha-two.localhost:7080/x" get 7080 site.a.localhost:7080 || fail "the old name does not redirect"
+  cli b expose list 2>&1 | grep -q "http://site.alpha-two.localhost:7080" || fail "b's expose list lacks a's URL"
+  echo "ok: expose list on b shows a's URL"
+  ;;
 linear)
   echo "=== island with no relay: C, D cut off; A adds E and removes D; heal"
   for d in c d; do isolate "$d" "$(ip_of r1)" "$(ip_of a)" "$(ip_of b)" "$(ip_of e)"; done

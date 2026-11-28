@@ -89,7 +89,7 @@ fn create_invite_and_talk() {
     // Every device is an admin.
     assert!(b.g.members().unwrap().iter().all(|m| m.admin));
 
-    let ev = b.g.send_advert(Some(r#"{"x":1}"#), "laptop", true, false, false).unwrap();
+    let ev = b.g.send_advert(Some(r#"{"x":1}"#), "laptop", true, false, false, &[]).unwrap();
     assert_eq!(ev.kind, Kind::Custom(GROUP_KIND));
     let got = a.g.process(&ev).unwrap();
     let got = apps(&got);
@@ -383,7 +383,7 @@ fn a_new_member_is_pending_until_it_speaks() {
     // And on a member that only saw the Add.
     assert_eq!(state_of(&b, &c), MemberState::Pending);
     // Its first message makes it active.
-    let ev = c.g.send_advert(None, "phone", false, false, false).unwrap();
+    let ev = c.g.send_advert(None, "phone", false, false, false, &[]).unwrap();
     a.g.process(&ev).unwrap();
     b.g.process(&ev).unwrap();
     assert_eq!(state_of(&a, &c), MemberState::Active);
@@ -433,7 +433,7 @@ fn owed_welcomes_back_off_and_end_when_the_member_shows_up() {
     assert_ne!(gw1.id, gw2.id);
     b.g.join(&gw2, Some(a.pk())).unwrap().unwrap();
     // B speaks: nothing is owed any more.
-    let ev = b.g.send_advert(None, "laptop", false, false, false).unwrap();
+    let ev = b.g.send_advert(None, "laptop", false, false, false, &[]).unwrap();
     a.g.process(&ev).unwrap();
     assert!(a.g.due_welcomes().is_empty());
     assert!(a.g.meta.owed_welcomes.is_empty());

@@ -44,7 +44,7 @@ impl Rig {
     fn cmd(&self, d: &Dev, args: &[&str]) -> Command {
         let mut c = Command::new(BIN);
         c.arg("--dir").arg(&d.dir);
-        c.args(["--relay", &self.relay, "--listen", &d.listen.to_string(), "--no-lan", "--stun", "stun:127.0.0.1:9"]);
+        c.args(["--relay", &self.relay, "--listen", &d.listen.to_string(), "--no-lan", "--stun", "stun:127.0.0.1:9", "--proxy-port", "0"]);
         for p in &self.peers {
             c.args(["--peer", p]);
         }
@@ -177,6 +177,17 @@ fn cli_end_to_end() {
     let members = rig.ok(&a, &["mesh", "members"]);
     assert!(members.contains("2 member(s)"), "{members}");
     assert!(rig.cmd(&a, &["up"]).output().unwrap().status.code() != Some(0), "a second up must fail");
+
+    // Named services, through the running `up`.
+    let added = rig.ok(&a, &["expose", "add", "site", "18080"]);
+    assert!(added.contains("members now see site"), "{added}");
+    rig.ok(&a, &["expose", "add", "db", "15432", "--tcp"]);
+    assert!(!rig.cmd(&a, &["expose", "add", "Bad Name", "1"]).output().unwrap().status.success(), "a bad name is refused");
+    let listed = rig.ok(&a, &["expose", "list"]);
+    assert!(listed.contains("site") && listed.contains("18080") && listed.contains("db") && listed.contains("tcp"), "{listed}");
+    let removed = rig.ok(&a, &["expose", "remove", "db"]);
+    assert!(removed.contains("removed db"), "{removed}");
+    assert!(!rig.cmd(&a, &["expose", "remove", "db"]).output().unwrap().status.success(), "removing twice fails");
 
     // B (not running) sends to A.
     let said = rig.ok(&b, &["chat", &a.npub, "hello", "from", "b"]);
