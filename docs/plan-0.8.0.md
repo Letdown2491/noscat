@@ -132,8 +132,8 @@ expose target and the port forwards):
       Firefox, Safari and Edge on each platform, and in Chrome and Firefox
       on Android; Vite's host check and live reload through the proxy.
       Document the fallback where a browser does not resolve it.
-      Tested by hand on Linux and Android (2026-11-28); macOS (Safari)
-      and Windows (Edge) not yet.
+      Tested by hand (2026-11-28) in Chrome, Firefox and Edge on desktop
+      and Chrome and Firefox on Android; Safari and Vite not yet.
 - [x] Netrig: a member's HTTP service through the proxy by name and by
       port, a WebSocket through it, a rename, an unknown name, and a
       request from another origin refused. (`run.sh island services`; the
