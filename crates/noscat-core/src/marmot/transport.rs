@@ -66,7 +66,7 @@ pub fn seal_group_event(
     let mut nonce = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce);
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce), mls_bytes)
+        .encrypt(&Nonce::from(nonce), mls_bytes)
         .map_err(|_| TransportError("encrypt failed".into()))?;
     let mut payload = Vec::with_capacity(12 + ct.len());
     payload.extend_from_slice(&nonce);
@@ -113,7 +113,7 @@ pub fn decrypt_group_payload(group_event_key: &[u8; 32], payload: &[u8]) -> Opti
         return None;
     }
     let cipher = ChaCha20Poly1305::new(group_event_key.into());
-    cipher.decrypt(Nonce::from_slice(&payload[..12]), &payload[12..]).ok()
+    cipher.decrypt(&Nonce::try_from(&payload[..12]).ok()?, &payload[12..]).ok()
 }
 
 // ---- kind 30443 --------------------------------------------------------

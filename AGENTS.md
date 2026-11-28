@@ -44,7 +44,9 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
      CI for the rest.
 2. **No em or en dashes anywhere in the repo, and no hyphen standing in for
    one** (" - " between words): use a colon, semicolon, comma or parentheses.
-   Code comments, UI text, docs and commit messages alike.
+   Code comments, UI text, docs and commit messages alike. The one
+   exception is the man page's NAME line (`noscat \- ...`), which man
+   page tools require.
 3. **GitHub pushes go over SSH**: `git push git@github.com:Letdown2491/noscat.git main`.
    The stored HTTPS credential lacks the `workflow` scope.
 4. **Versioning for releases**: bump the workspace version in Cargo.toml before

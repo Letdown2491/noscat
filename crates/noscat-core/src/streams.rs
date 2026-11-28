@@ -16,7 +16,6 @@
 //! datagram to a new peer (it would otherwise cost QUIC a 1 s retransmit),
 //! and turns "member offline" into a prompt error.
 
-use nostr::nips::nip19::ToBech32 as _;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, IoSliceMut};
@@ -416,7 +415,7 @@ impl Streams {
 
         let ck = rcgen::generate_simple_self_signed(vec![me.clone()])
             .map_err(|e| StreamsError::Tls(e.to_string()))?;
-        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der());
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der());
         let mut server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|e| StreamsError::Tls(e.to_string()))?
@@ -479,7 +478,7 @@ impl Streams {
         };
         tokio::time::timeout(timeout, attempt)
             .await
-            .map_err(|_| StreamsError::Unreachable(peer.to_bech32().unwrap_or_else(|_| peer.to_hex())))
+            .map_err(|_| StreamsError::Unreachable(crate::npub(&peer)))
     }
 
     /// Open a QUIC connection to a member. Waits up to `timeout` for the
@@ -490,7 +489,7 @@ impl Streams {
         timeout: Duration,
     ) -> Result<Connection, StreamsError> {
         if !self.is_allowed(&peer) {
-            return Err(StreamsError::Unreachable(peer.to_bech32().unwrap_or_else(|_| peer.to_hex())));
+            return Err(StreamsError::Unreachable(crate::npub(&peer)));
         }
         self.probe(peer, timeout).await?;
         let addr = self

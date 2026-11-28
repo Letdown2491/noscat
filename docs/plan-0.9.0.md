@@ -61,6 +61,18 @@ A private mesh without DNS:
 Not taken (ADR 0010): plain `ws://` for the join, a one-time guest key in
 the QR, a key the inviter makes for the joiner, pinned certificates.
 
+Ideas, not decided:
+
+- [ ] A clipboard access rule, apart from send: today the send group
+      covers files, chat and clipboard text alike, and the apps put
+      shared text on the clipboard only after the user taps it (raised
+      in the 2026-11-28 audit; kept as is for now). A fourth group, or a
+      sub-rule of send, would let a device take files from a member but
+      never clipboard text, or put a trusted member's text on the
+      clipboard at once. Needs a rule in `access.json`, the access UI in
+      both apps, and an answer for the wire (the clipboard stream would
+      be authorized against the new group).
+
 ## Release
 
 - [ ] Docs in all three repos (README, API, man page for `join` and

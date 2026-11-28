@@ -244,4 +244,20 @@ mod tests {
         assert_eq!(load(&dir), v);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_bad_file_loads_as_nothing_and_bad_entries_are_dropped() {
+        let dir = std::env::temp_dir().join(format!("noscat-services-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(load(&dir).is_empty(), "a missing file is no services");
+        std::fs::write(dir.join(FILE), b"not json").unwrap();
+        assert!(load(&dir).is_empty(), "a bad file is no services");
+        std::fs::write(
+            dir.join(FILE),
+            br#"[{"name":"ok","port":80,"kind":"web"},{"name":"Bad Name","port":81,"kind":"web"},{"name":"zero","port":0,"kind":"tcp"}]"#,
+        )
+        .unwrap();
+        assert_eq!(load(&dir), vec![s("ok", 80, ServiceKind::Web)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

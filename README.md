@@ -116,7 +116,7 @@ on Linux, with whatever options you give it, global ones included:
 
 ```
 noscat --reachable service install --to 127.0.0.1:22
-noscat service status      # running? latest log lines
+noscat service status      # running? (on Linux, latest log lines too)
 noscat service uninstall
 ```
 

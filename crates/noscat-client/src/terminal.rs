@@ -217,7 +217,4 @@ pub async fn host(t: IncomingTerminal, _end: oneshot::Receiver<()>) -> Result<i3
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn home_dir() -> Option<std::path::PathBuf> {
-    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var).filter(|h| !h.is_empty()).map(Into::into)
-}
+use noscat_core::home_dir;

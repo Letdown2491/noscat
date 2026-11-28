@@ -711,6 +711,26 @@ async fn redirect<W: AsyncWrite + Unpin>(w: &mut W, to: &str) -> io::Result<()> 
 mod tests {
     use super::*;
 
+    async fn body(raw: &[u8], body: Body) -> io::Result<Vec<u8>> {
+        let mut r = tokio::io::BufReader::new(raw);
+        let mut out = Vec::new();
+        copy_body(&mut r, &mut out, body).await.map(|()| out)
+    }
+
+    #[tokio::test]
+    async fn bodies_are_copied_exactly() {
+        assert_eq!(body(b"hello, and more", Body::Length(5)).await.unwrap(), b"hello");
+        assert!(body(b"hel", Body::Length(5)).await.is_err(), "a short body");
+        assert_eq!(body(b"anything", Body::None).await.unwrap(), b"");
+        let chunked = b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nX-T: 1\r\n\r\nnext request";
+        let n = chunked.len() - b"next request".len();
+        assert_eq!(body(chunked, Body::Chunked).await.unwrap(), &chunked[..n]);
+        assert!(body(b"zz\r\nhello\r\n", Body::Chunked).await.is_err(), "a bad size");
+        assert!(body(b"5\r\nhel", Body::Chunked).await.is_err(), "a chunk cut short");
+        assert!(body(b"0\r\n", Body::Chunked).await.is_err(), "no end to the trailers");
+        assert!(body(b"ffffffffffffffff\r\n", Body::Chunked).await.is_err(), "a size that overflows");
+    }
+
     fn head(raw: &str) -> Head {
         parse_head(raw.as_bytes()).unwrap()
     }

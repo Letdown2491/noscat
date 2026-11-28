@@ -594,6 +594,16 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
     assert_eq!(b.access_requests()[0].outcome, AccessOutcome::NoOneToAsk);
     assert!(!b.members().iter().any(|m| m.this_device && m.control));
 
+    // A host without an app can let one request through
+    // (`noscat allow <device> control --once`): the next is refused again.
+    b.allow_once(&an, AccessGroup::Control).unwrap();
+    let mut s = a.open_terminal(&bn, 80, 24, "xterm").expect("allowed once");
+    type_in(&rt, &mut s, "exit 0\n");
+    let _ = session_output(&rt, &mut s);
+    wait(&eb, "once session closed", |e| matches!(e, Event::TerminalClosed { .. }).then_some(()));
+    let err = a.open_terminal(&bn, 80, 24, "xterm").err().expect("once let two in");
+    assert!(err.to_string().contains("not permitted"), "{err}");
+
     // With an app attached it asks; the viewer hears it waits; allow once.
     b.set_access_prompts(true);
     assert!(b.members().iter().any(|m| m.this_device && m.control), "now offered");

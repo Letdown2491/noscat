@@ -266,9 +266,11 @@ Delivery contracts:
 
 ### Errors
 
-`ClientError`: `Identity(String) | Mesh(String) | Io(io::Error) | Stream(String) | Busy(PathBuf) | Invalid(String)`.
+`ClientError`: `Identity(String) | Mesh(String) | Io(io::Error) | Stream(String) | Busy(PathBuf) | Invalid(String) | Timeout(String)`.
 `Invalid` (new in 0.8.0): an argument was refused (a bad service name, a
-taken port); its message says why, for people.
+taken port); its message says why, for people. `Timeout` (new in 0.8.0):
+a wait ran out, today only `join` whose invitation never came (it was
+`Mesh` with "timed out" in the message, which it still says).
 Match on the variant, show the display string. `Busy` means another
 client holds the state directory.
 
@@ -312,6 +314,13 @@ same `mesh_dir`), and otherwise run the device just for the call.
 - `Identity { npub, secret_hex }`.
 - Errors are `NoscatException.Failed(message)` (one flat variant); show
   the message.
+
+### Errors
+
+`NoscatError` is the one error every fallible function and method
+throws: `Failed(String)`, flat (Kotlin `NoscatException.Failed`, with the
+message for people). There are no codes to match; the few cases an app
+tells apart are named in the rows above by their message.
 
 ### NoscatClient
 
