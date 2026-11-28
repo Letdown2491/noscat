@@ -359,6 +359,154 @@ async fn catch_up_through_a_capped_relay() {
     }
 }
 
+/// What a device's `relay-sync.json` says: the group events it has
+/// received (id to created_at) and each relay's NIP-77 answer.
+fn sync_file(n: &Node) -> (HashMap<String, u64>, HashMap<String, (bool, u64)>) {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(n.dir.join("relay-sync.json")).unwrap()).unwrap();
+    let items = serde_json::from_value(v["items"].clone()).unwrap_or_default();
+    let nip77 = serde_json::from_value(v["nip77"].clone()).unwrap_or_default();
+    (items, nip77)
+}
+
+/// A relay without NIP-77 in front of `upstream`: it answers NEG-OPEN as
+/// relays that do not know the message do, and passes everything else.
+async fn relay_without_nip77(upstream: String) -> String {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let upstream = upstream.clone();
+            tokio::spawn(async move {
+                let Ok(client) = tokio_tungstenite::accept_async(tcp).await else { return };
+                let Ok((server, _)) = tokio_tungstenite::connect_async(upstream.as_str()).await else { return };
+                let (mut c_tx, mut c_rx) = client.split();
+                let (mut s_tx, mut s_rx) = server.split();
+                let (back_tx, mut back_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+                let refusals = back_tx.clone();
+                let up = async move {
+                    while let Some(Ok(m)) = c_rx.next().await {
+                        if let Message::Text(t) = &m {
+                            if t.starts_with("[\"NEG-OPEN\"") {
+                                let _ = refusals.send(Message::text(r#"["NOTICE","ERROR: bad msg: unknown cmd"]"#));
+                                continue;
+                            }
+                        }
+                        if s_tx.send(m).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                let down = async move {
+                    while let Some(Ok(m)) = s_rx.next().await {
+                        if back_tx.send(m).is_err() {
+                            break;
+                        }
+                    }
+                };
+                let out = async move {
+                    while let Some(m) = back_rx.recv().await {
+                        if c_tx.send(m).await.is_err() {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! { () = up => {}, () = down => {}, () = out => {} }
+            });
+        }
+    });
+    url
+}
+
+/// More group events within one second than a relay returns at once:
+/// paging by time cannot get them all (Nostr pages by whole seconds), and
+/// NIP-77 does. A third member, online throughout, receives every one live.
+#[tokio::test(flavor = "multi_thread")]
+async fn catch_up_fills_a_burst_within_one_second() {
+    logs();
+    let relay = LocalRelay::new(RelayBuilder::default().max_filter_limit(8).default_filter_limit(8));
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let (na, nb, nc) = (node("ba"), node("bb"), node("bc"));
+    let all = [&na, &nb, &nc];
+    let a = start(&na, "alpha", &url, &all).await;
+    let b = start(&nb, "bravo", &url, &all).await;
+    let c = start(&nc, "charlie", &url, &all).await;
+    a.create("home").await.unwrap();
+    invite_and_join(&a, &b).await;
+    invite_and_join(&a, &c).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    b.shutdown().await;
+
+    let burst_from = nostr::prelude::Timestamp::now().as_secs();
+    for i in 0..30 {
+        a.send_app(21196, Vec::new(), format!("burst {i}")).await.unwrap();
+    }
+    // c has them all, live (a live subscription is not capped).
+    let burst = || {
+        let (items, _) = sync_file(&nc);
+        items.into_iter().filter(|(_, at)| *at >= burst_from).collect::<HashMap<_, _>>()
+    };
+    until("c receives the burst", || async { burst().len() >= 30 }).await;
+    let burst = burst();
+    let mut per_second: HashMap<u64, usize> = HashMap::new();
+    for at in burst.values() {
+        *per_second.entry(*at).or_default() += 1;
+    }
+    assert!(per_second.values().any(|n| *n > 8), "the burst spread over too many seconds: {per_second:?}");
+
+    let b = start(&nb, "bravo", &url, &all).await;
+    let (items, nip77) = sync_file(&nb);
+    let missed: Vec<_> = burst.keys().filter(|id| !items.contains_key(*id)).collect();
+    assert!(missed.is_empty(), "b missed {} of the burst", missed.len());
+    assert!(nip77.values().all(|(works, _)| *works) && !nip77.is_empty(), "NIP-77 was not used: {nip77:?}");
+
+    for d in [a, b, c] {
+        d.shutdown().await;
+    }
+    for n in all {
+        let _ = std::fs::remove_dir_all(&n.dir);
+    }
+}
+
+/// A relay without NIP-77 costs nothing but the refusal: catch-up pages
+/// as before (the capped relay scenario above), and remembers the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn catch_up_pages_on_a_relay_without_nip77() {
+    logs();
+    let relay = LocalRelay::new(RelayBuilder::default().max_filter_limit(8).default_filter_limit(8));
+    relay.run().await.unwrap();
+    let url = relay_without_nip77(relay.url().await.to_string()).await;
+    let (na, nb, nc) = (node("na"), node("nb"), node("nc"));
+    let all = [&na, &nb, &nc];
+    let a = start(&na, "alpha", &url, &all).await;
+    let b = start(&nb, "bravo", &url, &all).await;
+    a.create("home").await.unwrap();
+    invite_and_join(&a, &b).await;
+    b.shutdown().await;
+
+    let c = start(&nc, "charlie", &url, &all).await;
+    invite_and_join(&a, &c).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    for i in 0..24 {
+        a.send_app(21196, Vec::new(), format!("filler {i}")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
+
+    let b = start(&nb, "bravo", &url, &all).await;
+    until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
+    let (_, nip77) = sync_file(&nb);
+    assert!(nip77.values().any(|(works, _)| !*works), "the refusal was not remembered: {nip77:?}");
+
+    for d in [a, b, c] {
+        d.shutdown().await;
+    }
+    for n in all {
+        let _ = std::fs::remove_dir_all(&n.dir);
+    }
+}
+
 /// A member restarted moments after its last advert knows nobody's
 /// endpoints (the adverts it saw are marked seen, so catching up skips
 /// them), and the others still count it as online. Its first advert says
