@@ -101,8 +101,6 @@ Stop offering a saved service.
 .BI expose " port"
 A quick expose: offer a local port (a dev server), named by its number,
 until Ctrl-C. Members open it at
-.RI http:// device .localhost: port
-when that port is free on their machine, else at
 .RI http:// port . device .localhost:7080.
 .TP
 .B serve
@@ -319,6 +317,8 @@ services
 .SH SERVICES
 While
 .B noscat up
+or
+.B noscat expose
 runs, it serves members' web services to this machine's browsers on
 127.0.0.1:7080
 .RB ( \-\-proxy\-port
@@ -333,7 +333,9 @@ is the member's name in lowercase with every other run of characters a
 .RB ( "Pixel 9a"
 is
 .BR pixel\-9a ),
-or its npub;
+or its npub (when two members' names give the same label, each gets
+a dash and four npub characters after it, except a member that had the
+label before);
 .TP
 .RI http://localhost:7080
 a page listing every member's services.
@@ -343,14 +345,14 @@ Browsers resolve
 .I *.localhost
 to this machine themselves, so there is no DNS and no certificate; the
 connection to the member is end to end encrypted. A renamed device's old
-URL redirects to its new one for 30 days. The proxy refuses requests from
-other web sites (an
-.B Origin
-or
-.B Referer
-that is not a
+URL redirects to its new one for 30 days. A service gets requests only
+from its own pages, from no page (a typed URL, an app), or from a link
+followed on a
 .I *.localhost
-URL); other users of this machine can reach it, as they can a forward.
+page; the proxy refuses the rest (other web sites, other members'
+services) and any address not under
+.IR localhost .
+Other users of this machine can reach it, as they can a forward.
 .SH CHAT
 .B up
 runs a terminal chat on stdin. Incoming messages print with the

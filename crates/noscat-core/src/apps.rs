@@ -18,6 +18,7 @@
 //!   then raw bytes both ways.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use quinn::{RecvStream, SendStream};
 use sha2::{Digest, Sha256};
@@ -514,16 +515,35 @@ pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
     }
 }
 
-/// A file name safe to create in the receive directory: the last path
-/// component, without separators or leading dots.
+/// A file name safe to create in the receive directory on every
+/// platform: the last path component, without separators or leading
+/// dots; characters Windows gives a meaning (`:` makes `C:x` a path on
+/// drive C, or `a:b` an alternate data stream; `<>"|?*`) and control
+/// characters become `_`; trailing dots and spaces go (Windows drops
+/// them); a reserved device name (`CON`, `nul.txt`, `COM1`) gets a `_`
+/// before it.
 #[must_use]
 pub fn safe_name(name: &str) -> Option<String> {
     let base = name.rsplit(['/', '\\']).next()?.trim();
     let base = base.trim_start_matches('.');
-    if base.is_empty() || base.contains('\0') || base.len() > MAX_NAME {
+    if base.contains('\0') || base.len() > MAX_NAME {
         return None;
     }
-    Some(base.to_string())
+    let mut out: String =
+        base.chars().map(|c| if c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
+    out.truncate(out.trim_end_matches(['.', ' ']).len());
+    if out.is_empty() {
+        return None;
+    }
+    let stem = out.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem[3..].chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')));
+    if reserved {
+        out.insert(0, '_');
+    }
+    Some(out)
 }
 
 /// A path in `dir` for `name` that does not exist yet ("a.txt", then
@@ -543,7 +563,43 @@ fn unused_path(dir: &Path, name: &str) -> PathBuf {
         .expect("an unused name exists")
 }
 
+/// A partial nobody resumed in this long is deleted.
+const PARTIAL_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// Delete partials (and their sidecars) in `dir` untouched for
+/// [`PARTIAL_TTL`]: an abandoned transfer would otherwise keep its bytes
+/// on disk for good.
+async fn sweep_stale_partials(dir: &Path) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return };
+    while let Ok(Some(e)) = rd.next_entry().await {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !(name.ends_with(PART_SUFFIX) || name.ends_with(SHA_SUFFIX)) {
+            continue;
+        }
+        let old = e.metadata().await.ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > PARTIAL_TTL);
+        if old {
+            let _ = tokio::fs::remove_file(e.path()).await;
+        }
+    }
+}
+
+/// A transfer's partial and its sidecar in `dir`. Keyed by content as
+/// well as name: a second sender of another file with the same name never
+/// truncates the first's partial.
+fn partial_paths(dir: &Path, name: &str, sha256: &[u8; 32]) -> (PathBuf, PathBuf) {
+    let tag = hex::encode(&sha256[..6]);
+    (dir.join(format!("{name}.{tag}{PART_SUFFIX}")), dir.join(format!("{name}.{tag}{SHA_SUFFIX}")))
+}
+
 impl IncomingFile {
+    /// Where [`IncomingFile::receive`] into `dir` keeps the partial, for
+    /// progress reports (`None` for a name it would refuse).
+    #[must_use]
+    pub fn partial_path(&self, dir: &Path) -> Option<PathBuf> {
+        safe_name(&self.name).map(|n| partial_paths(dir, &n, &self.sha256).0)
+    }
+
     /// Refuse the transfer.
     pub async fn refuse(mut self) {
         let _ = write(&mut self.s, &REFUSED_OFFSET.to_be_bytes()).await;
@@ -555,9 +611,12 @@ impl IncomingFile {
     pub async fn receive(mut self, dir: &Path, mut progress: impl FnMut(u64, u64) + Send) -> Result<Received, AppError> {
         let name = safe_name(&self.name).ok_or(AppError::Protocol("unsafe file name"))?;
         tokio::fs::create_dir_all(dir).await?;
-        let part = dir.join(format!("{name}{PART_SUFFIX}"));
-        let sidecar = dir.join(format!("{name}{SHA_SUFFIX}"));
+        sweep_stale_partials(dir).await;
         let want = hex::encode(self.sha256);
+        let (part, sidecar) = partial_paths(dir, &name, &self.sha256);
+        if part.parent() != Some(dir) {
+            return Err(AppError::Protocol("unsafe file name"));
+        }
         let resumable = tokio::fs::read_to_string(&sidecar).await.is_ok_and(|s| s.trim() == want);
         let mut offset = if resumable {
             tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0)
@@ -601,6 +660,9 @@ impl IncomingFile {
             return Err(AppError::Mismatch);
         }
         let dest = unused_path(dir, &name);
+        if dest.parent() != Some(dir) {
+            return Err(AppError::Protocol("unsafe file name"));
+        }
         tokio::fs::rename(&part, &dest).await?;
         let _ = tokio::fs::remove_file(&sidecar).await;
         write(&mut self.s, &[OK]).await?;
@@ -650,6 +712,15 @@ mod tests {
         assert_eq!(safe_name(".bashrc").as_deref(), Some("bashrc"));
         assert_eq!(safe_name("..").as_deref(), None);
         assert_eq!(safe_name("dir/").as_deref(), None);
+        // Windows: a drive prefix, a stream, reserved names, trailing dots.
+        assert_eq!(safe_name("C:evil.dll").as_deref(), Some("C_evil.dll"));
+        assert_eq!(safe_name("a.txt:hidden").as_deref(), Some("a.txt_hidden"));
+        assert_eq!(safe_name("NUL.txt").as_deref(), Some("_NUL.txt"));
+        assert_eq!(safe_name("com1").as_deref(), Some("_com1"));
+        assert_eq!(safe_name("console.log").as_deref(), Some("console.log"));
+        assert_eq!(safe_name("report. . ").as_deref(), Some("report"));
+        assert_eq!(safe_name("a\u{1b}[2Jb").as_deref(), Some("a_[2Jb"));
+        assert_eq!(safe_name("...").as_deref(), None);
     }
 
     #[test]

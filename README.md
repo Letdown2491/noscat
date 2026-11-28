@@ -252,8 +252,10 @@ noscat expose remove db
 
 On another member running `noscat up`, open
 `http://grafana.home-server.localhost:7080` (`http://localhost:7080` lists
-them all; `--proxy-port` moves it). A quick expose also opens at
-`http://home-server.localhost:5173` when that port is free there. A TCP
+them all; `--proxy-port` moves it); a quick expose at
+`http://5173.home-server.localhost:7080`. A service gets requests only
+from its own pages, a typed URL or an app, and links from `*.localhost`
+pages; other web sites and other members' services are refused. A TCP
 service is forwarded instead:
 
 ```

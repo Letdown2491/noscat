@@ -142,11 +142,13 @@ services)
   # svc_says <device> <expect prefix> <svc.py args...>
   svc_says() { _d=$1; _want=$2; shift 2; svc "$_d" "$@" 2>&1 | grep -q "^$_want"; }
   until_ok 60 "b opens site by name" svc_says b "200 site /x host=site.a.localhost:7080" get 7080 site.a.localhost:7080
-  until_ok 60 "b opens the quick expose by port" svc_says b "200 dev /x host=a.localhost:8001" get 8001 a.localhost:8001
+  until_ok 60 "b opens the quick expose by its number" svc_says b "200 dev /x host=8001.a.localhost:7080" get 7080 8001.a.localhost:7080
   until_ok 30 "an upgraded connection echoes" svc_says b "ws ok" ws 7080 site.a.localhost:7080
   svc_says b "404" get 7080 nope.a.localhost:7080 || fail "an unknown name is not a 404 page"
   svc_says b "403" get 7080 site.a.localhost:7080 https://evil.example || fail "another site's request was not refused"
-  svc_says b "200 site" get 7080 site.a.localhost:7080 http://other.a.localhost:7080 || fail "a *.localhost Origin was refused"
+  svc_says b "403" get 7080 site.a.localhost:7080 http://other.a.localhost:7080 || fail "another service's request was not refused"
+  svc_says b "200 site" get 7080 site.a.localhost:7080 http://site.a.localhost:7080 || fail "the service's own Origin was refused"
+  svc_says b "421" get 7080 evil.example:7080 || fail "a rebound name got an answer"
   cli a name "Alpha Two" > /dev/null
   until_ok 60 "b opens site by a's new name" svc_says b "200 site" get 7080 site.alpha-two.localhost:7080
   svc_says b "308 location=http://site.alpha-two.localhost:7080/x" get 7080 site.a.localhost:7080 || fail "the old name does not redirect"

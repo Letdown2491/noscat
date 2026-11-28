@@ -106,9 +106,10 @@ async fn text_file_resume_and_forward() {
 
     // A matching partial resumes: only the rest is sent.
     let out2 = tmp("out2");
-    std::fs::write(out2.join(format!("data.bin{}", apps::PART_SUFFIX)), &data[..100_000]).unwrap();
     let sha = apps::sha256_file(&path).await.unwrap();
-    std::fs::write(out2.join("data.bin.noscat-sha"), hex::encode(sha)).unwrap();
+    let tag = hex::encode(&sha[..6]);
+    std::fs::write(out2.join(format!("data.bin.{tag}{}", apps::PART_SUFFIX)), &data[..100_000]).unwrap();
+    std::fs::write(out2.join(format!("data.bin.{tag}.noscat-sha")), hex::encode(sha)).unwrap();
     let recv = tokio::spawn({
         let cb = cb.clone();
         let out2 = out2.clone();

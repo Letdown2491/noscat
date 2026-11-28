@@ -1457,8 +1457,13 @@ impl Device {
         if !self.inner.group.lock().await.members().unwrap_or_default().iter().any(|m| m.device == device) {
             return;
         }
-        let newest = self.fetch_key_packages(&device).await.into_iter().next();
-        if let Some(kp) = newest {
+        // The newest packages only (an older one may be one it lost the
+        // keys for with its state). Several from the newest second are
+        // all tried: a fresh package made in the same second as the one
+        // its first join used sorts either way.
+        let kps = self.fetch_key_packages(&device).await;
+        let newest = kps.first().map(|e| e.created_at);
+        for kp in kps.into_iter().take_while(|e| Some(e.created_at) == newest) {
             let staged = {
                 let mut g = self.inner.group.lock().await;
                 let out = g.readmit(&kp);
@@ -1481,7 +1486,7 @@ impl Device {
                     }
                     return;
                 }
-                Err(MeshError::KeyPackage(e)) => tracing::debug!(device = %device.to_hex(), "no readmission: {e}"),
+                Err(MeshError::KeyPackage(e)) => tracing::debug!(device = %device.to_hex(), "no readmission with {}: {e}", kp.id),
                 Err(e) => {
                     tracing::warn!(device = %device.to_hex(), "readmission: {e}");
                     return;
