@@ -263,6 +263,8 @@ mod tests {
     fn exec_start_quotes_specials() {
         assert_eq!(systemd_quote("a b"), "\"a b\"");
         assert_eq!(systemd_quote("50%$x\"\\"), "\"50%%$$x\\\"\\\\\"");
+        assert_eq!(systemd_quote("two\nlines"), "\"two\\nlines\"");
+        assert_eq!(systemd_quote(""), "\"\"");
         let unit = systemd_unit(&["/usr/bin/noscat".into(), "up".into(), "--name".into(), "my box".into()]);
         assert!(unit.contains("ExecStart=/usr/bin/noscat \"up\" \"--name\" \"my box\"\n"));
         assert!(unit.contains("WantedBy=default.target"));

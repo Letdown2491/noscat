@@ -485,11 +485,18 @@ pub enum ClientError {
     /// message says why, for people (new in 0.8.0).
     #[error("{0}")]
     Invalid(String),
+    /// A wait ran out (a join whose invitation never came); the message
+    /// says what was awaited (new in 0.8.0; it was a `Mesh` error).
+    #[error("{0}")]
+    Timeout(String),
 }
 
 impl From<noscat_core::device::DeviceError> for ClientError {
     fn from(e: noscat_core::device::DeviceError) -> Self {
-        Self::Mesh(e.to_string())
+        match e {
+            noscat_core::device::DeviceError::Timeout(_) => Self::Timeout(e.to_string()),
+            e => Self::Mesh(e.to_string()),
+        }
     }
 }
 
@@ -666,7 +673,7 @@ fn canonical(dir: &Path) -> PathBuf {
 
 /// Now as `YYYY-MM-DDTHH:MM:SSZ` (for the terminal log).
 fn utc_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let secs = noscat_core::unix_now();
     let (days, rem) = (secs / 86_400, secs % 86_400);
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days.cast_signed() + 719_468;
@@ -1446,9 +1453,7 @@ impl Client {
     /// started after the request (a CLI next to a service) sees it too.
     /// Invite one with [`Client::invite`].
     pub fn join_requests(&self) -> Vec<JoinRequest> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = noscat_core::unix_now();
         self.inner
             .rt()
             .block_on(self.inner.device.pending_joins())
@@ -1860,7 +1865,7 @@ impl Client {
         if service.port == 0 {
             return Err(ClientError::Invalid("port 0 cannot be a service".into()));
         }
-        let saved = {
+        {
             let mut v = self.inner.services.lock().map_err(|_| ClientError::Invalid("services unavailable".into()))?;
             if let Some(other) = v.iter().find(|s| s.port == service.port && s.name != service.name) {
                 return Err(ClientError::Invalid(format!("port {} is already the service {}", service.port, other.name)));
@@ -1875,9 +1880,7 @@ impl Client {
             }
             noscat_core::services::save(&self.inner.dir, &next)?;
             *v = next;
-            v.clone()
-        };
-        drop(saved);
+        }
         self.inner.rt().block_on(self.inner.announce_services());
         Ok(())
     }

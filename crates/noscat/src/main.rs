@@ -271,7 +271,7 @@ enum ServiceCommand {
     },
     /// Stop and remove the service.
     Uninstall,
-    /// Show whether it runs, with its latest log lines.
+    /// Show whether it runs (on Linux, with its latest log lines).
     Status,
 }
 
@@ -899,10 +899,7 @@ fn main() -> Result<()> {
         },
         Command::Up(UpArgs { out, to, serve_ports, accept_joins }) => {
             let out = out.unwrap_or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(|h| PathBuf::from(h).join("Downloads"))
-                    .unwrap_or_else(|| PathBuf::from("."))
+                noscat_core::home_dir().map_or_else(|| PathBuf::from("."), |h| h.join("Downloads"))
             });
             run_device(&dir, d, accept_joins, |c| {
                 c.up(out.clone(), to)?;

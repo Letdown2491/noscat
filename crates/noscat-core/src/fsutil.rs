@@ -67,7 +67,7 @@ fn seal_with(key: Option<[u8; 32]>, name: &str, plain: &[u8]) -> io::Result<Vec<
     let mut nonce = [0u8; 24];
     rand::RngCore::fill_bytes(&mut rand::rng(), &mut nonce);
     let ct = XChaCha20Poly1305::new(&key.into())
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad: name.as_bytes() })
+        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: name.as_bytes() })
         .map_err(|_| io::Error::other("sealing failed"))?;
     let mut out = Vec::with_capacity(SEAL_MAGIC.len() + nonce.len() + ct.len());
     out.extend_from_slice(SEAL_MAGIC);
@@ -98,8 +98,9 @@ fn unseal_with(key: Option<[u8; 32]>, name: &str, data: &[u8]) -> io::Result<Vec
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name}: truncated sealed file")));
     }
     let (nonce, ct) = rest.split_at(24);
+    let nonce = XNonce::try_from(nonce).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: bad nonce")))?;
     XChaCha20Poly1305::new(&key.into())
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad: name.as_bytes() })
+        .decrypt(&nonce, Payload { msg: ct, aad: name.as_bytes() })
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -150,32 +151,25 @@ fn temp_path(path: &Path) -> std::path::PathBuf {
 /// op), is fsynced, then renamed over `path`. The directory entry is
 /// fsynced too (best-effort) so the rename itself survives power loss.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
-    use std::io::Write as _;
-
-    let tmp = temp_path(path);
-    let written = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(contents)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
-    sync_dir(path);
-    Ok(())
+    write_atomic_with(path, contents, false)
 }
 
 /// [`write_atomic`] for files holding secrets: the temp file is created
 /// owner-only on unix before any byte lands in it.
 pub fn write_private_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    write_atomic_with(path, contents, true)
+}
+
+fn write_atomic_with(path: &Path, contents: &[u8], private: bool) -> io::Result<()> {
     use std::io::Write as _;
 
     let tmp = temp_path(path);
     let written = (|| {
-        let mut f = new_secret_options().write(true).create_new(true).open(&tmp)?;
+        let mut f = if private {
+            new_secret_options().write(true).create_new(true).open(&tmp)?
+        } else {
+            std::fs::File::create(&tmp)?
+        };
         f.write_all(contents)?;
         f.sync_all()?;
         drop(f);

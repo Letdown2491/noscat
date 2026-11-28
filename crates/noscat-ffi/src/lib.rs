@@ -554,9 +554,7 @@ pub fn mesh_join(
     let join_relays = noscat_client::parse_pairing_relays(&owner_npub);
     with_device_joining(&dir, relays, join_relays, |c| {
         c.join(&owner_npub, Duration::from_secs(timeout_secs)).map_err(|e| match e {
-            noscat_client::ClientError::Mesh(m) if m.contains("timed out") => {
-                NoscatError::Failed("no invitation arrived in time".into())
-            }
+            noscat_client::ClientError::Timeout(_) => NoscatError::Failed("no invitation arrived in time".into()),
             e => NoscatError::fail(e),
         })?;
         Ok(members_of(c))

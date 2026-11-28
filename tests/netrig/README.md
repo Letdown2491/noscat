@@ -60,7 +60,7 @@ dropped):
 
 (`svc.py` is the services scenario's HTTP server and client.)
 
-The fork scenario takes about 6 minutes: C and D first have to notice
+The fork scenario takes about 8 minutes: C and D first have to notice
 they fell behind (group events they cannot open, spanning 5 minutes).
 
 Gotchas already paid for:

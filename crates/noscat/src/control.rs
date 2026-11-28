@@ -180,9 +180,8 @@ impl Ctx {
 }
 
 fn npub_of(target: &str) -> Result<String, String> {
-    use nostr::nips::nip19::ToBech32 as _;
     let pk = noscat_client::parse_pairing_target(target)?;
-    Ok(pk.to_bech32().unwrap_or_else(|_| pk.to_hex()))
+    Ok(noscat_core::npub(&pk))
 }
 
 fn line(out: &mpsc::UnboundedSender<Reply>, text: impl Into<String>) {
@@ -786,4 +785,39 @@ pub async fn ask(
         tokio::io::copy_bidirectional(&mut conn, &mut stdio).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets_compare_whole() {
+        assert!(same_secret(b"abc", b"abc"));
+        assert!(!same_secret(b"abc", b"abd"));
+        assert!(!same_secret(b"abc", b"ab"));
+        assert!(!same_secret(b"", b"a"));
+    }
+
+    // The wire between a command and the device: an older CLI talking to a
+    // newer device (or the reverse) must keep working, so the shape is
+    // pinned.
+    #[test]
+    fn requests_and_replies_keep_their_shape() {
+        let req: Request = serde_json::from_str(r#"{"token":"t","op":{"op":"invite","target":"npub1x"}}"#).unwrap();
+        assert_eq!(req.token, "t");
+        assert!(matches!(req.op, Op::Invite { target } if target == "npub1x"));
+        let op = serde_json::to_value(Op::Join { inviter: "i".into(), timeout_secs: 5 }).unwrap();
+        assert_eq!(op, serde_json::json!({"op": "join", "inviter": "i", "timeout_secs": 5}));
+        assert!(serde_json::from_str::<Request>(r#"{"token":"t","op":{"op":"no_such_op"}}"#).is_err());
+        assert_eq!(serde_json::to_string(&Reply::Done).unwrap(), r#"{"t":"done"}"#);
+    }
+
+    // A control file from before 0.6 has no `service` flag.
+    #[test]
+    fn old_control_files_read() {
+        let f: ControlFile = serde_json::from_str(r#"{"port":1234,"token":"t"}"#).unwrap();
+        assert_eq!(f.port, 1234);
+        assert!(!f.service);
+    }
 }

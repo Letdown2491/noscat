@@ -190,8 +190,7 @@ pub fn print_event(ev: &Event, members: &[Member]) {
 pub fn resolve(members: &[Member], q: &str) -> Result<String, String> {
     let q = q.trim();
     if let Ok(pk) = noscat_client::parse_pairing_target(q) {
-        use nostr::nips::nip19::ToBech32 as _;
-        return Ok(pk.to_bech32().unwrap_or_else(|_| pk.to_hex()));
+        return Ok(noscat_core::npub(&pk));
     }
     let hits: Vec<&Member> = members
         .iter()
