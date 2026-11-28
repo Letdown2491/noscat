@@ -79,6 +79,14 @@ right key is an error ("... is encrypted ..."), never treated as missing,
 so no fresh identity replaces it; losing the key loses the device, and
 only deleting its directory (Forget mesh) recovers.
 
+A plain file is still read while a key is set, on purpose: that is how
+files from before the key migrate. So the key keeps the files from being
+read off the disk, not from being replaced by someone who can already
+write the directory (on a computer that user can change the shell's
+startup files too; on Android the directory is the app's own). Every
+file in the device directory is written owner-only (0600) where the
+platform has modes.
+
 ### Client
 
 `identity_npub(&IdentitySource)` resolves an identity (creating the file)
@@ -288,7 +296,7 @@ same `mesh_dir`), and otherwise run the device just for the call.
 | Function | Contract |
 |---|---|
 | `set_storage_key(key?)` | Seal secret files with this 32-byte key (see `set_storage_key` above). Call first. Throws for a key of the wrong length. |
-| `start_debug_log(path, filter)` | Append noscat's logs at `filter` (a RUST_LOG filter, such as `noscat_core=debug`) to the file at `path`, for diagnosing; phones have no stderr. The first call wins. Call before the client starts to log its start. |
+| `start_debug_log(path, filter)` | Append noscat's logs at `filter` (a RUST_LOG filter, such as `noscat_core=debug`) to the file at `path`, for diagnosing; phones have no stderr. The first call wins. A new file is owner-only (0600) where modes exist. Call before the client starts to log its start. |
 | `generate_identity()` | New `Identity { npub, secret_hex }`. |
 | `identity_from_secret(secret)` | Restore from hex or nsec. |
 | `mesh_prepare(dir, owner?, relays?)` | This directory's npub, creating `identity.nsec` if missing. `owner` is unused (kept for call compatibility). |

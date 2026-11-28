@@ -61,6 +61,21 @@ A private mesh without DNS:
 Not taken (ADR 0010): plain `ws://` for the join, a one-time guest key in
 the QR, a key the inviter makes for the joiner, pinned certificates.
 
+A relay in Rust (decided 2026-11-28; in 0.9.0 or 0.10.0, whichever the
+relay over FIPS lands in):
+
+- [ ] Replace noscat-relay (Go, khatru) with a relay in Rust, built on
+      nostr-relay-builder, that any member can run: the relay over FIPS
+      above and Bluetooth's relays through the mesh (0.10.0) both want
+      it inside noscat. It carries over everything noscat-relay does
+      today: members only (read from the mesh's members), NIP-42 login,
+      only the kinds noscat uses, a joiner's narrow window, key package
+      deletion by its author, rate limits keyed by /64, pruning of
+      strangers' events, NIP-77, STUN. Why: noscat-relay now carries a
+      vendored khatru (a data race fixed in `third_party/khatru`) and
+      go-nostr's `NEG-ERROR` label (the spec says `NEG-ERR`), and both
+      are left as they are until this replaces them.
+
 Ideas, not decided:
 
 - [ ] A clipboard access rule, apart from send: today the send group

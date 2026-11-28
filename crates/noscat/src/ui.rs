@@ -231,7 +231,7 @@ pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
             }
             if let Some(name) = line.strip_prefix("name ") {
                 let name = name.trim();
-                if let Err(e) = std::fs::write(&name_file, format!("{name}\n")) {
+                if let Err(e) = noscat_core::fsutil::write_private_atomic(&name_file, format!("{name}\n").as_bytes()) {
                     eprintln!("# ⚠️  could not save the name ({e}); it lasts for this run");
                 }
                 client.set_device_name(name);
