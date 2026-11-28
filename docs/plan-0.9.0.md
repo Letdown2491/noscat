@@ -96,6 +96,30 @@ Ideas, not decided:
       both apps, and an answer for the wire (the clipboard stream would
       be authorized against the new group).
 
+## Left over from the 0.8.0 review
+
+Refactors and tests the review asked for that change no behavior, moved
+here so the release is not held up by them:
+
+- [ ] Proxy: drop a `Domain` attribute from a service's `Set-Cookie`
+      (today the response is copied raw, keep-alive framing and all;
+      stripping needs response parsing).
+- [ ] Tests: `renamed`/`note_names`, `answer_waiting`, a bad token and
+      `service_running`, `add_service` refusing a duplicate port and a
+      33rd service, `service_argv` with `--reachable=`.
+- [ ] Core cleanups: one `log_terminal`, one identity file mode check,
+      `ADVERT_KIND` named for what it is.
+- [ ] Desktop: `handle_event` as a pure function with tests (transfer id
+      matching, chat acks, Stopped); a virtualized chat list (bubbles of
+      varying height); one card and row helper for Settings, Services and
+      Join; one helper for the spawn, generation check and update
+      pattern.
+- [ ] Android: toast and clipboard helpers, one terminal event match,
+      one `startIfWanted` call path, roster merge tests.
+- [ ] Netrig: the cone/cone, 3% loss, QUIC after a direct link scenario
+      once in five runs never forms the direct link in 75 s (FIPS NAT
+      traversal); reruns pass. Find out whether a punch retry is missing.
+
 ## Release
 
 - [ ] Docs in all three repos (README, API, man page for `join` and

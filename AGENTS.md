@@ -155,8 +155,9 @@ is their contract:
   checkout through `[patch.crates-io]`, removed at release).
 
 - `~/Documents/noscat-relay`: a members-only relay (Go, khatru) for one
-  mesh. It reads its member list from `noscat mesh members` output (any
-  npubs in it count), so keep npubs in that output; it serves only the
+  mesh. It reads its member list from `noscat mesh members` output (the
+  first word of each line, an npub or hex key), so keep each member's
+  npub first on its line; it serves only the
   event kinds noscat uses (445, 1059, 30443, 10050, 10002, and 5 for
   deleting a used key package), so a new kind needs a relay change too.
 
