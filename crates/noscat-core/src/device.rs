@@ -26,8 +26,8 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use nostr::prelude::{Event, Filter, Kind, PublicKey, SingleLetterTag, Timestamp};
 use nostr_sdk::prelude::{
-    Authenticator, Client, ClientNotification, EventId, Keys, RelayMessage, RelayStatus, RelayUrl, ReqTarget,
-    SignerAuthenticator, SubscriptionId,
+    Authenticator, Client, ClientNotification, ErrorKind as SdkErrorKind, EventId, Keys, RelayMessage, RelayNotification,
+    RelayStatus, RelayUrl, ReqTarget, SignerAuthenticator, SubscriptionId, SyncOptions,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, broadcast};
@@ -85,6 +85,22 @@ const CATCH_UP_PAGE: usize = 500;
 /// Most pages per relay in one catch-up: a guard against a relay that
 /// keeps answering, not a limit a mesh reaches (that is 100,000 events).
 const CATCH_UP_MAX_PAGES: usize = 200;
+/// How long a relay may stay silent after NEG-OPEN before catch-up takes
+/// it for one without NIP-77 and pages instead.
+const NEG_INITIAL_WAIT: Duration = Duration::from_secs(5);
+/// A relay that answered without NIP-77 is asked again after this long
+/// (it may have been upgraded); until then catch-up pages straight away.
+const NEG_RECHECK_SECS: u64 = 24 * 3600;
+/// Event ids per fetch once NIP-77 has named the missing ones.
+const NEG_FETCH_BATCH: usize = 250;
+/// Group events received are remembered (their id and time, for NIP-77)
+/// back to this far before the sync point: catch-up starts
+/// [`RESUME_OVERLAP_SECS`] before it, and the rest is margin.
+const SYNC_ITEMS_KEEP_SECS: u64 = 2 * RESUME_OVERLAP_SECS;
+/// At most this many remembered events; the oldest go first. Past it,
+/// NIP-77 names the forgotten ones as missing and they are fetched again
+/// (duplicates are dropped), so the bound costs traffic, not events.
+const SYNC_ITEMS_MAX: usize = 5000;
 /// The live group subscription starts this far before the catch-up did,
 /// so nothing published meanwhile falls between the two (duplicates are
 /// dropped).
@@ -205,6 +221,14 @@ struct SyncState {
     /// every start (each one-shot CLI command starts the device).
     #[serde(default)]
     relay_lists: HashMap<u16, (Vec<String>, u64)>,
+    /// Group events received lately, event id (hex) to created_at: what
+    /// this device already has, for NIP-77 catch-up.
+    #[serde(default)]
+    items: HashMap<String, u64>,
+    /// Each relay's last NIP-77 answer, by relay key: whether it reconciled,
+    /// and when it was asked.
+    #[serde(default)]
+    nip77: HashMap<String, (bool, u64)>,
 }
 
 struct Inner {
@@ -830,7 +854,7 @@ impl Device {
             .filter(|(_, r)| r.status() == RelayStatus::Connected)
             .map(|(u, _)| relay_key(u.as_str()))
             .collect();
-        let pages = relays.iter().filter(|r| up.contains(&relay_key(r))).map(|r| self.page_relay(r, ids, since));
+        let pages = relays.iter().filter(|r| up.contains(&relay_key(r))).map(|r| self.fetch_relay(r, ids, since));
         let mut events: HashMap<EventId, Event> = HashMap::new();
         for evs in futures_util::future::join_all(pages).await {
             events.extend(evs.into_iter().map(|e| (e.id, e)));
@@ -849,6 +873,163 @@ impl Device {
         self.inner.batching.store(false, std::sync::atomic::Ordering::SeqCst);
         save_sync(&self.inner.cfg.dir, &self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()));
         true
+    }
+
+    /// Every group event one relay has since `since`: by NIP-77 where the
+    /// relay speaks it (only what this device lacks travels, and bursts of
+    /// events within one second are no problem), otherwise by paging.
+    async fn fetch_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> Vec<Event> {
+        if self.nip77_worth_trying(relay) {
+            match self.reconcile_relay(relay, ids, since).await {
+                Ok(events) => return events,
+                Err(e) => tracing::debug!(relay, "NIP-77 catch-up failed, paging instead: {e}"),
+            }
+        }
+        self.page_relay(relay, ids, since).await
+    }
+
+    fn nip77_worth_trying(&self, relay: &str) -> bool {
+        let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        match s.nip77.get(&relay_key(relay)) {
+            Some((false, asked)) => now() >= asked.saturating_add(NEG_RECHECK_SECS),
+            _ => true,
+        }
+    }
+
+    /// Remember a relay's NIP-77 answer. Silence (`works` false after a
+    /// timeout, `silent`) does not overturn a relay known to reconcile: it
+    /// may have been a refusal nostr-sdk could not read (see
+    /// [`Self::reconcile_relay`]) or a slow moment.
+    fn note_nip77(&self, relay: &str, works: bool, silent: bool) {
+        let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        let key = relay_key(relay);
+        if silent && matches!(s.nip77.get(&key), Some((true, _))) {
+            return;
+        }
+        s.nip77.insert(key, (works, now()));
+    }
+
+    /// NIP-77 catch-up on one relay: reconcile the group events since
+    /// `since` against the ones this device remembers (a dry run: it only
+    /// learns which ids it lacks), then fetch those in batches with the
+    /// group filter, so the relay's member and `#h` checks apply as to any
+    /// query. An error means the caller pages instead: the relay refused
+    /// NIP-77 (NEG-ERR, a NOTICE), stayed silent past [`NEG_INITIAL_WAIT`],
+    /// or held back events it named. A refusal for want of login is tried
+    /// once more after the login and is not remembered as "no NIP-77". So
+    /// is silence from a relay this device logs in to: khatru relays (go-nostr
+    /// v0.52.3, noscat-relay among them) label their refusals `NEG-ERROR`
+    /// instead of NIP-77's `NEG-ERR`, which nostr-sdk cannot read, so there a
+    /// refusal before the login looks like silence. To not wait that out on
+    /// every start (the first NEG-OPEN often goes out before the login),
+    /// a login that completes while the relay has not answered means it
+    /// refused: ask again at once.
+    async fn reconcile_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> Result<Vec<Event>, String> {
+        let filter = group_filter(ids).since(Timestamp::from_secs(since));
+        let have: Vec<(EventId, Timestamp)> = {
+            let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+            s.items
+                .iter()
+                .filter(|(_, at)| **at >= since)
+                .filter_map(|(id, at)| EventId::from_hex(id).ok().map(|id| (id, Timestamp::from_secs(*at))))
+                .collect()
+        };
+        let r = self
+            .inner
+            .client
+            .relay(relay)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "relay not connected".to_string())?;
+        let opts = SyncOptions::new()
+            .initial_timeout(NEG_INITIAL_WAIT)
+            .idle_timeout(relay::FETCH_WAIT)
+            .dry_run();
+        let logs_in = self.inner.login.lock().unwrap_or_else(|p| p.into_inner()).contains(&relay_key(relay));
+        let mut retried = false;
+        let mut relogins = 0;
+        let summary = loop {
+            let mut notes = r.notifications();
+            let logged_in = async move {
+                while let Some(n) = notes.next().await {
+                    if n == RelayNotification::Authenticated {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await;
+            };
+            let sync = std::future::IntoFuture::into_future(r.sync(filter.clone()).items(have.clone()).opts(opts.clone()));
+            let answer = tokio::select! {
+                a = sync => Some(a),
+                () = logged_in, if logs_in && relogins < 2 => None,
+            };
+            let Some(answer) = answer else {
+                relogins += 1;
+                continue;
+            };
+            match answer {
+                Ok(s) => break s,
+                Err(e) => {
+                    let silent = e.kind() == SdkErrorKind::Timeout;
+                    let msg = e.to_string();
+                    let auth = msg.contains("auth-required");
+                    if (auth || (silent && logs_in)) && !retried {
+                        retried = true;
+                        tokio::time::sleep(AUTH_RETRY * 2).await;
+                        continue;
+                    }
+                    if !auth {
+                        self.note_nip77(relay, false, silent);
+                    }
+                    return Err(msg);
+                }
+            }
+        };
+        self.note_nip77(relay, true, false);
+        let mut missing: std::collections::HashSet<EventId> = summary.remote;
+        let mut out = Vec::with_capacity(missing.len());
+        while !missing.is_empty() {
+            let batch: Vec<EventId> = missing.iter().take(NEG_FETCH_BATCH).copied().collect();
+            let n = batch.len();
+            let f = group_filter(ids).ids(batch).limit(n);
+            let events = self
+                .inner
+                .client
+                .fetch_events(ReqTarget::single(relay, [f]))
+                .timeout(relay::FETCH_WAIT)
+                .await
+                .map_err(|e| format!("fetching missing events: {e}"))?;
+            let before = missing.len();
+            for e in events {
+                if missing.remove(&e.id) {
+                    out.push(e);
+                }
+            }
+            // A relay may cap a result below the batch; ask again for the
+            // rest. One that returns none of what it named would leave a
+            // gap the sync point then moves past: page instead.
+            if missing.len() == before {
+                return Err(format!("the relay named {} events it does not return", missing.len()));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remember a group event as received, for NIP-77 catch-up (saved with
+    /// the sync point).
+    fn note_item(&self, event: &Event) {
+        let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        // Its own time, even from the future: reconciliation compares
+        // ranges of the relay's (id, time) pairs with these.
+        s.items.insert(event.id.to_hex(), event.created_at.as_secs());
+        let keep_from = s.since.saturating_sub(SYNC_ITEMS_KEEP_SECS);
+        s.items.retain(|_, t| *t >= keep_from);
+        if s.items.len() > SYNC_ITEMS_MAX {
+            let mut times: Vec<u64> = s.items.values().copied().collect();
+            times.sort_unstable();
+            let cut = times[times.len() - SYNC_ITEMS_MAX];
+            s.items.retain(|_, t| *t >= cut);
+        }
     }
 
     /// Every group event one relay has since `since`. Each page asks for
@@ -909,12 +1090,12 @@ impl Device {
     fn note_synced(&self, created_at: u64) {
         let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
         let capped = created_at.min(now());
-        if capped > s.since {
-            s.since = capped;
-            // A catch-up saves once at its end, not per event.
-            if !self.inner.batching.load(std::sync::atomic::Ordering::SeqCst) {
-                save_sync(&self.inner.cfg.dir, &s);
-            }
+        s.since = s.since.max(capped);
+        // Saved even when the sync point stays (the event joined the
+        // remembered ones), but a catch-up saves once at its end, not per
+        // event.
+        if !self.inner.batching.load(std::sync::atomic::Ordering::SeqCst) {
+            save_sync(&self.inner.cfg.dir, &s);
         }
     }
 
@@ -1035,6 +1216,9 @@ impl Device {
         // its backoff over.
         self.inner.auth_retries.store(0, std::sync::atomic::Ordering::SeqCst);
         if event.kind == Kind::Custom(GROUP_KIND) {
+            // Received, whether or not it decrypts: NIP-77 must not name
+            // it as missing again.
+            self.note_item(event);
             let changes = self.inner.group.lock().await.process(event)?;
             self.note_synced(event.created_at.as_secs());
             self.handle(changes).await;

@@ -158,23 +158,38 @@ pays, and it needs a relay change in the same lockstep release. Today
 `page_relay` walks back by time, 500 events a page (up to 200 pages), and
 misses events when one second holds more than a page.
 
-- [ ] noscat-relay: `relay.Negentropy = true` and 77 in `SupportedNIPs`.
-      khatru (v0.19.1) runs NEG-OPEN through `RejectFilter`, so the
-      member, login and `#h` checks apply unchanged.
-- [ ] noscat-core: record the id and time of each group event received
+- [x] noscat-relay: `relay.Negentropy = true` and 77 in `SupportedNIPs`
+      (also in its NIP-11 override, which states the list). khatru
+      (v0.19.1) runs NEG-OPEN through `RejectFilter`, so the member, login
+      and `#h` checks apply unchanged.
+- [x] noscat-core: record the id and time of each group event received
       (bounded, in `relay-sync.json`; `seen` holds MLS digests, not event
       ids). Catch-up first tries nostr-sdk's `Relay::sync` with those
       items on a relay that supports NIP-77 (its NIP-11 document, or what
       it answered last time, cached), then fetches the missing ids in
-      batches.
-- [ ] Fall back to paging, per relay, on a refusal (NEG-ERR or a NOTICE),
+      batches. Done with the cached answer only, no NIP-11 fetch: a relay
+      that answered without NIP-77 is asked again after a day, and silence
+      never overturns a relay known to reconcile. The reconciliation is a
+      dry run; the missing ids are fetched with the group filter, so the
+      relay's checks apply as to any query.
+- [x] Fall back to paging, per relay, on a refusal (NEG-ERR or a NOTICE),
       silence past a short initial timeout, or `auth-required:` (retried
       after login). We never hold live events back behind history, so a
       relay that ignores NIP-77 costs one timeout, not the 15 minute
-      stall MDK has (mdk#3643).
-- [ ] Tests on the mock relay (nostr-relay-builder speaks negentropy): a
+      stall MDK has (mdk#3643). Found on the way: khatru relays (go-nostr
+      v0.52.3, so noscat-relay) send refusals as `NEG-ERROR`, which
+      nostr-sdk cannot read, so a NEG-OPEN sent before the login looked
+      like silence and cost the whole timeout on every start. Catch-up
+      now asks again as soon as a login completes while NEG-OPEN is
+      unanswered (checked against noscat-relay: a restart catches up in
+      under half a second, no event missed).
+- [x] Tests on the mock relay (nostr-relay-builder speaks negentropy): a
       gap holding more than a page of events in one second is filled; a
-      relay without NIP-77 falls back to paging.
+      relay without NIP-77 falls back to paging (a proxy in front of the
+      mock relay refuses NEG-OPEN). Paging alone misses 14 of the 30
+      events in the burst test.
+- [ ] Report the `NEG-ERROR` label upstream (go-nostr is deprecated for
+      fiatjaf.com/nostr; check whether that one has it too).
 
 ## Release
 
