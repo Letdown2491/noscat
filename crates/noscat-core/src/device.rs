@@ -88,6 +88,9 @@ const SYNC_FILE: &str = "relay-sync.json";
 /// A device that has fallen behind asks again for readmission this often
 /// while it stays behind (ADR 0009).
 const REJOIN_REPEAT: Duration = Duration::from_secs(10 * 60);
+/// A member none of whose adverts has opened for this long has gone
+/// quiet (two and a half advert intervals; see [`readmission_wanted`]).
+const MEMBER_QUIET_SECS: u64 = 5 * 60;
 /// Members answer a rejoin request in turns, this far apart (a rank from
 /// the requester's key and theirs), so they rarely commit it twice.
 const REJOIN_STEP: Duration = Duration::from_secs(10);
@@ -386,6 +389,18 @@ fn save_sync(dir: &std::path::Path, s: &SyncState) {
         // and when this device last heard each event.
         let _ = crate::fsutil::write_private_atomic(&dir.join(SYNC_FILE), &b);
     }
+}
+
+/// Whether a device whose group traffic looks behind ([`MeshGroup::behind`])
+/// should ask for readmission, from the age of each other member's newest
+/// advert it opened (`None`: none this run). Only when someone has gone
+/// quiet: a device truly behind cannot open the adverts of the members
+/// that moved on, so at least one of them is always quiet, while garbage
+/// posted under the mesh's routing id (anyone reading a public relay can)
+/// leaves every member heard. Garbage while a member is offline still
+/// asks; members on this device's branch ignore the request.
+fn readmission_wanted(member_ages: &[Option<u64>]) -> bool {
+    member_ages.iter().any(|a| a.is_none_or(|secs| secs > MEMBER_QUIET_SECS))
 }
 
 /// Send `event` to one relay. Re-sends only when the relay was not
@@ -1616,7 +1631,17 @@ impl Device {
     /// Ask again for readmission while this device stays behind (checked
     /// with the Welcome resends).
     async fn check_behind(&self) {
-        if !self.inner.group.lock().await.behind() {
+        let others: Vec<PublicKey> = {
+            let g = self.inner.group.lock().await;
+            if !g.behind() {
+                return;
+            }
+            let me = self.device();
+            g.members().map(|ms| ms.into_iter().map(|m| m.device).filter(|d| *d != me).collect()).unwrap_or_default()
+        };
+        let ages: Vec<Option<u64>> = others.iter().map(|d| self.inner.presence.age_secs(&d.to_hex())).collect();
+        if !readmission_wanted(&ages) {
+            tracing::debug!("group events this device cannot open, but every member is heard: not behind");
             return;
         }
         {
@@ -2323,6 +2348,18 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn readmission_waits_for_a_quiet_member() {
+        use super::{MEMBER_QUIET_SECS, readmission_wanted};
+        // Everyone heard within the quiet window: garbage, not behind.
+        assert!(!readmission_wanted(&[Some(10), Some(MEMBER_QUIET_SECS)]));
+        // One member silent past it, or not heard this run: ask.
+        assert!(readmission_wanted(&[Some(10), Some(MEMBER_QUIET_SECS + 1)]));
+        assert!(readmission_wanted(&[Some(10), None]));
+        // A device alone in its mesh has nobody to ask.
+        assert!(!readmission_wanted(&[]));
+    }
+
     use super::{DeviceError, effective_stun, reached_no_relay};
 
     #[test]

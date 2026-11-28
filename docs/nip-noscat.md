@@ -233,8 +233,13 @@ group state adds two tags naming its branch:
 It sends the request to every member it knows, after publishing a fresh
 key package. Noscat asks on its own once group events it cannot open keep
 arriving (at least 3 newer than its current epoch, spanning at least 5
-minutes, the newest under 10 minutes old), and again every 10 minutes
-while that lasts. A member without group state sends the plain request of
+minutes, the newest under 10 minutes old) while at least one member it
+knows has gone quiet (no advert from it opened in 5 minutes, or none
+since the device started), and again every 10 minutes while that lasts.
+The second condition tells a device that is behind (it cannot open the
+adverts of the members that moved on) from garbage posted under the
+routing id, which anyone reading a public relay can do, while every
+member is still heard. A member without group state sends the plain request of
 a joining device, to the device it scanned.
 
 A member that receives a join request from a current member answers only
