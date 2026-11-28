@@ -329,7 +329,27 @@ pub fn unwrap_welcome(keys: &Keys, gift_wrap: &Event) -> Result<Option<WelcomeEn
 /// Gift-wrap a join request: "I am waiting to be invited", with this
 /// device's name, for the device whose QR was scanned.
 pub fn wrap_join_request(keys: &Keys, inviter: &PublicKey, name: &str) -> Result<Event, TransportError> {
-    let rumor = EventBuilder::new(Kind::Custom(JOIN_REQUEST_KIND), name).finalize_unsigned(keys.public_key());
+    wrap_rejoin_request(keys, inviter, name, None)
+}
+
+/// A join request from a member that wants readmission (ADR 0009): with
+/// `branch`, the epoch and branch fingerprint of the group state it still
+/// holds (see [`super::MeshGroup::branch`]); without, it holds none.
+pub fn wrap_rejoin_request(
+    keys: &Keys,
+    to: &PublicKey,
+    name: &str,
+    branch: Option<(u64, [u8; 16])>,
+) -> Result<Event, TransportError> {
+    let mut b = EventBuilder::new(Kind::Custom(JOIN_REQUEST_KIND), name);
+    if let Some((epoch, fp)) = branch {
+        b = b.tags([
+            Tag::parse(["epoch", &epoch.to_string()]).map_err(|e| TransportError(e.to_string()))?,
+            Tag::parse(["branch", &hex::encode(fp)]).map_err(|e| TransportError(e.to_string()))?,
+        ]);
+    }
+    let rumor = b.finalize_unsigned(keys.public_key());
+    let inviter = to;
     nostr::nips::nip59::GiftWrapBuilder::new(*inviter, rumor)
         .finalize(keys)
         .map_err(|e| TransportError(e.to_string()))
@@ -344,6 +364,9 @@ pub struct JoinRequest {
     pub name: Option<String>,
     /// When it asked (the rumor's time, not the gift wrap's).
     pub created_at: u64,
+    /// The epoch and branch fingerprint of the group state the sender
+    /// still holds, when it asks for readmission with one.
+    pub branch: Option<(u64, [u8; 16])>,
 }
 
 /// Unwrap a gift wrap that holds a join request; `Ok(None)` for any other
@@ -362,10 +385,17 @@ pub fn unwrap_join_request(keys: &Keys, gift_wrap: &Event) -> Result<Option<Join
         return bad("rumor author is not the seal signer");
     }
     let name: String = rumor.content.chars().filter(|c| !c.is_control()).take(64).collect();
+    let tag = |n: &str| rumor.tags.iter().find(|t| t.as_slice().first().map(String::as_str) == Some(n)).and_then(|t| t.as_slice().get(1).cloned());
+    let epoch = tag("epoch").and_then(|e| e.parse::<u64>().ok());
+    let fp = tag("branch").and_then(|h| {
+        let mut fp = [0u8; 16];
+        hex::decode_to_slice(h, &mut fp).ok().map(|()| fp)
+    });
     Ok(Some(JoinRequest {
         sender: unwrapped.sender,
         name: (!name.trim().is_empty()).then(|| name.trim().to_string()),
         created_at: rumor.created_at.as_secs(),
+        branch: epoch.zip(fp),
     }))
 }
 
@@ -493,6 +523,18 @@ impl AppEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_requests_carry_a_branch_only_for_readmission() {
+        let (me, them) = (Keys::generate(), Keys::generate());
+        let plain = wrap_join_request(&me, &them.public_key(), "laptop").unwrap();
+        let r = unwrap_join_request(&them, &plain).unwrap().unwrap();
+        assert_eq!((r.sender, r.name.as_deref(), r.branch), (me.public_key(), Some("laptop"), None));
+        let fp = [0xab; 16];
+        let rejoin = wrap_rejoin_request(&me, &them.public_key(), "", Some((42, fp))).unwrap();
+        let r = unwrap_join_request(&them, &rejoin).unwrap().unwrap();
+        assert_eq!((r.name, r.branch), (None, Some((42, fp))));
+    }
 
     #[test]
     fn group_event_round_trip_and_tag_rules() {

@@ -68,6 +68,15 @@ const RESUME_OVERLAP_SECS: u64 = 15 * 60;
 /// backoff; this is only the check).
 const WELCOME_TICK: Duration = Duration::from_secs(15);
 const SYNC_FILE: &str = "relay-sync.json";
+/// A device that has fallen behind asks again for readmission this often
+/// while it stays behind (ADR 0009).
+const REJOIN_REPEAT: Duration = Duration::from_secs(10 * 60);
+/// Members answer a rejoin request in turns, this far apart (a rank from
+/// the requester's key and theirs), so they rarely commit it twice.
+const REJOIN_STEP: Duration = Duration::from_secs(10);
+/// A member handles one device's rejoin requests at most this often (a
+/// device waiting in `join` repeats its request every 15 seconds).
+const REJOIN_ANSWER_GAP: Duration = Duration::from_secs(2 * 60);
 const SUB_GROUP: &str = "noscat-group";
 const SUB_INBOX: &str = "noscat-inbox";
 /// Wait before subscribing again after an own relay refused (see
@@ -262,6 +271,14 @@ struct Inner {
     /// Newest join request time per device, so relays replaying the inbox
     /// do not repeat a prompt.
     join_requests: StdMutex<HashMap<PublicKey, u64>>,
+    /// Members whose rejoin request this device is answering, and since
+    /// when.
+    readmitting: StdMutex<HashMap<PublicKey, std::time::Instant>>,
+    /// When this device last asked for readmission.
+    last_rejoin: StdMutex<Option<std::time::Instant>>,
+    /// Digests of readmissions this device committed on its own: one that
+    /// loses a race is not the user's change undone.
+    auto_commits: StdMutex<std::collections::VecDeque<[u8; 32]>>,
     /// Relays this device may log in to (shared with [`OwnRelayAuth`]).
     login: Arc<StdMutex<BTreeSet<String>>>,
     /// While joining a private mesh: its relays (from the pairing code),
@@ -460,6 +477,9 @@ impl Device {
             last_reply: StdMutex::new(HashMap::new()),
             greeted: std::sync::atomic::AtomicBool::new(false),
             join_requests: StdMutex::new(HashMap::new()),
+            readmitting: StdMutex::new(HashMap::new()),
+            last_rejoin: StdMutex::new(None),
+            auto_commits: StdMutex::new(std::collections::VecDeque::new()),
             login,
             join_relays: StdMutex::new(join_relays),
             retry_pending: std::sync::atomic::AtomicBool::new(false),
@@ -1161,6 +1181,7 @@ impl Device {
             loop {
                 tick.tick().await;
                 dev.resend_welcomes().await;
+                dev.check_behind().await;
             }
         });
         self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
@@ -1225,7 +1246,9 @@ impl Device {
         } else if event.kind == Kind::GiftWrap {
             let expected = *self.inner.expected_inviter.lock().unwrap_or_else(|p| p.into_inner());
             let Some(inviter) = expected else {
-                self.on_join_request(event).await;
+                if !self.try_readmission(event).await {
+                    self.on_join_request(event).await;
+                }
                 return Ok(());
             };
             let joined = {
@@ -1278,12 +1301,7 @@ impl Device {
             .iter()
             .any(|m| m.device == req.sender);
         if member {
-            // A member that asks to join never got its Welcome (it waits in
-            // `join`): resend it now if this device owes it.
-            if self.inner.group.lock().await.welcome_wanted(&req.sender) {
-                let dev = self.clone();
-                tokio::spawn(async move { dev.resend_welcomes().await });
-            }
+            self.on_rejoin_request(req).await;
             return;
         }
         {
@@ -1299,6 +1317,191 @@ impl Device {
             seen.insert(req.sender, req.created_at);
         }
         let _ = self.inner.events.send(DeviceEvent::JoinRequest { device: req.sender, name: req.name });
+    }
+
+    // ---- readmission (ADR 0009) ------------------------------------------
+
+    /// A gift wrap that may be this device's readmission: a Welcome into
+    /// the mesh it is already in. Returns whether it was one, taken.
+    async fn try_readmission(&self, event: &Event) -> bool {
+        let changes = {
+            let mut g = self.inner.group.lock().await;
+            if !g.in_mesh() {
+                return false;
+            }
+            match g.accept_readmission(event) {
+                Ok(Some(c)) => c,
+                Ok(None) => return false,
+                Err(e) => {
+                    tracing::info!("readmission ignored: {e}");
+                    return false;
+                }
+            }
+        };
+        tracing::info!("readmitted to the mesh");
+        let dev = self.clone();
+        tokio::spawn(async move { dev.delete_key_package().await });
+        self.handle(changes).await;
+        true
+    }
+
+    /// A member asks to join: it lost its group state, never opened its
+    /// Welcome, or (with a branch) fell behind. A device ahead of it
+    /// readmits it, in turn with the other members (see [`REJOIN_STEP`]).
+    async fn on_rejoin_request(&self, req: marmot::transport::JoinRequest) {
+        let device = req.sender;
+        let rank = {
+            let g = self.inner.group.lock().await;
+            if device == self.device() || !g.is_admin() || !g.answers_rejoin(req.branch) {
+                return;
+            }
+            let mut others: Vec<PublicKey> =
+                g.members().unwrap_or_default().into_iter().map(|m| m.device).filter(|d| *d != device).collect();
+            let order = |m: &PublicKey| -> [u8; 32] {
+                use sha2::Digest as _;
+                let mut h = sha2::Sha256::new();
+                h.update(m.to_bytes());
+                h.update(device.to_bytes());
+                h.finalize().into()
+            };
+            others.sort_by_key(order);
+            others.iter().position(|m| *m == self.device()).unwrap_or(0)
+        };
+        {
+            let mut busy = self.inner.readmitting.lock().unwrap_or_else(|p| p.into_inner());
+            if busy.get(&device).is_some_and(|t| t.elapsed() < REJOIN_ANSWER_GAP) {
+                return;
+            }
+            busy.insert(device, std::time::Instant::now());
+        }
+        let wait = REJOIN_STEP * u32::try_from(rank).unwrap_or(u32::MAX).min(30)
+            + Duration::from_millis(rand::random::<u64>() % 2000);
+        tracing::debug!(device = %device.to_hex(), ?wait, "member asks for readmission");
+        let dev = self.clone();
+        let h = tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            dev.readmit(device).await;
+        });
+        self.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+    }
+
+    /// Readmit `device` with its newest key package, unless that package is
+    /// used up: then another member readmitted it meanwhile, or it waits
+    /// for a Welcome already made for it (resent now if this device owes
+    /// it).
+    async fn readmit(&self, device: PublicKey) {
+        if !self.inner.group.lock().await.members().unwrap_or_default().iter().any(|m| m.device == device) {
+            return;
+        }
+        let newest = self.fetch_key_packages(&device).await.into_iter().next();
+        if let Some(kp) = newest {
+            let staged = {
+                let mut g = self.inner.group.lock().await;
+                let out = g.readmit(&kp);
+                if out.is_ok() {
+                    if let Some(d) = g.pending_digest() {
+                        let mut auto = self.inner.auto_commits.lock().unwrap_or_else(|p| p.into_inner());
+                        auto.push_back(d);
+                        while auto.len() > 16 {
+                            auto.pop_front();
+                        }
+                    }
+                }
+                out
+            };
+            match staged {
+                Ok(out) => {
+                    match self.commit(out).await {
+                        Ok(_) => tracing::info!(device = %device.to_hex(), "readmitted a member"),
+                        Err(e) => tracing::warn!(device = %device.to_hex(), "readmission not published: {e}"),
+                    }
+                    return;
+                }
+                Err(MeshError::KeyPackage(e)) => tracing::debug!(device = %device.to_hex(), "no readmission: {e}"),
+                Err(e) => {
+                    tracing::warn!(device = %device.to_hex(), "readmission: {e}");
+                    return;
+                }
+            }
+        }
+        if self.inner.group.lock().await.welcome_wanted(&device) {
+            self.resend_welcomes().await;
+        }
+    }
+
+    /// Ask again for readmission while this device stays behind (checked
+    /// with the Welcome resends).
+    async fn check_behind(&self) {
+        if !self.inner.group.lock().await.behind() {
+            return;
+        }
+        {
+            let mut last = self.inner.last_rejoin.lock().unwrap_or_else(|p| p.into_inner());
+            if last.is_some_and(|t| t.elapsed() < REJOIN_REPEAT) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        tracing::info!("this device seems to have fallen behind its mesh; asking for readmission");
+        if let Err(e) = self.request_readmission().await {
+            tracing::warn!("readmission request: {e}");
+        }
+    }
+
+    /// Ask the members to readmit this device (ADR 0009): publish a fresh
+    /// key package and send each member a rejoin request naming this
+    /// device's branch. Members ahead of it answer; ones on its branch
+    /// ignore it, so asking when not behind costs nothing. Done on its own
+    /// when the device notices it fell behind ([`MeshGroup::behind`]).
+    pub async fn request_readmission(&self) -> Result<(), DeviceError> {
+        let (branch, members) = {
+            let g = self.inner.group.lock().await;
+            let branch = g.branch().ok_or(MeshError::NoMesh)?;
+            let me = self.device();
+            let members: Vec<PublicKey> = g.members()?.into_iter().map(|m| m.device).filter(|d| *d != me).collect();
+            (branch, members)
+        };
+        self.publish_key_package().await?;
+        let name = self.name();
+        for m in members {
+            match marmot::transport::wrap_rejoin_request(self.inner.identity.keys(), &m, &name, Some(branch)) {
+                Ok(wrap) => {
+                    let relays = self.inbox_relays(&m).await;
+                    if let Err(e) = self.publish(&wrap, &relays).await {
+                        tracing::info!(device = %m.to_hex(), "rejoin request not delivered: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("rejoin request: {e}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// A device's key packages, newest first, from this device's relays and
+    /// the ones it lists.
+    async fn fetch_key_packages(&self, device: &PublicKey) -> Vec<Event> {
+        let mine = self.all_relays().await;
+        let mut relays = mine.clone();
+        let lists = self
+            .fetch(Filter::new().kind(Kind::Custom(RELAY_LIST_KIND)).author(*device).limit(1), &mine)
+            .await;
+        if let Some(l) = lists.iter().max_by_key(|e| e.created_at) {
+            let theirs: Vec<String> = l
+                .tags
+                .iter()
+                .filter_map(|t| match t.as_slice() {
+                    [n, v] if n == "r" => Some(v.clone()),
+                    [n, v, m] if n == "r" && m == "write" => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            relays = union(&relays, &theirs);
+        }
+        let mut kps = self
+            .fetch(Filter::new().kind(Kind::Custom(KEY_PACKAGE_KIND)).author(*device).limit(10), &relays)
+            .await;
+        kps.sort_by_key(|e| std::cmp::Reverse(e.created_at));
+        kps
     }
 
     /// Act on group changes. Boxed: committing a leave from here re-enters
@@ -1323,8 +1526,9 @@ impl Device {
                     roster = true;
                     let _ = self.inner.events.send(DeviceEvent::Removed);
                 }
-                Change::Superseded { own, .. } => {
-                    if own {
+                Change::Superseded { own, digest } => {
+                    let auto = self.inner.auto_commits.lock().unwrap_or_else(|p| p.into_inner()).contains(&digest);
+                    if own && !auto {
                         let _ = self.inner.events.send(DeviceEvent::Superseded);
                     }
                 }
@@ -1631,27 +1835,7 @@ impl Device {
         // Answered: a later request from this device (after a removal,
         // say) is reported again.
         self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&device);
-        let mine = self.all_relays().await;
-        let mut relays = mine.clone();
-        let lists = self
-            .fetch(Filter::new().kind(Kind::Custom(RELAY_LIST_KIND)).author(device).limit(1), &mine)
-            .await;
-        if let Some(l) = lists.iter().max_by_key(|e| e.created_at) {
-            let theirs: Vec<String> = l
-                .tags
-                .iter()
-                .filter_map(|t| match t.as_slice() {
-                    [n, v] if n == "r" => Some(v.clone()),
-                    [n, v, m] if n == "r" && m == "write" => Some(v.clone()),
-                    _ => None,
-                })
-                .collect();
-            relays = union(&relays, &theirs);
-        }
-        let mut kps = self
-            .fetch(Filter::new().kind(Kind::Custom(KEY_PACKAGE_KIND)).author(device).limit(10), &relays)
-            .await;
-        kps.sort_by_key(|e| std::cmp::Reverse(e.created_at));
+        let kps = self.fetch_key_packages(&device).await;
         let mut last = None;
         for kp in kps {
             let staged = self.inner.group.lock().await.add(std::slice::from_ref(&kp));

@@ -130,7 +130,7 @@ relays through the mesh in 0.10.0 (`docs/plan-0.10.0.md`, phase 4).
       that each reach a different relay could both commit, which the
       convergence rule (ADR 0007) resolves within 5 commits per side, and
       past that the losing side's devices rejoin (below).
-- [ ] A device that fell behind rejoins on its own
+- [x] A device that fell behind rejoins on its own
       ([ADR 0009](adr/0009-rejoin-by-readmission.md)). It fell behind by
       missing commits the relays no longer keep (noscat-relay prunes group
       messages after 30 days) or more than the 5 a member can rewind (the
@@ -139,14 +139,21 @@ relays through the mesh in 0.10.0 (`docs/plan-0.10.0.md`, phase 4).
       It publishes a fresh key package and sends a rejoin request; any
       member commits a re-admission (remove its old leaf, add the fresh
       package in one commit) with no prompt, since the requester is in
-      the current roster.
-- [ ] The same re-admission replaces a member that never opened its
+      the current roster. As built (ADR 0009, "As built"): the request
+      names the requester's epoch and branch, and only members ahead of
+      it answer, in turns.
+- [x] The same re-admission replaces a member that never opened its
       Welcome (0.7.0 marks it never joined): it is in the roster, so once
       its Welcome deadline has passed it sends a rejoin request like any
-      device that fell behind.
-- [ ] Wire: the rejoin request in `docs/nip-noscat.md`; `join` accepts a
+      device that fell behind. As built, without waiting for the deadline:
+      the join request it sends from `noscat join` is the rejoin request,
+      and it is readmitted as soon as its key package is fresh (a used one
+      means its Welcome is still good, and is resent).
+- [x] Wire: the rejoin request in `docs/nip-noscat.md`; `join` accepts a
       Welcome for the mesh this device is already in, from a member of
-      it, and replaces its state.
+      it, and replaces its state. (Spec: "Readmission". Tests: marmot unit
+      tests, and device tests for a reinstalled member and for one whose
+      relay lost the commits it missed.)
 - [ ] netns rig: the island test above with one island making 6 commits;
       the other island's devices rejoin on heal and converge on the same
       members.
