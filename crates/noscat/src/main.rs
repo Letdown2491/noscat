@@ -969,7 +969,7 @@ fn main() -> Result<()> {
                 println!("{n}");
             } else {
                 std::fs::create_dir_all(&dir)?;
-                std::fs::write(name_file(&dir), format!("{name}\n"))?;
+                noscat_core::fsutil::write_private_atomic(&name_file(&dir), format!("{name}\n").as_bytes())?;
                 run_op(&dir, d, Op::Rename { name: name.to_string() })?;
             }
         }

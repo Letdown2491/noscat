@@ -447,9 +447,13 @@ pub struct ForwardInfo {
 /// later ones do nothing. Call before the client starts to see its start.
 #[uniffi::export]
 pub fn start_debug_log(path: String, filter: String) -> Result<(), NoscatError> {
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    // Owner-only where modes exist (it logs relays and members); other
+    // platforms keep their per-user defaults.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let file = opts
         .open(&path)
         .map_err(|e| NoscatError::Failed(format!("{path}: {e}")))?;
     let _ = tracing_subscriber::fmt()

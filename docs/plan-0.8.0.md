@@ -128,10 +128,12 @@ expose target and the port forwards):
 - [x] Both apps: a rename or a member leaving updates the lists live
       (the event above); a service whose member is offline shows as such
       instead of disappearing.
-- [ ] **Spike first**: `*.localhost` (subdomains included) in Chrome,
+- [x] **Spike first**: `*.localhost` (subdomains included) in Chrome,
       Firefox, Safari and Edge on each platform, and in Chrome and Firefox
       on Android; Vite's host check and live reload through the proxy.
       Document the fallback where a browser does not resolve it.
+      Tested by hand on Linux and Android (2026-11-28); macOS (Safari)
+      and Windows (Edge) not yet.
 - [x] Netrig: a member's HTTP service through the proxy by name and by
       port, a WebSocket through it, a rename, an unknown name, and a
       request from another origin refused. (`run.sh island services`; the
@@ -244,8 +246,11 @@ misses events when one second holds more than a page.
       relay without NIP-77 falls back to paging (a proxy in front of the
       mock relay refuses NEG-OPEN). Paging alone misses 14 of the 30
       events in the burst test.
-- [ ] Report the `NEG-ERROR` label upstream (go-nostr is deprecated for
-      fiatjaf.com/nostr; check whether that one has it too).
+- [x] Report the `NEG-ERROR` label upstream: not needed. fiatjaf.com/nostr
+      (go-nostr's successor) already sends `NEG-ERR`; only the deprecated
+      go-nostr v0.52.3 under khatru 0.19.1 has the old label, and noscat
+      handles it. noscat-relay keeps it until the relay moves to Rust
+      (decided 2026-11-28, see the 0.9.0 plan).
 
 ## Release
 

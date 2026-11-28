@@ -377,7 +377,9 @@ fn now() -> u64 {
 
 fn save_sync(dir: &std::path::Path, s: &SyncState) {
     if let Ok(b) = serde_json::to_vec(s) {
-        let _ = crate::fsutil::write_atomic(&dir.join(SYNC_FILE), &b);
+        // Owner-only like the device's other files: it names the relays
+        // and when this device last heard each event.
+        let _ = crate::fsutil::write_private_atomic(&dir.join(SYNC_FILE), &b);
     }
 }
 
