@@ -203,7 +203,7 @@ pub enum MemberState {
     /// invitation may still be on its way.
     Pending,
     /// Not heard from [`WELCOME_DEADLINE_SECS`] after it was added: it most
-    /// likely never got its invitation. Remove it and invite it again.
+    /// likely never got its invitation. Joining again from that device readmits it.
     NeverJoined,
 }
 

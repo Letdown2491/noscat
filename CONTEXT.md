@@ -76,5 +76,16 @@ _Avoid_: SSH, remote shell session
 The `ip:port` STUN servers a mesh lists in its group state, from which its devices learn their public address. A private mesh without any uses none.
 _Avoid_: STUN relay (STUN never carries traffic)
 
+**Service**:
+A local port a member offers the mesh by name (`grafana` on port 3000), announced in its adverts. Web services open in members' browsers at `http://<service>.<device>.localhost:7080`; a TCP service (SSH, a database) is forwarded instead. The services access group decides who may connect.
+_Avoid_: share, exposed port
+
+**Quick expose**:
+A service offered only while a command runs, named by its port number (a dev server): `http://5173.<device>.localhost:7080`.
+
+**Services proxy**:
+The listener on `127.0.0.1:7080` that every running member keeps, which turns `*.localhost` URLs into connections to members' services. It never leaves the machine; the leg to the member is end to end encrypted.
+_Avoid_: gateway, reverse proxy (it is not in front of anything public)
+
 **Default service**:
 What a member exposes to the rest of the mesh without naming a port, such as a local web server or the far end of a netcat session. Other local ports are reachable only if the member serves them by number.

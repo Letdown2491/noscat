@@ -165,7 +165,12 @@ takes it. A group of members cut off from every relay (an island) keeps
 its data plane among themselves, but cannot add or remove anyone (Noscat
 fails such a change at once, with an error saying no relay is
 reachable). When a route to a relay comes back, its devices catch up on
-what they missed, in order. Two consequences:
+what they missed, in order. Catching up uses NIP-77 set reconciliation
+(negentropy) over the group's `#h` filter with a relay that supports it,
+then fetches the missing events by id, so a burst of events in one second
+is never skipped; with a relay that does not, or refuses (`NEG-ERR`), it
+pages back by time. Relays serving a Noscat mesh SHOULD support NIP-77.
+Two consequences:
 
 - A removal made elsewhere during a split takes effect for an island's
   devices only once they catch up. Until then they still treat the

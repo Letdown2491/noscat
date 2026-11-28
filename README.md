@@ -61,12 +61,13 @@ native GUI clients:
 
 - **[noscat-android](https://github.com/Letdown2491/noscat-android)**: native
   Kotlin (Compose) app over a Rust UniFFI bridge: chat, file send/receive,
-  port forwards, clipboard sharing, terminals on the mesh's computers, and
-  joining a mesh by scanning a member's QR.
+  members' services in the browser, port forwards, clipboard sharing,
+  terminals on the mesh's computers, and joining a mesh by scanning a
+  member's QR.
 - **[noscat-desktop](https://github.com/Letdown2491/noscat-desktop)**: pure
   Rust desktop app (GPUI), embedding `noscat-client` directly with no FFI
-  layer: feature parity with the Android client plus expose/serve and
-  hosting terminals for other members.
+  layer: feature parity with the Android client plus offering this
+  device's own services and hosting terminals for other members.
 
 Neither app can create a mesh yet: a CLI device creates it. Once in, the
 apps approve join requests like any member (Devices tab).
@@ -180,6 +181,12 @@ noscat mesh members            # who is in, names, presence, who is still joinin
 noscat mesh remove <npub>
 noscat mesh leave              # this device leaves
 ```
+
+A device that fell behind the mesh for good (offline past what the
+relays keep, or on the losing side of a split) is readmitted on its own:
+it asks, and a member gives it a fresh place, with no prompt. One that
+never opened its invitation (`mesh members` shows it as never joined)
+gets the same by running `mesh join` again.
 
 **A shell on another device.** `noscat shell laptop` opens laptop's login
 shell (cmd on Windows) in your terminal, as laptop's user. Laptop asks first (in its app)
@@ -322,7 +329,10 @@ members use both sets.
 relay. Each relay connects in the background and is retried for as long as
 the device runs, so one being down at start, or dropping later, costs
 nothing: a publish goes to all of them and succeeds on the first that
-accepts. Noscat sends each event once per relay (again only if that relay
+accepts. A device coming back after a while catches up with each relay by
+NIP-77 set reconciliation where the relay supports it (noscat-relay
+does), so nothing is missed however many events arrived at once; with
+other relays it pages back through history. Noscat sends each event once per relay (again only if that relay
 was not connected), and republishes the device's relay lists only when they
 change or once a week.
 
