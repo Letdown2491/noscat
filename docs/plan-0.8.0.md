@@ -120,15 +120,24 @@ devices catch up in order. History stays linear: nothing to reconcile.
 Serving an island through a member that still reaches a relay comes with
 relays through the mesh in 0.10.0 (`docs/plan-0.10.0.md`, phase 4).
 
-- [ ] An island device that tries to invite or remove gets a clear error
-      (no relay reachable), in the CLI and both apps.
-- [ ] Test in the netns rig: four devices, split into two islands, the
+- [x] An island device that tries to invite or remove gets a clear error
+      (no relay reachable), in the CLI and both apps. As built: every
+      commit (invite, remove, leave, relays, private, STUN) first waits up
+      to 10 s for one of the mesh's relays and fails with
+      `DeviceError::NoRelay` ("no relay reachable (...)") instead of a
+      misleading "no key package" or a 15 s publish timeout. The apps show
+      the client's error text as is, so neither needed a change.
+- [x] Test in the netns rig: four devices, split into two islands, the
       online island adds a device and removes one; on heal the offline
-      island converges on the same members.
-- [ ] Document the two edge cases: a removal made during a split takes
+      island converges on the same members. (`run.sh island linear`: the
+      real `noscat up` per namespace; the island's removal fails with "no
+      relay reachable" and its data plane keeps working; it converges
+      about 5 s after the heal.)
+- [x] Document the two edge cases (`docs/nip-noscat.md`, "Splits", and
+      Security considerations): a removal made during a split takes
       effect for the other island only once it catches up; two islands
       that each reach a different relay could both commit, which the
-      convergence rule (ADR 0007) resolves within 5 commits per side, and
+      convergence rule (ADR 0007) resolves while the losing side made 5 or fewer, and
       past that the losing side's devices rejoin (below).
 - [x] A device that fell behind rejoins on its own
       ([ADR 0009](adr/0009-rejoin-by-readmission.md)). It fell behind by
@@ -154,9 +163,12 @@ relays through the mesh in 0.10.0 (`docs/plan-0.10.0.md`, phase 4).
       it, and replaces its state. (Spec: "Readmission". Tests: marmot unit
       tests, and device tests for a reinstalled member and for one whose
       relay lost the commits it missed.)
-- [ ] netns rig: the island test above with one island making 6 commits;
+- [x] netns rig: the island test above with one island making 6 commits;
       the other island's devices rejoin on heal and converge on the same
-      members.
+      members. (`run.sh island fork`: the horizon counts the losing side's
+      own commits, so A makes 8 and C 6; C and D are readmitted about 6
+      minutes after the heal. A losing side with 5 commits or fewer just
+      rolls back, which the first try of this test showed.)
 
 ## Catching up with NIP-77
 

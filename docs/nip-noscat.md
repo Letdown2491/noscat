@@ -157,6 +157,28 @@ retained key opens arrives: it may be a witness for that branch.
 Without these, two admins committing one member's leave at once could
 each keep their own branch for good.
 
+### Splits
+
+A membership change happens only once a relay has accepted its commit:
+a device publishes the commit first and drops the change if no relay
+takes it. A group of members cut off from every relay (an island) keeps
+its data plane among themselves, but cannot add or remove anyone (Noscat
+fails such a change at once, with an error saying no relay is
+reachable). When a route to a relay comes back, its devices catch up on
+what they missed, in order. Two consequences:
+
+- A removal made elsewhere during a split takes effect for an island's
+  devices only once they catch up. Until then they still treat the
+  removed member as a member, and data between them keeps flowing.
+- Two islands that each reach a different one of the mesh's relays can
+  both commit. When they meet, the branch order above picks one side
+  (usually the one that made more commits), and the other rolls its own
+  commits back, if it made at most 5 since the split. Past that, the
+  losing side's devices cannot rewind: the winning branch's messages stay
+  unreadable to them, and they rejoin by readmission (below), which the
+  winning branch's members answer. Changes made on the losing side are
+  lost and have to be made again.
+
 ### Joining
 
 The joining device publishes a key package (kind 30443) and its inbox
@@ -447,7 +469,11 @@ noscat:<npub>?relay=<url>&relay=<url>
 - Removal is immediate on the data plane of every member that has
   processed the commit. A member that is offline keeps its old view until
   it catches up, but the removed device's MLS keys no longer decrypt
-  anything new.
+  anything new. The same holds for an island cut off from the relays
+  (see Splits): a device removed while it shares an island with members
+  can keep reaching them until they get back to a relay. Access rules
+  are local and need no relay: a member on that island can deny the
+  device its access groups meanwhile.
 - Relays learn that a device publishes key packages and receives gift
   wraps, and which `h` routing ids it follows. They do not learn group
   membership, names or endpoints.

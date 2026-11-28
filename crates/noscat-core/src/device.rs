@@ -128,6 +128,14 @@ pub enum DeviceError {
     Relay(#[from] relay::RelayError),
     #[error("no relay accepted the event: {0}")]
     Publish(String),
+    /// None of the mesh's relays is reachable (an island): a commit (a
+    /// membership or settings change) needs one, since it happens only
+    /// once a relay accepted it.
+    /// Holds the relays tried.
+    #[error(
+        "no relay reachable ({0}): changing the mesh's members or settings needs one of its relays; members this device has a link to stay reachable meanwhile"
+    )]
+    NoRelay(String),
     #[error("no key package found for {0}; is the device running or prepared to join?")]
     NoKeyPackage(String),
     #[error("timed out waiting for {0}")]
@@ -681,6 +689,25 @@ impl Device {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    /// Fail at once, with [`DeviceError::NoRelay`], when none of this
+    /// device's relays is connected (after waiting up to
+    /// [`RELAY_CONNECT_WAIT`] for one): on an island a membership change
+    /// cannot happen, and publishing would only wait out [`PUBLISH_WAIT`]
+    /// for an error that names no cause.
+    async fn require_relay(&self) -> Result<(), DeviceError> {
+        let relays = self.all_relays().await;
+        self.ensure_relays(&relays).await;
+        let wanted: BTreeSet<String> = relays.iter().map(|r| relay_key(r)).collect();
+        let up = self
+            .inner
+            .client
+            .relays()
+            .await
+            .iter()
+            .any(|(u, r)| r.status() == RelayStatus::Connected && wanted.contains(&relay_key(u.as_str())));
+        if up { Ok(()) } else { Err(DeviceError::NoRelay(relays.join(", "))) }
     }
 
     /// Publish to `relays`; succeeds on the first relay that accepts it.
@@ -1733,6 +1760,10 @@ impl Device {
     /// Welcome; the ones not accepted (and the others, until their device
     /// shows up) are resent in the background.
     async fn commit(&self, out: Outgoing) -> Result<bool, DeviceError> {
+        if let Err(e) = self.require_relay().await {
+            self.inner.group.lock().await.abandon()?;
+            return Err(e);
+        }
         let relays = self.all_relays().await;
         if let Err(e) = self.publish(&out.commit, &relays).await {
             self.inner.group.lock().await.abandon()?;
@@ -1835,6 +1866,9 @@ impl Device {
         // Answered: a later request from this device (after a removal,
         // say) is reported again.
         self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&device);
+        // On an island the key package fetch would find nothing and blame
+        // the device.
+        self.require_relay().await?;
         let kps = self.fetch_key_packages(&device).await;
         let mut last = None;
         for kp in kps {
