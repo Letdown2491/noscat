@@ -166,6 +166,10 @@ footer a { color: var(--muted); }
 .toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1.5rem); display: grid; gap: 0.2rem; font-size: 0.9rem; }
 .toc a { text-decoration: none; color: var(--muted); padding: 0.35rem 0.6rem; border-radius: 6px; border-left: 2px solid var(--line); }
 .toc a:hover { color: var(--fg); border-left-color: var(--accent); }
+.toc-label { font: 500 0.72rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); padding: 1rem 0.6rem 0.35rem; }
+.toc-label:first-child { padding-top: 0; }
+.part { display: grid; gap: 0.6rem; padding-top: 1.5rem; border-top: 2px solid var(--accent); scroll-margin-top: 1.5rem; }
+.part p { color: var(--muted); }
 .steps { display: grid; gap: 2.5rem; min-width: 0; }
 .step { display: grid; gap: 1rem; min-width: 0; scroll-margin-top: 1.5rem; }
 .step-head { display: flex; align-items: baseline; gap: 0.9rem; }
@@ -193,6 +197,7 @@ tr:last-child td { border-bottom: 0; }
   .trio, .sub-steps { grid-template-columns: 1fr; }
   .proto .cta { justify-content: flex-start; }
   .toc { position: static; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .toc-label { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   .but, .verbs, .apps { grid-template-columns: 1fr; }
