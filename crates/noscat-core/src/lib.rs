@@ -28,16 +28,17 @@ pub mod streams;
 
 pub use identity::Identity;
 
-/// Seconds since the Unix epoch (0 if the clock is before it).
-#[must_use]
 /// The user's home directory: `USERPROFILE` on Windows (native shells set
 /// no `HOME`), then `HOME`; `HOME` elsewhere. Empty values count as unset.
+#[must_use]
 pub fn home_dir() -> Option<std::path::PathBuf> {
     let get = |v: &str| std::env::var_os(v).filter(|h| !h.is_empty());
     let home = if cfg!(windows) { get("USERPROFILE").or_else(|| get("HOME")) } else { get("HOME") };
     home.map(Into::into)
 }
 
+/// Seconds since the Unix epoch (0 if the clock is before it).
+#[must_use]
 pub fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

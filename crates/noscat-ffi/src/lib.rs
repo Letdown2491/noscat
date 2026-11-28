@@ -438,9 +438,6 @@ pub struct ForwardInfo {
 
 // ---- device directory functions ---------------------------------------------
 
-/// Seal this device's secret files (identity, mesh state) with a 32-byte
-/// key from now on; existing plain files migrate on their next write. Call
-/// once at app start, before anything else. Keep the key in the Android
 /// Write noscat's logs at `filter` (a RUST_LOG filter, e.g.
 /// `noscat_core=debug`) to the file at `path`, appending, for diagnosing a
 /// start or a connection; phones have no stderr. The first call wins; the
@@ -456,6 +453,12 @@ pub fn start_debug_log(path: String, filter: String) -> Result<(), NoscatError> 
     let file = opts
         .open(&path)
         .map_err(|e| NoscatError::Failed(format!("{path}: {e}")))?;
+    // A log from an older version may have been made with the umask's mode.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
         .with_ansi(false)
@@ -464,6 +467,9 @@ pub fn start_debug_log(path: String, filter: String) -> Result<(), NoscatError> 
     Ok(())
 }
 
+/// Seal this device's secret files (identity, mesh state) with a 32-byte
+/// key from now on; existing plain files migrate on their next write. Call
+/// once at app start, before anything else. Keep the key in the Android
 /// Keystore (wrapped); losing it makes the device unreadable, and only
 /// Forget mesh recovers. None: plain files.
 #[uniffi::export]

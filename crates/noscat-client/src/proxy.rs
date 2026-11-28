@@ -299,9 +299,10 @@ struct Head {
     host: Option<String>,
     origin: Option<String>,
     referer: Option<String>,
-    /// `Sec-Fetch-Site` and `Sec-Fetch-Mode`, lowercase.
+    /// `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest`, lowercase.
     fetch_site: Option<String>,
     fetch_mode: Option<String>,
+    fetch_dest: Option<String>,
     body: Body,
     upgrade: bool,
 }
@@ -375,6 +376,7 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
             "referer" => head.referer = Some(value.to_string()),
             "sec-fetch-site" => head.fetch_site = Some(value.to_ascii_lowercase()),
             "sec-fetch-mode" => head.fetch_mode = Some(value.to_ascii_lowercase()),
+            "sec-fetch-dest" => head.fetch_dest = Some(value.to_ascii_lowercase()),
             "content-length" => {
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err("bad Content-Length");
@@ -427,17 +429,27 @@ fn url_host(url: &str) -> Option<String> {
 
 /// Whether a request may go through. From its own origin, yes; from no
 /// page at all (a typed URL, an app opening it, curl), yes; a link
-/// followed from a `*.localhost` page (GET or HEAD, a navigation), yes.
+/// followed from a `*.localhost` page (GET or HEAD, a top-level
+/// navigation, its Referer naming that page), yes; never in a frame.
 /// Anything else from another origin (another web site, another
 /// member's service, this machine's own dev servers), no: such a page
 /// could otherwise send requests with the service's cookies.
 fn allowed(head: &Head) -> bool {
     let Some(host) = head.host.as_deref() else { return false };
-    let navigation = matches!(head.method.as_str(), "GET" | "HEAD") && head.fetch_mode.as_deref() == Some("navigate");
+    // A top-level navigation: not a frame (clickjacking), and browsers
+    // that send Sec-Fetch-Mode send Sec-Fetch-Dest with it.
+    let navigation = matches!(head.method.as_str(), "GET" | "HEAD")
+        && head.fetch_mode.as_deref() == Some("navigate")
+        && head.fetch_dest.as_deref().is_none_or(|d| d == "document");
     let own = |url: &str| url_host(url).as_deref() == Some(host);
     // Browsers since 2023 send Sec-Fetch-Site on every request.
-    if matches!(head.fetch_site.as_deref(), Some("cross-site" | "same-site")) && !navigation {
-        return false;
+    if matches!(head.fetch_site.as_deref(), Some("cross-site" | "same-site")) {
+        // From another site only a link followed from a `*.localhost`
+        // page: a navigation whose Referer says so (one sent with no
+        // Referer could come from anywhere).
+        if !navigation || !head.referer.as_deref().is_some_and(local_url) {
+            return false;
+        }
     }
     // `Origin: null` (a sandboxed frame, a file) is no origin of ours.
     let origin_ok = head.origin.as_deref().is_none_or(own);
@@ -786,6 +798,16 @@ mod tests {
         // A link from a web site, or a form posted from anywhere else.
         assert!(!with("Referer: https://evil.example/\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"));
         assert!(!post("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"));
+        // A link with its Referer withheld (referrerpolicy=no-referrer)
+        // could come from any site.
+        assert!(!with("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"));
+        // A frame on another page, even one on `*.localhost`: clickjacking.
+        assert!(!with(
+            "Referer: http://localhost:7080/\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n"
+        ));
+        assert!(with(
+            "Referer: http://localhost:7080/\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+        ));
         // No Host, no service.
         assert!(!allowed(&head("GET / HTTP/1.1\r\n\r\n")));
     }

@@ -560,7 +560,7 @@ pub fn safe_name(name: &str) -> Option<String> {
     }
     let stem = out.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.len() == 4
+        || (stem.chars().count() == 4
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem[3..].chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')));
     if reserved {
@@ -593,6 +593,16 @@ const PARTIAL_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// [`PARTIAL_TTL`]: an abandoned transfer would otherwise keep its bytes
 /// on disk for good.
 async fn sweep_stale_partials(dir: &Path) {
+    // The inbox is often a big folder (Downloads): look at most hourly,
+    // not on every receive.
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
     let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return };
     while let Ok(Some(e)) = rd.next_entry().await {
         let name = e.file_name();
@@ -612,6 +622,14 @@ async fn sweep_stale_partials(dir: &Path) {
 /// truncates the first's partial.
 fn partial_paths(dir: &Path, name: &str, sha256: &[u8; 32]) -> (PathBuf, PathBuf) {
     let tag = hex::encode(&sha256[..6]);
+    // File names stop at 255 bytes: the tag and suffix take 25, so a long
+    // name is cut (at a character) in the partial's name only.
+    let room = MAX_NAME - (1 + tag.len() + PART_SUFFIX.len().max(SHA_SUFFIX.len()));
+    let mut cut = name.len().min(room);
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let name = &name[..cut];
     (dir.join(format!("{name}.{tag}{PART_SUFFIX}")), dir.join(format!("{name}.{tag}{SHA_SUFFIX}")))
 }
 
@@ -740,10 +758,26 @@ mod tests {
         assert_eq!(safe_name("a.txt:hidden").as_deref(), Some("a.txt_hidden"));
         assert_eq!(safe_name("NUL.txt").as_deref(), Some("_NUL.txt"));
         assert_eq!(safe_name("com1").as_deref(), Some("_com1"));
+        assert_eq!(safe_name("COM¹.txt").as_deref(), Some("_COM¹.txt"));
+        assert_eq!(safe_name("lpt³").as_deref(), Some("_lpt³"));
         assert_eq!(safe_name("console.log").as_deref(), Some("console.log"));
         assert_eq!(safe_name("report. . ").as_deref(), Some("report"));
         assert_eq!(safe_name("a\u{1b}[2Jb").as_deref(), Some("a_[2Jb"));
         assert_eq!(safe_name("...").as_deref(), None);
+    }
+
+    #[test]
+    fn partial_names_fit_in_a_file_name() {
+        // 244 bytes: a name safe_name keeps, too long with the tag.
+        let name = safe_name(&("é".repeat(120) + ".bin")).unwrap();
+        let (part, sha) = partial_paths(Path::new("/in"), &name, &[7; 32]);
+        for p in [part, sha] {
+            let n = p.file_name().unwrap().to_str().unwrap();
+            assert!(n.len() <= MAX_NAME, "{} bytes", n.len());
+            assert!(n.ends_with(PART_SUFFIX) || n.ends_with(SHA_SUFFIX));
+        }
+        let (short, _) = partial_paths(Path::new("/in"), "a.txt", &[7; 32]);
+        assert_eq!(short, Path::new("/in/a.txt.070707070707.noscat-part"));
     }
 
     #[test]

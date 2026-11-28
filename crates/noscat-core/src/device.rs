@@ -30,7 +30,7 @@ use nostr_sdk::prelude::{
     RelayStatus, RelayUrl, ReqTarget, SignerAuthenticator, SubscriptionId, SyncOptions,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, mpsc};
 
 use crate::dataplane::{Dataplane, DataplaneConfig, DataplaneError, Member, PeerLink};
 use crate::identity::Identity;
@@ -87,6 +87,8 @@ const JOIN_REQUESTS_KEEP: usize = 64;
 const SYNC_FILE: &str = "relay-sync.json";
 /// A device that has fallen behind asks again for readmission this often
 /// while it stays behind (ADR 0009).
+/// Live events waiting for the handler at most (see `spawn_loop`).
+const EVENT_QUEUE: usize = 8192;
 const REJOIN_REPEAT: Duration = Duration::from_secs(10 * 60);
 /// A member none of whose adverts has opened for this long has gone
 /// quiet (two and a half advert intervals; see [`readmission_wanted`]).
@@ -320,7 +322,7 @@ struct Inner {
     greeted: std::sync::atomic::AtomicBool,
     /// Newest join request time per device, so relays replaying the inbox
     /// do not repeat a prompt.
-    join_requests: StdMutex<HashMap<PublicKey, u64>>,
+    join_requests: StdMutex<HashMap<PublicKey, JoinSeen>>,
     /// Members whose rejoin request this device is answering, and since
     /// when.
     readmitting: StdMutex<HashMap<PublicKey, std::time::Instant>>,
@@ -401,6 +403,14 @@ fn save_sync(dir: &std::path::Path, s: &SyncState) {
 /// asks; members on this device's branch ignore the request.
 fn readmission_wanted(member_ages: &[Option<u64>]) -> bool {
     member_ages.iter().any(|a| a.is_none_or(|secs| secs > MEMBER_QUIET_SECS))
+}
+
+/// A join request this device reported: when it was sent (as claimed,
+/// never past arrival) and when it arrived.
+#[derive(Debug, Clone, Copy)]
+struct JoinSeen {
+    sent: u64,
+    received: u64,
 }
 
 /// Send `event` to one relay. Re-sends only when the relay was not
@@ -885,7 +895,7 @@ impl Device {
                     Ok(()) => {
                         let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
                         s.relay_lists.insert(kind, (sorted.clone(), now()));
-                        save_sync(&self.inner.cfg.dir, &s);
+                        self.inner.sync_unsaved.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     Err(e) => tracing::warn!(kind, "relay list not published: {e}"),
                 },
@@ -1019,7 +1029,11 @@ impl Device {
             }
         }
         self.inner.batching.store(false, std::sync::atomic::Ordering::SeqCst);
-        save_sync(&self.inner.cfg.dir, &self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()));
+        // The mesh state these events changed first, then the sync point
+        // past them (off the async threads): a crash between the two must
+        // never leave the sync point ahead of what was saved.
+        self.inner.sync_unsaved.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.flush().await;
         true
     }
 
@@ -1274,8 +1288,23 @@ impl Device {
     /// Write what waits for it now: the mesh state after app messages,
     /// the sync point (otherwise written every minute and on shutdown).
     pub async fn flush(&self) {
-        if let Err(e) = self.inner.group.lock().await.flush() {
-            tracing::warn!("saving the mesh state: {e}");
+        // Serialized under the group's lock, written (sealed, fsynced) on
+        // a blocking thread with the lock released: events keep flowing
+        // meanwhile, and a newer save is never overwritten by this one.
+        let snapshot = {
+            let g = self.inner.group.lock().await;
+            if g.has_unsaved() { Some(g.snapshot()) } else { None }
+        };
+        match snapshot {
+            None => {}
+            Some(Err(e)) => tracing::warn!("saving the mesh state: {e}"),
+            Some(Ok(snap)) => {
+                let written = tokio::task::spawn_blocking(move || snap.write()).await;
+                if !matches!(written, Ok(Ok(()))) {
+                    tracing::warn!("saving the mesh state failed; trying again at the next flush");
+                    self.inner.group.lock().await.mark_unsaved();
+                }
+            }
         }
         if self.inner.sync_unsaved.swap(false, std::sync::atomic::Ordering::SeqCst) {
             let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -1301,6 +1330,20 @@ impl Device {
     fn spawn_loop(&self) {
         let dev = self.clone();
         let mut notes = self.inner.client.notifications();
+        // Handling an event can take long (a roster change syncs relays and
+        // catches up), and nostr-sdk drops notifications a slow reader lets
+        // pile up past its buffer: the reader only queues, in order, and
+        // one task handles the queue.
+        let (tx, mut rx) = mpsc::channel::<Box<Event>>(EVENT_QUEUE);
+        let handler = self.clone();
+        let h = tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if let Err(e) = handler.on_event(&event).await {
+                    tracing::warn!("event handling: {e}");
+                }
+            }
+        });
+        self.keep(h);
         let h = tokio::spawn(async move {
             while let Some(n) = notes.next().await {
                 match n {
@@ -1310,8 +1353,10 @@ impl Device {
                     ClientNotification::Event { subscription_id, event, .. }
                         if subscription_id.as_str() == SUB_GROUP || subscription_id.as_str() == SUB_INBOX =>
                     {
-                        if let Err(e) = dev.on_event(&event).await {
-                            tracing::warn!("event handling: {e}");
+                        // Full only after a flood: what is dropped comes
+                        // back with the next catch-up.
+                        if tx.try_send(event).is_err() {
+                            tracing::debug!("event queue full, one event left to catch-up");
                         }
                     }
                     ClientNotification::Message { relay_url, message } => {
@@ -1492,23 +1537,28 @@ impl Device {
         }
         {
             let mut seen = self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner());
+            let now = now();
+            // The sender picks created_at: never trust it past now (a
+            // request dated in the future would otherwise never expire).
+            let sent = req.created_at.min(now);
             // A joiner repeats its request while it waits: report a device
             // once per request lifetime, not on every repeat.
             if seen
                 .get(&req.sender)
-                .is_some_and(|t| req.created_at < t.saturating_add(JOIN_REQUEST_TTL_SECS))
+                .is_some_and(|j| sent < j.sent.saturating_add(JOIN_REQUEST_TTL_SECS))
             {
                 return;
             }
-            // Anyone may send one (a fresh key each time): keep what is
-            // still current, and at most JOIN_REQUESTS_KEEP of those.
-            let now = now();
-            seen.retain(|_, t| now.saturating_sub(*t) <= JOIN_REQUEST_TTL_SECS);
-            if seen.len() >= JOIN_REQUESTS_KEEP {
-                tracing::debug!("join request dropped: too many waiting");
-                return;
+            // Anyone may send one (a fresh key each time): keep what
+            // arrived within the TTL, and at most JOIN_REQUESTS_KEEP of
+            // those, the oldest going first, so a flood cannot shut out the
+            // device the user is setting up.
+            seen.retain(|_, j| now.saturating_sub(j.received) <= JOIN_REQUEST_TTL_SECS);
+            while seen.len() >= JOIN_REQUESTS_KEEP {
+                let Some(oldest) = seen.iter().min_by_key(|(_, j)| j.received).map(|(k, _)| *k) else { break };
+                seen.remove(&oldest);
             }
-            seen.insert(req.sender, req.created_at);
+            seen.insert(req.sender, JoinSeen { sent, received: now });
         }
         let _ = self.inner.events.send(DeviceEvent::JoinRequest { device: req.sender, name: req.name });
     }

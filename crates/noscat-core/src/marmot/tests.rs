@@ -191,6 +191,51 @@ fn state_survives_restart() {
 }
 
 #[test]
+fn history_lives_in_its_own_file_and_survives_restart() {
+    let (mut a, _b) = mesh_of_two();
+    let mut c = Dev::new("c");
+    invite(&mut a, &mut c);
+    let history = |d: &Dev| d.g.meta.history.iter().map(|h| (h.parent_epoch, h.digest)).collect::<Vec<_>>();
+    let before = history(&a);
+    assert!(!before.is_empty());
+    let state = std::fs::read(a.dir.join(STATE_FILE)).unwrap();
+    let state: serde_json::Value = serde_json::from_slice(&state).unwrap();
+    assert!(state["meta"].get("history").is_none(), "history is not in the state file");
+    assert!(a.dir.join(HISTORY_FILE).exists());
+    a.reopen();
+    assert_eq!(history(&a), before);
+}
+
+#[test]
+fn state_with_history_inside_migrates() {
+    let (mut a, _b) = mesh_of_two();
+    let before: Vec<_> = a.g.meta.history.iter().map(|h| h.digest).collect();
+    // Rewrite the files as 0.7 had them: history inside the state file.
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(a.dir.join(STATE_FILE)).unwrap()).unwrap();
+    let h: serde_json::Value = serde_json::from_slice(&std::fs::read(a.dir.join(HISTORY_FILE)).unwrap()).unwrap();
+    state["meta"]["history"] = h["history"].clone();
+    std::fs::write(a.dir.join(STATE_FILE), serde_json::to_vec(&state).unwrap()).unwrap();
+    std::fs::remove_file(a.dir.join(HISTORY_FILE)).unwrap();
+    a.reopen();
+    assert_eq!(a.g.meta.history.iter().map(|h| h.digest).collect::<Vec<_>>(), before);
+    assert!(a.dir.join(HISTORY_FILE).exists(), "migrated to its own file");
+}
+
+#[test]
+fn an_older_snapshot_never_lands_over_a_newer_one() {
+    let (mut a, b) = mesh_of_two();
+    let old = a.g.snapshot().unwrap();
+    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), "x".into()).unwrap();
+    drop(ev);
+    let new = a.g.snapshot().unwrap();
+    let new_bytes = new.state.1.clone();
+    new.write().unwrap();
+    old.write().unwrap();
+    assert_eq!(std::fs::read(a.dir.join(STATE_FILE)).unwrap(), new_bytes);
+    drop(b);
+}
+
+#[test]
 fn welcome_from_unexpected_inviter_is_refused() {
     let mut a = Dev::new("a");
     let mut b = Dev::new("b");
