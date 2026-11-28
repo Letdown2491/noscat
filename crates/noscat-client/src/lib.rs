@@ -688,7 +688,6 @@ fn utc_now() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
 }
 
-use noscat_core::npub as npub_of;
 
 fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
     let id = |e: &dyn std::fmt::Display| ClientError::Identity(e.to_string());
@@ -784,7 +783,7 @@ impl Inner {
             .await
             .into_iter()
             .map(|m| Member {
-                npub: npub_of(&m.device),
+                npub: noscat_core::npub(&m.device),
                 name: m.name,
                 admin: m.admin,
                 this_device: m.this_device,
@@ -813,7 +812,8 @@ impl Inner {
         self.rt().spawn(async move {
             loop {
                 let members = me.device.members().await;
-                if let Ok(mut b) = me.probe_backoff.lock() {
+                {
+                    let mut b = me.probe_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     b.retain(|pk, _| members.iter().any(|m| m.device == *pk && m.online));
                 }
                 for m in members {
@@ -835,17 +835,19 @@ impl Inner {
                     let me2 = me.clone();
                     tokio::spawn(async move {
                         let ok = me2.conn(m.device).await.is_ok();
-                        if let Ok(mut p) = me2.probes.lock() {
+                        {
+                            let mut p = me2.probes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             p.remove(&m.device);
                         }
-                        if let Ok(mut b) = me2.probe_backoff.lock() {
+                        {
+                            let mut b = me2.probe_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             if ok {
                                 b.remove(&m.device);
                             } else {
                                 let fails = b.get(&m.device).map_or(0, |(n, _)| *n).saturating_add(1);
                                 let wait = (PROBE_INTERVAL * 2u32.saturating_pow(fails.min(5))).min(PROBE_BACKOFF_MAX);
                                 b.insert(m.device, (fails, Instant::now() + wait));
-                                tracing::debug!(peer = %npub_of(&m.device), ?wait, "probe: no connection");
+                                tracing::debug!(peer = %noscat_core::npub(&m.device), ?wait, "probe: no connection");
                             }
                         }
                     });
@@ -875,10 +877,11 @@ impl Inner {
     /// Track a connection: events on open and close, and serve the
     /// streams the member opens on it.
     fn adopt(self: &Arc<Self>, c: Connection) {
-        if let Ok(mut m) = self.conns.lock() {
+        {
+            let mut m = self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             m.insert(c.peer, c.clone());
         }
-        let peer = npub_of(&c.peer);
+        let peer = noscat_core::npub(&c.peer);
         self.emit(Event::TunnelUp { peer: peer.clone() });
         let me = self.clone();
         self.rt().spawn(async move {
@@ -900,7 +903,8 @@ impl Inner {
                 });
             }
             let reason = c.inner.close_reason();
-            if let Ok(mut m) = me.conns.lock() {
+            {
+                let mut m = me.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if m.get(&c.peer).is_some_and(|x| x.inner.stable_id() == c.inner.stable_id()) {
                     m.remove(&c.peer);
                 }
@@ -1016,7 +1020,8 @@ impl Inner {
     async fn host_terminal(self: &Arc<Self>, pk: PublicKey, peer: String, t: apps::IncomingTerminal) {
         let id = self.next_terminal_id.fetch_add(1, Ordering::Relaxed);
         let (end_tx, end_rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut m) = self.terminals.lock() {
+        {
+            let mut m = self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             m.insert(id, TerminalEntry { peer: pk, started: Instant::now(), end: Some(end_tx) });
         }
         self.log_terminal(&format!("{peer} opened session {id}"));
@@ -1135,9 +1140,8 @@ impl Inner {
         // A poisoned lock refuses: never allow what the rules might deny.
         let rule = self.access.lock().map_or(AccessRule::Deny, |a| a.rule(&peer, group));
         let record = |outcome| {
-            if let Ok(mut a) = self.asks.lock() {
-                a.record(None, peer, group, outcome);
-            }
+            let mut a = self.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            a.record(None, peer, group, outcome);
         };
         match rule {
             AccessRule::Allow => true,
@@ -1162,18 +1166,19 @@ impl Inner {
                 }) else {
                     return false;
                 };
-                self.emit(Event::AccessRequest { id, peer: npub_of(&peer), group });
+                self.emit(Event::AccessRequest { id, peer: noscat_core::npub(&peer), group });
                 waiting.await;
                 let outcome = match tokio::time::timeout(ACCESS_ASK_TIMEOUT, rx).await {
                     Ok(Ok(true)) => AccessOutcome::Allowed,
                     Ok(Ok(false)) => AccessOutcome::Denied,
                     Ok(Err(_)) | Err(_) => AccessOutcome::TimedOut,
                 };
-                if let Ok(mut a) = self.asks.lock() {
+                {
+                    let mut a = self.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     a.pending.remove(&id);
                     a.record(Some(id), peer, group, outcome);
                 }
-                self.emit(Event::AccessResolved { id, peer: npub_of(&peer), group, outcome });
+                self.emit(Event::AccessResolved { id, peer: noscat_core::npub(&peer), group, outcome });
                 outcome == AccessOutcome::Allowed
             }
         }
@@ -1190,16 +1195,17 @@ impl Inner {
                 Err(first) => {
                 // The connection may be stale (the network changed under
                 // it): drop it and try once more on a fresh one.
-                tracing::debug!(peer = %npub_of(&pk), "text send failed, retrying on a new connection: {first}");
+                tracing::debug!(peer = %noscat_core::npub(&pk), "text send failed, retrying on a new connection: {first}");
                 c.inner.close(0u32.into(), b"retry");
-                if let Ok(mut m) = self.conns.lock() {
+                {
+                    let mut m = self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     m.remove(&pk);
                 }
                 let c = self.conn(pk).await?;
                 apps::send_text(&c, kind, &text).await?;
                 }
             }
-            Ok::<_, ClientError>(npub_of(&pk))
+            Ok::<_, ClientError>(noscat_core::npub(&pk))
         }
         .await;
         match res {
@@ -1212,7 +1218,7 @@ impl Inner {
         let pk = parse_target(target)?;
         let c = self.conn(pk).await?;
         let (s, r) = apps::open_forward(&c, port).await?;
-        Ok((npub_of(&pk), s, r))
+        Ok((noscat_core::npub(&pk), s, r))
     }
 
     fn pump(self: &Arc<Self>) {
@@ -1240,11 +1246,11 @@ impl Inner {
                         me.refresh_proxy().await;
                         me.emit(Event::ServicesChanged);
                     }
-                    DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen { peer: npub_of(&device), name }),
+                    DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen { peer: noscat_core::npub(&device), name }),
                     DeviceEvent::Superseded => me.emit(Event::MeshChangeUndone),
                     DeviceEvent::Removed => me.emit(Event::MeshLeft),
                     DeviceEvent::JoinRequest { device, name } => {
-                        me.emit(Event::JoinRequest { peer: npub_of(&device), name });
+                        me.emit(Event::JoinRequest { peer: noscat_core::npub(&device), name });
                     }
                     DeviceEvent::App(_) => {}
                 }
@@ -1372,7 +1378,8 @@ impl Client {
         inner.rt().block_on(inner.announce_services());
         inner.pump();
         let owner = Arc::new(Owner { rt: Some(rt), inner: inner.clone(), dir, temp_dir, _lock: lock });
-        if let Ok(mut r) = registry().lock() {
+        {
+            let mut r = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             r.retain(|_, w| w.strong_count() > 0);
             r.insert(key, Arc::downgrade(&owner));
         }
@@ -1458,7 +1465,7 @@ impl Client {
             .rt()
             .block_on(self.inner.device.pending_joins())
             .into_iter()
-            .map(|p| JoinRequest { npub: npub_of(&p.device), name: p.name, age_secs: now.saturating_sub(p.asked_at) })
+            .map(|p| JoinRequest { npub: noscat_core::npub(&p.device), name: p.name, age_secs: now.saturating_sub(p.asked_at) })
             .collect()
     }
 
@@ -1543,14 +1550,14 @@ impl Client {
     #[must_use]
     pub fn member_age_secs(&self, npub: &str) -> Option<u64> {
         let pk = parse_target(npub).ok()?;
-        self.members().into_iter().find(|m| m.npub == npub_of(&pk)).and_then(|m| m.last_seen_secs)
+        self.members().into_iter().find(|m| m.npub == noscat_core::npub(&pk)).and_then(|m| m.last_seen_secs)
     }
 
     /// Whether a member's advert is fresh.
     #[must_use]
     pub fn member_online(&self, npub: &str) -> bool {
         let Ok(pk) = parse_target(npub) else { return false };
-        self.members().into_iter().any(|m| m.npub == npub_of(&pk) && m.online)
+        self.members().into_iter().any(|m| m.npub == noscat_core::npub(&pk) && m.online)
     }
 
     /// Re-check network paths after a network change (Wi-Fi to mobile).
@@ -1585,7 +1592,7 @@ impl Client {
             .into_iter()
             .map(|pk| {
                 let own = AccessGroup::ALL.into_iter().filter_map(|g| a.own_rule(&pk, g).map(|r| (g, r))).collect();
-                (npub_of(&pk), own)
+                (noscat_core::npub(&pk), own)
             })
             .collect()
     }
@@ -1658,7 +1665,8 @@ impl Client {
     pub fn allow_once(&self, device: &str, group: AccessGroup) -> Result<(), ClientError> {
         if !self.answer_waiting(device, group, true)? {
             let pk = parse_target(device)?;
-            if let Ok(mut a) = self.inner.asks.lock() {
+            {
+                let mut a = self.inner.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 a.once.insert((pk, group));
             }
         }
@@ -1675,7 +1683,7 @@ impl Client {
             .iter()
             .map(|(id, p)| AccessRequest {
                 id: *id,
-                peer: npub_of(&p.peer),
+                peer: noscat_core::npub(&p.peer),
                 group: p.group,
                 age_secs: p.at.elapsed().as_secs(),
                 outcome: AccessOutcome::Waiting,
@@ -1684,7 +1692,7 @@ impl Client {
         out.sort_by_key(|r| r.age_secs);
         out.extend(a.recent.iter().rev().map(|r| AccessRequest {
             id: r.id,
-            peer: npub_of(&r.peer),
+            peer: noscat_core::npub(&r.peer),
             group: r.group,
             age_secs: r.at.elapsed().as_secs(),
             outcome: r.outcome,
@@ -1707,7 +1715,7 @@ impl Client {
         let term = term.to_string();
         self.inner.rt().block_on(async move {
             let c = inner.conn(pk).await?;
-            let peer = npub_of(&pk);
+            let peer = noscat_core::npub(&pk);
             let (send, recv) = apps::open_terminal(&c, cols, rows, &term, || {
                 inner.emit(Event::TerminalWaiting { peer: peer.clone() });
             })
@@ -1755,7 +1763,7 @@ impl Client {
             };
             inner.emit(Event::TerminalExited { session: id, code, error });
         });
-        Ok(TerminalHandle { id, peer: npub_of(&pk), tx })
+        Ok(TerminalHandle { id, peer: noscat_core::npub(&pk), tx })
     }
 
     /// Terminal sessions members have open on this device.
@@ -1764,7 +1772,7 @@ impl Client {
         let Ok(m) = self.inner.terminals.lock() else { return Vec::new() };
         let mut v: Vec<TerminalSession> = m
             .iter()
-            .map(|(id, e)| TerminalSession { id: *id, peer: npub_of(&e.peer), secs: e.started.elapsed().as_secs() })
+            .map(|(id, e)| TerminalSession { id: *id, peer: noscat_core::npub(&e.peer), secs: e.started.elapsed().as_secs() })
             .collect();
         v.sort_by_key(|t| t.id);
         v
@@ -1791,7 +1799,8 @@ impl Client {
     /// `bridge_to` when set. Returns the data plane's UDP address.
     pub fn up(&self, out_dir: PathBuf, bridge_to: Option<SocketAddr>) -> Result<SocketAddr, ClientError> {
         std::fs::create_dir_all(&out_dir)?;
-        if let Ok(mut s) = self.inner.serving.lock() {
+        {
+            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             s.inbox = Some(out_dir);
             s.bridge = bridge_to;
         }
@@ -1804,14 +1813,14 @@ impl Client {
 
     /// Accept files into `out_dir` (without changing the bridge).
     pub fn receive_file(&self, out_dir: PathBuf) {
-        if let Ok(mut s) = self.inner.serving.lock() {
-            s.inbox = Some(out_dir);
-        }
+        let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.inbox = Some(out_dir);
     }
 
     /// Bridge every member stream to the TCP service at `to`.
     pub fn expose(&self, to: SocketAddr) -> Result<SocketAddr, ClientError> {
-        if let Ok(mut s) = self.inner.serving.lock() {
+        {
+            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             s.bridge = Some(to);
         }
         self.inner.start_probing();
@@ -1828,7 +1837,8 @@ impl Client {
     /// `http://<device>.localhost:<port>`). Not saved: see
     /// [`Client::add_service`].
     pub fn serve_port(&self, port: u16, enabled: bool) {
-        if let Ok(mut s) = self.inner.serving.lock() {
+        {
+            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if enabled {
                 s.ports.insert(port);
             } else {
@@ -1950,7 +1960,8 @@ impl Client {
     /// service) to stdio. Blocks until it closes.
     pub fn serve_stdio(&self) -> Result<(), ClientError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if let Ok(mut s) = self.inner.serving.lock() {
+        {
+            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             s.stdio = Some(tx);
         }
         self.inner.emit(Event::Listening { npub: self.inner.npub.clone(), addr: self.local_addr() });
@@ -1990,7 +2001,7 @@ impl Client {
             async move {
                 let res = async {
                     let pk = parse_target(&target)?;
-                    let peer = npub_of(&pk);
+                    let peer = noscat_core::npub(&pk);
                     let size = tokio::fs::metadata(&path).await?.len();
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     inner.emit(Event::TransferStarted { id, peer: peer.clone(), name, size, incoming: false, path: Some(path.clone()) });
@@ -2013,7 +2024,8 @@ impl Client {
                 }
                 // Only this send's entry: others of the same path to the
                 // same member may still run.
-                if let Ok(mut m) = inner.sends.lock() {
+                {
+                    let mut m = inner.sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(v) = m.get_mut(&key) {
                         v.retain(|(i, _)| *i != id);
                         if v.is_empty() {
@@ -2056,7 +2068,8 @@ impl Client {
     pub fn forward_port(&self, target: &str, local: SocketAddr, remote_port: u16) -> u64 {
         let id = self.inner.next_forward_id.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(tokio::sync::Notify::new());
-        if let Ok(mut m) = self.inner.forwards.lock() {
+        {
+            let mut m = self.inner.forwards.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             m.insert(
                 id,
                 ForwardEntry {
@@ -2094,7 +2107,8 @@ impl Client {
             .await
             .err()
             .map(|e| e.to_string());
-            if let Ok(mut m) = inner.forwards.lock() {
+            {
+                let mut m = inner.forwards.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 m.remove(&id);
             }
             inner.emit(Event::ForwardStopped { id, error });

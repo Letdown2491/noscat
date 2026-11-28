@@ -320,8 +320,6 @@ same `mesh_dir`), and otherwise run the device just for the call.
 - `ForwardInfo { id, target, local }` (`local` as a string, e.g.
   `"127.0.0.1:8080"`).
 - `Identity { npub, secret_hex }`.
-- Errors are `NoscatException.Failed(message)` (one flat variant); show
-  the message.
 
 ### Errors
 

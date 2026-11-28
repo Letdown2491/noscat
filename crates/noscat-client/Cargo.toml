@@ -25,6 +25,7 @@ portable-pty = "0.9"
 [dev-dependencies]
 nostr-relay-builder = "0.44"
 rand = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

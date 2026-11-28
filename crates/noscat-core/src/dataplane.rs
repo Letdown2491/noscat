@@ -307,7 +307,8 @@ impl Dataplane {
             .write()
             .map_err(|_| DataplaneError::Fips("member lock poisoned".into()))?
             .retain(|d| set.contains(d));
-        if let Ok(mut seen) = self.advertised.lock() {
+        {
+            let mut seen = self.advertised.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             seen.retain(|d, _| set.contains(d));
         }
         self.ep.update_peers(configs).await.map_err(fips_err)?;
