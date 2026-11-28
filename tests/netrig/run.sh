@@ -9,6 +9,7 @@
 #   QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 60 3 16
 #   TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
 #   tests/netrig/run.sh island linear        # or: island fork, island services
+#   KEEP_LOGS=/some/dir tests/netrig/run.sh ...  # copy every node's full log there
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -25,8 +26,11 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
   cargo build -q --release -p noscat
 
 scenario() {
-  podman run --rm --privileged \
-    -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" \
+  keep=""
+  [ -n "${KEEP_LOGS:-}" ] && { mkdir -p "$KEEP_LOGS"; keep="-v $KEEP_LOGS:/keep:Z"; }
+  # shellcheck disable=SC2086
+  podman run --rm --privileged $keep \
+    -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" -e FLAT="${FLAT:-}" -e PUB_DELAY_MS="${PUB_DELAY_MS:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
     -v noscat-netrig-target:/target:ro \
     -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'if [ "$1" = island ]; then shift; exec sh /rig/island.sh "$@"; fi; exec sh /rig/rig.sh "$@"' rig "$@"
