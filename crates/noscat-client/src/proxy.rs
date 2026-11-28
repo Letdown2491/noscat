@@ -39,7 +39,7 @@ use noscat_core::services::{self, Service, ServiceKind};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::{Inner, npub_of};
+use crate::Inner;
 
 /// The proxy's port unless [`crate::ClientConfig::proxy_port`] says
 /// otherwise.
@@ -54,6 +54,9 @@ const MAX_HEAD: usize = 32 * 1024;
 /// A connection that sends no complete request head in this long (the
 /// first, or the next on a kept-alive connection) is closed.
 const HEAD_WAIT: Duration = Duration::from_secs(30);
+/// A request body that sends nothing for this long is given up on: a
+/// stalled upload must not hold a stream to the member for good.
+const BODY_IDLE: Duration = Duration::from_secs(60);
 /// npub characters tagged onto a label two members' names give.
 const TAG_CHARS: usize = 4;
 
@@ -76,7 +79,7 @@ pub(crate) struct Entry {
 /// within the rename window: a label held by another current member is
 /// not given to a new name.
 pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, String>) -> Vec<Entry> {
-    let npubs: Vec<String> = members.iter().map(|m| npub_of(&m.device)).collect();
+    let npubs: Vec<String> = members.iter().map(|m| noscat_core::npub(&m.device)).collect();
     let mut order: Vec<usize> = (0..members.len()).collect();
     order.sort_by_cached_key(|&i| crate::roster_key(members[i].this_device, members[i].name.as_deref(), &npubs[i]));
     let current: HashSet<&str> = npubs.iter().map(String::as_str).collect();
@@ -465,6 +468,38 @@ fn host_only(host: &str) -> &str {
     }
 }
 
+/// Copy at most `n` bytes from `r` to `w`, giving up after [`BODY_IDLE`]
+/// without a byte. Returns how many were copied (fewer at end of input).
+async fn copy_idle<R, W>(r: &mut R, w: &mut W, n: u64) -> io::Result<u64>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut left = n;
+    while left > 0 {
+        let buf = match tokio::time::timeout(BODY_IDLE, r.fill_buf()).await {
+            Ok(b) => b?,
+            Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+        };
+        if buf.is_empty() {
+            break;
+        }
+        let take = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        w.write_all(&buf[..take]).await?;
+        r.consume(take);
+        left -= take as u64;
+    }
+    Ok(n - left)
+}
+
+/// Read a line of at most `max` bytes, giving up after [`BODY_IDLE`].
+async fn line_idle<R: AsyncBufRead + Unpin>(r: &mut R, max: u64, line: &mut Vec<u8>) -> io::Result<()> {
+    match tokio::time::timeout(BODY_IDLE, (&mut *r).take(max).read_until(b'\n', line)).await {
+        Ok(n) => n.map(|_| ()),
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+    }
+}
+
 /// Copy one request's body.
 async fn copy_body<R, W>(r: &mut R, w: &mut W, body: Body) -> io::Result<()>
 where
@@ -474,12 +509,12 @@ where
     match body {
         Body::None => Ok(()),
         Body::Length(n) => {
-            let copied = tokio::io::copy(&mut (&mut *r).take(n), w).await?;
+            let copied = copy_idle(r, w, n).await?;
             if copied == n { Ok(()) } else { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request body cut short")) }
         }
         Body::Chunked => loop {
             let mut line = Vec::new();
-            (&mut *r).take(1024).read_until(b'\n', &mut line).await?;
+            line_idle(r, 1024, &mut line).await?;
             if !line.ends_with(b"\n") {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk size line"));
             }
@@ -492,7 +527,7 @@ where
                 // Trailers, through the blank line.
                 loop {
                     let mut t = Vec::new();
-                    (&mut *r).take(MAX_HEAD as u64).read_until(b'\n', &mut t).await?;
+                    line_idle(r, MAX_HEAD as u64, &mut t).await?;
                     if t.is_empty() {
                         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunked body cut short"));
                     }
@@ -504,7 +539,7 @@ where
             }
             // The chunk and its CRLF.
             let n = size.checked_add(2).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
-            if tokio::io::copy(&mut (&mut *r).take(n), w).await? != n {
+            if copy_idle(r, w, n).await? != n {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk cut short"));
             }
         },
@@ -767,6 +802,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn heads_stop_at_32_kib() {
+        // Blank lines before the request line are skipped.
+        let mut r = BufReader::new(&b"\r\n\r\nGET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n"[..]);
+        assert_eq!(read_head(&mut r).await.unwrap().unwrap(), b"GET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n");
+        let mut big = b"GET / HTTP/1.1\r\n".to_vec();
+        while big.len() <= MAX_HEAD {
+            big.extend_from_slice(b"X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n");
+        }
+        big.extend_from_slice(b"\r\n");
+        assert_eq!(read_head(&mut BufReader::new(&big[..])).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        // One line with no end, longer than the limit.
+        let line = vec![b'a'; MAX_HEAD + 10];
+        assert!(read_head(&mut BufReader::new(&line[..])).await.is_err());
+        // A clean end before any byte, and one inside a head.
+        assert!(read_head(&mut BufReader::new(&b""[..])).await.unwrap().is_none());
+        assert!(read_head(&mut BufReader::new(&b"GET / HTTP/1.1\r\n"[..])).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_body_is_given_up() {
+        let (mut browser, proxy_side) = tokio::io::duplex(64);
+        browser.write_all(b"abc").await.unwrap();
+        let mut r = BufReader::new(proxy_side);
+        let mut out = Vec::new();
+        // Content-Length 10, three bytes sent, then nothing.
+        let err = copy_body(&mut r, &mut out, Body::Length(10)).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(out, b"abc");
+        drop(browser);
+    }
+
+    #[tokio::test]
     async fn a_huge_chunk_size_is_refused() {
         let mut r = BufReader::new(&b"ffffffffffffffff\r\nx"[..]);
         let mut out = Vec::new();
@@ -835,15 +902,15 @@ mod tests {
     #[test]
     fn a_label_two_names_give_is_tagged_for_both() {
         let ms = vec![member(1, Some("me"), true), member(2, Some("pi"), false), member(3, Some("!PI"), false), member(4, Some("Laptop"), false)];
-        let npub2 = npub_of(&ms[1].device);
-        let npub3 = npub_of(&ms[2].device);
+        let npub2 = noscat_core::npub(&ms[1].device);
+        let npub3 = noscat_core::npub(&ms[2].device);
         let dir = directory(ms.clone(), &HashMap::new());
         let get = |name: &str| dir.iter().find(|e| e.name.as_deref() == Some(name)).unwrap().label.clone();
         assert_eq!(get("pi"), format!("pi-{}", &npub2[5..9]));
         assert_eq!(get("!PI"), format!("pi-{}", &npub3[5..9]));
         assert_eq!(get("Laptop"), "laptop");
         // This device claims no label.
-        assert_eq!(get("me"), npub_of(&ms[0].device));
+        assert_eq!(get("me"), noscat_core::npub(&ms[0].device));
         // Roster order, as members() sorts.
         assert_eq!(labels(&dir)[0].0, Some("me"));
 
@@ -868,11 +935,11 @@ mod tests {
     #[test]
     fn a_name_cannot_pose_as_a_key() {
         let victim = member(2, None, false);
-        let npub = npub_of(&victim.device);
+        let npub = noscat_core::npub(&victim.device);
         let dir = directory(vec![victim, member(3, Some(&npub), false)], &HashMap::new());
         let poser = dir.iter().find(|e| e.name.is_some()).unwrap();
         assert_ne!(poser.label, npub);
-        assert_eq!(poser.label, npub_of(&member(3, None, false).device), "a key-like name gets the member's own npub");
+        assert_eq!(poser.label, noscat_core::npub(&member(3, None, false).device), "a key-like name gets the member's own npub");
     }
 
     #[tokio::test]

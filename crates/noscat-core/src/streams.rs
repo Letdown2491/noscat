@@ -285,7 +285,8 @@ struct HandshakeGuard {
 
 impl HandshakeGuard {
     fn new(map: &Arc<Mutex<HashMap<PublicKey, usize>>>, peer: PublicKey) -> Self {
-        if let Ok(mut m) = map.lock() {
+        {
+            let mut m = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *m.entry(peer).or_default() += 1;
         }
         Self { map: map.clone(), peer }
@@ -294,9 +295,8 @@ impl HandshakeGuard {
 
 impl Drop for HandshakeGuard {
     fn drop(&mut self) {
-        if let Ok(mut m) = self.map.lock()
-            && let Some(n) = m.get_mut(&self.peer)
-        {
+        let mut m = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(n) = m.get_mut(&self.peer) {
             *n = n.saturating_sub(1);
         }
     }
@@ -523,11 +523,10 @@ impl Streams {
     }
 
     fn track(&self, peer: PublicKey, conn: &quinn::Connection) {
-        if let Ok(mut live) = self.live.lock() {
-            let v = live.entry(peer).or_default();
-            v.retain(|c| c.close_reason().is_none());
-            v.push(conn.clone());
-        }
+        let mut live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let v = live.entry(peer).or_default();
+        v.retain(|c| c.close_reason().is_none());
+        v.push(conn.clone());
     }
 
     fn refused_since_last_retain(&self) -> bool {
@@ -549,7 +548,8 @@ impl Streams {
     /// connection lingers until its idle timeout.
     pub async fn retain_members(&self, members: &[PublicKey]) {
         let set: std::collections::HashSet<PublicKey> = members.iter().copied().collect();
-        if let Ok(mut a) = self.allowed.lock() {
+        {
+            let mut a = self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             *a = Some(set.clone());
         }
         // A handshake from a removed member that is already under way

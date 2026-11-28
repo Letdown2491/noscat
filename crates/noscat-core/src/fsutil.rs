@@ -146,6 +146,33 @@ fn temp_path(path: &Path) -> std::path::PathBuf {
     dir.join(format!("{name}.{}.{n}.tmp", std::process::id()))
 }
 
+/// Delete temp files ([`temp_path`]) in `dir` that a crash left behind:
+/// any older than an hour (a write takes milliseconds, so none of them is
+/// still being written).
+pub fn sweep_temp_files(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(rest) = name.strip_suffix(".tmp") else { continue };
+        // `<file>.<pid>.<n>.tmp`
+        let mut parts = rest.rsplitn(3, '.');
+        let numeric = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if !(numeric(parts.next()) && numeric(parts.next()) && parts.next().is_some_and(|f| !f.is_empty())) {
+            continue;
+        }
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(3600));
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Write `contents` to `path` atomically: the data lands in a temp file
 /// in the same directory (so the rename is a same-filesystem metadata
 /// op), is fsynced, then renamed over `path`. The directory entry is
@@ -304,6 +331,29 @@ mod tests {
         // The loser's fresh key must NOT land in the file.
         assert_eq!(create_secret_file(&path, "loser\n").unwrap(), false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "winner\n");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_old_temp_files_are_swept() {
+        let dir = std::env::temp_dir().join(format!("noscat-sweep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("mesh-state.json.123.4.tmp");
+        let fresh = dir.join("mesh-state.json.123.5.tmp");
+        let other = dir.join("notes.tmp");
+        for p in [&old, &fresh, &other] {
+            std::fs::write(p, b"x").unwrap();
+        }
+        let f = std::fs::File::options().write(true).open(&old).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        drop(f);
+        let f = std::fs::File::options().write(true).open(&other).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        drop(f);
+        sweep_temp_files(&dir);
+        assert!(!old.exists());
+        assert!(fresh.exists(), "a write in progress stays");
+        assert!(other.exists(), "not ours");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

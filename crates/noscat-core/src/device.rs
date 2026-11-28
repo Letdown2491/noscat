@@ -338,10 +338,10 @@ struct Inner {
     join_relays: StdMutex<Vec<String>>,
     /// A resubscription after a refusal is scheduled.
     retry_pending: std::sync::atomic::AtomicBool,
-    /// "auth-required" refusals since events last arrived (the backoff).
-    auth_retries: std::sync::atomic::AtomicU32,
-    /// Other refusals since events last arrived (their backoff).
-    closed_retries: std::sync::atomic::AtomicU32,
+    /// Refusals per relay since that relay last sent an event (the
+    /// backoff): "auth-required" ones and the others. Another relay's
+    /// events say nothing about this one.
+    refusals: StdMutex<HashMap<String, Refusals>>,
     /// A catch-up is processing its events: the sync point is saved once
     /// at the end.
     batching: std::sync::atomic::AtomicBool,
@@ -407,6 +407,13 @@ fn readmission_wanted(member_ages: &[Option<u64>]) -> bool {
 
 /// A join request this device reported: when it was sent (as claimed,
 /// never past arrival) and when it arrived.
+/// A relay's refusals of this device's subscriptions (see `on_closed`).
+#[derive(Debug, Default, Clone, Copy)]
+struct Refusals {
+    auth: u32,
+    closed: u32,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct JoinSeen {
     sent: u64,
@@ -537,6 +544,7 @@ impl Device {
         let phase = |what: &str| tracing::debug!(ms = t0.elapsed().as_millis() as u64, "device start: {what}");
         let join_relays = union(&cfg.join_relays, &[]);
         std::fs::create_dir_all(&cfg.dir).map_err(|e| DeviceError::Other(e.to_string()))?;
+        crate::fsutil::sweep_temp_files(&cfg.dir);
         let group = MeshGroup::open(&cfg.dir, &identity)?;
         phase("mesh state opened");
         let mut dp_cfg = cfg.dataplane.clone();
@@ -592,8 +600,7 @@ impl Device {
             login,
             join_relays: StdMutex::new(join_relays),
             retry_pending: std::sync::atomic::AtomicBool::new(false),
-            auth_retries: std::sync::atomic::AtomicU32::new(0),
-            closed_retries: std::sync::atomic::AtomicU32::new(0),
+            refusals: StdMutex::new(HashMap::new()),
             batching: std::sync::atomic::AtomicBool::new(false),
             sync_unsaved: std::sync::atomic::AtomicBool::new(false),
             going_private: std::sync::atomic::AtomicBool::new(false),
@@ -1350,9 +1357,12 @@ impl Device {
                     // Live events only: a fetch's results (catch-up pages,
                     // NIP-77's missing events) come here too, and catch_up
                     // already processes them, in order.
-                    ClientNotification::Event { subscription_id, event, .. }
+                    ClientNotification::Event { relay_url, subscription_id, event }
                         if subscription_id.as_str() == SUB_GROUP || subscription_id.as_str() == SUB_INBOX =>
                     {
+                        // This relay's subscriptions work: a later refusal
+                        // from it starts its backoff over.
+                        dev.inner.refusals.lock().unwrap_or_else(|p| p.into_inner()).remove(&relay_key(relay_url.as_str()));
                         // Full only after a flood: what is dropped comes
                         // back with the next catch-up.
                         if tx.try_send(event).is_err() {
@@ -1386,12 +1396,18 @@ impl Device {
         if self.inner.retry_pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let wait = if reason.starts_with("auth-required") {
-            let n = self.inner.auth_retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(4);
-            (AUTH_RETRY * 2u32.pow(n)).min(CLOSED_RETRY)
-        } else {
-            let n = self.inner.closed_retries.fetch_add(1, std::sync::atomic::Ordering::SeqCst).min(6);
-            (CLOSED_RETRY * 2u32.pow(n)).min(CLOSED_RETRY_MAX)
+        let wait = {
+            let mut all = self.inner.refusals.lock().unwrap_or_else(|p| p.into_inner());
+            let n = all.entry(relay_key(relay)).or_default();
+            if reason.starts_with("auth-required") {
+                let k = n.auth.min(4);
+                n.auth = n.auth.saturating_add(1);
+                (AUTH_RETRY * 2u32.pow(k)).min(CLOSED_RETRY)
+            } else {
+                let k = n.closed.min(6);
+                n.closed = n.closed.saturating_add(1);
+                (CLOSED_RETRY * 2u32.pow(k)).min(CLOSED_RETRY_MAX)
+            }
         };
         tracing::debug!(relay, sub, reason, ?wait, "subscription refused; trying again");
         let dev = self.clone();
@@ -1463,10 +1479,6 @@ impl Device {
     }
 
     async fn on_event(&self, event: &Event) -> Result<(), DeviceError> {
-        // Events arrive: the subscriptions work, so a later refusal starts
-        // its backoff over.
-        self.inner.auth_retries.store(0, std::sync::atomic::Ordering::SeqCst);
-        self.inner.closed_retries.store(0, std::sync::atomic::Ordering::SeqCst);
         if event.kind == Kind::Custom(GROUP_KIND) {
             // Received, whether or not it decrypts: NIP-77 must not name
             // it as missing again.
@@ -1825,14 +1837,16 @@ impl Device {
         let device = ev.pubkey;
         // Shown in terminals and apps: no escapes, no overrides.
         let name = ev.tag("name").and_then(crate::clean_name);
-        if let Ok(mut r) = self.inner.reachable.lock() {
+        {
+            let mut r = self.inner.reachable.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ev.tag("reachable") == Some("1") {
                 r.insert(device);
             } else {
                 r.remove(&device);
             }
         }
-        if let Ok(mut r) = self.inner.controls.lock() {
+        {
+            let mut r = self.inner.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ev.tag("control") == Some("1") {
                 r.insert(device);
             } else {
@@ -1840,21 +1854,20 @@ impl Device {
             }
         }
         let offered = crate::services::from_tags(ev.tags.iter());
-        let mut services_changed = false;
-        if let Ok(mut s) = self.inner.services.lock() {
-            let before = s.get(&device).cloned().unwrap_or_default();
-            services_changed = before != offered;
+        let mut services_changed = {
+            let mut s = self.inner.services.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = s.get(&device).map_or(&[][..], Vec::as_slice) != offered.as_slice();
             if offered.is_empty() {
                 s.remove(&device);
             } else {
                 s.insert(device, offered.clone());
             }
-        }
+            changed
+        };
         if let Some(n) = &name {
-            if let Ok(mut names) = self.inner.names.lock() {
-                if names.insert(device, n.clone()).as_ref() != Some(n) && !offered.is_empty() {
-                    services_changed = true;
-                }
+            let mut names = self.inner.names.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if names.insert(device, n.clone()).as_ref() != Some(n) && !offered.is_empty() {
+                services_changed = true;
             }
         }
         if services_changed {
@@ -1988,7 +2001,8 @@ impl Device {
         if name.is_empty() {
             return;
         }
-        if let Ok(mut n) = self.inner.my_name.lock() {
+        {
+            let mut n = self.inner.my_name.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if *n == name {
                 return;
             }
