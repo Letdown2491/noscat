@@ -330,7 +330,7 @@ jobs:
           generate_release_notes: true
 
   # Update the Scoop bucket (Windows users): push the manifest with the
-  # release's real zip sha256. Uses the same fine-grained PAT as the tap -
+  # release's real zip sha256. Uses the same fine-grained PAT as the tap;
   # the token's repository access must include scoop-bucket too.
   update-scoop:
     name: update scoop bucket

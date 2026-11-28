@@ -85,6 +85,7 @@ enum Command {
     /// and a running device tells the members right away.
     Name {
         /// The new name; the words are joined with spaces.
+        #[arg(id = "new_name", value_name = "NAME")]
         name: Vec<String>,
     },
     /// Generate a throwaway identity (devices create their own on first use).
@@ -240,6 +241,7 @@ enum ExposeCommand {
     /// replaces it.
     Add {
         /// Lowercase letters, digits and '-' (it is part of a URL).
+        #[arg(id = "service_name", value_name = "NAME")]
         name: String,
         /// The port on this device's loopback (127.0.0.1).
         port: u16,
@@ -252,7 +254,10 @@ enum ExposeCommand {
     /// opens each here.
     List,
     /// Stop offering a saved service.
-    Remove { name: String },
+    Remove {
+        #[arg(id = "service_name", value_name = "NAME")]
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -335,6 +340,7 @@ enum MeshCommand {
     /// Start a new mesh with this device as its only member.
     Create {
         /// The mesh's name, shown to its members.
+        #[arg(id = "mesh_name", value_name = "NAME")]
         name: String,
     },
     /// Add a device. It must be running, or waiting in `mesh join`. An
@@ -1047,5 +1053,24 @@ mod tests {
         assert_eq!(back.device.reachable.as_deref(), Some(""));
         assert_eq!(back.device.name.as_deref(), Some("home box"));
         assert_eq!(back.device.relays, vec!["wss://r.example".to_string()]);
+    }
+
+    /// Commands taking a name of their own still take the global
+    /// `--name` (once both had clap id "name", and `--name` was refused).
+    #[test]
+    fn a_name_argument_and_the_global_name_coexist() {
+        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("noscat").chain(args.iter().copied())).map_err(|e| e.to_string());
+        for args in [
+            &["mesh", "create", "home", "--name", "Laptop"][..],
+            &["expose", "add", "web", "8080", "--name", "Laptop"],
+            &["expose", "remove", "web", "--name", "Laptop"],
+            &["name", "New", "Name", "--name", "Laptop"],
+        ] {
+            let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert_eq!(cli.device.name.as_deref(), Some("Laptop"), "{args:?}");
+        }
+        let cli = parse(&["mesh", "create", "home", "--name", "Laptop"]).unwrap();
+        let Command::Mesh(MeshCommand::Create { name }) = cli.command else { panic!("not mesh create") };
+        assert_eq!(name, "home");
     }
 }

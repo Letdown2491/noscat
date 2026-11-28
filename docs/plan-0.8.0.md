@@ -57,7 +57,11 @@ member is the existing forward path, end to end encrypted.
       port is taken. Always 7080, never port 80: ports below 1024 need
       root on Linux, the BSDs and Android. As built: `up` and `expose`
       start it (never one-shot commands); `--proxy-port`, and
-      `ClientConfig::proxy_port`.
+      `ClientConfig::proxy_port`. After the audit, no per-port listeners:
+      a member's advert would decide which ports every device binds
+      (squatting a port a local server needs, and on macOS, the BSDs and
+      Windows hiding a server on the wildcard address), so a quick expose
+      opens at `http://<port>.<device>.localhost:7080`.
 - [x] **Routing per connection**: read the `Host` of a connection's first
       request, pick the member and service, then splice bytes like
       `forward` (browsers keep a connection per host name, and WebSockets
@@ -73,12 +77,22 @@ member is the existing forward path, end to end encrypted.
       works at once; an old name redirects to the new one for 30 days.
       Two members with the same name: the second in roster order gets a
       short tag from its key (`pixel-9a-x7k`). The npub (63 characters,
-      one DNS label) always works as a name that never changes.
+      one DNS label) always works as a name that never changes. After the
+      audit: every member whose name gives a clashing label is tagged
+      (four npub characters), except one that held the label before
+      (`url-names.json`), so a later name (`!pi` sorting before `pi`)
+      cannot take a member's URL and its origin's cookies; a label stays
+      reserved for its holder through the rename redirect; names that read
+      as keys claim none; the npub is looked up first.
 - [x] **Web pages cannot use it**: refuse a request whose `Origin` or
       `Referer` is not a `*.localhost` URL, so a site in the same browser
       cannot send requests to a member's service. Other users on the same
       machine can still connect to the loopback listener, as with
-      `forward`; documented.
+      `forward`; documented. After the audit, stricter: a request passes
+      from the service's own origin (`Sec-Fetch-Site`, `Origin`,
+      `Referer`), from no page, or as a GET link followed from a
+      `*.localhost` page; another member's service is another origin. A
+      `Host` not under `localhost` (DNS rebinding) gets a bare 421.
 - [x] **Client and FFI API** (API.md in the same commit): this device's
       saved services (list, add, remove), quick exposes, every member's
       announced services with the URL that works on this device, and an

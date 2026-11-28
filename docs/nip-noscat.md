@@ -336,12 +336,13 @@ Devices before 0.8.0 ignore the tag.
 Noscat gives members' web services browser URLs on each device: a proxy on
 `127.0.0.1:7080` routes `http://<service>.<device>.localhost:7080` by the
 request's `Host` (browsers resolve `*.localhost` to loopback themselves,
-RFC 6761), and a quick expose is also served at
-`http://<device>.localhost:<port>` where that port is free. `<device>` is
-the member's name made a DNS label (lowercase letters and digits, every
-other run of characters one `-`, at most 63), with a dash and three
-characters of its npub after the first when two members' names give the
-same label; the npub itself always works. These URLs are local to each
+RFC 6761), a quick expose included (`http://5173.<device>.localhost:7080`).
+`<device>` is the member's name made a DNS label (lowercase letters and
+digits, every other run of characters one `-`, at most 63). When two
+members' names give the same label, each gets it with a dash and four
+characters of its npub after it, except a member that held the label
+before (a later name cannot take a member's URL, and with it its browser
+origin); the npub itself always works. These URLs are local to each
 device and not part of the protocol.
 
 ## Data plane
@@ -408,10 +409,15 @@ accepter: [u8 result]           0 = verified, 1 = sha256 mismatch
 
 - `name` is UTF-8, at most 255 bytes, a base name only. Receivers MUST
   strip any path components (`/` and `\`) and leading dots, and refuse
-  what is then empty or contains NUL.
-- The receiver writes to `<name>.noscat-part` with a sidecar recording
-  the expected sha256. If both exist and the sidecar matches, it answers
-  with the partial's length and the sender resumes there.
+  what is then empty or contains NUL. They MUST also make the name safe
+  on every platform they run on: Noscat turns `:`, `<>"|?*` and control
+  characters into `_`, drops trailing dots and spaces, and puts `_` before
+  a Windows device name (`CON`, `NUL.txt`, `COM1`).
+- The receiver writes to a partial file (Noscat:
+  `<name>.<first 6 bytes of the sha256, hex>.noscat-part`) with a sidecar
+  recording the expected sha256. If both exist and the sidecar matches, it
+  answers with the partial's length and the sender resumes there.
+  Noscat deletes partials untouched for 7 days.
 - On a verified whole file it renames the partial into place (choosing a
   free name if one exists). On mismatch it deletes the partial.
 

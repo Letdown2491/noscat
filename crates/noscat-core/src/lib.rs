@@ -28,11 +28,24 @@ pub mod streams;
 
 pub use identity::Identity;
 
+/// Seconds since the Unix epoch (0 if the clock is before it).
+#[must_use]
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A key's npub (bech32 encoding of a public key cannot fail).
+#[must_use]
+pub fn npub(pk: &nostr::prelude::PublicKey) -> String {
+    use nostr::prelude::ToBech32 as _;
+    pk.to_bech32().unwrap_or_else(|_| pk.to_hex())
+}
+
 /// Parse a pairing target into the peer's public key. Accepts a bare npub
 /// (hex or bech32) or a full pairing URI as shown in QR codes and deep
 /// links: `noscat:<npub>` optionally followed by query
 /// parameters (`noscat:<npub>?relay=...`). The `noscat:` prefix and any
-/// query string are stripped, then the remainder is validated as a key -
+/// query string are stripped, then the remainder is validated as a key,
 /// so callers never hand a whole URI into the dial path and fail there
 /// with a confusing error.
 pub fn parse_pairing_target(target: &str) -> Result<nostr::prelude::PublicKey, String> {

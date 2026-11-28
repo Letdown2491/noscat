@@ -1,10 +1,10 @@
 //! The services proxy (#21): members' named services as browser URLs.
 //!
 //! One listener on `127.0.0.1:<proxy port>` (7080 by default) serves
-//! `http://<service>.<device>.localhost:<port>`; for a quick expose (a
-//! service named by its port number) a listener on that port number
-//! serves `http://<device>.localhost:<number>` too, when the port is free
-//! here. Browsers resolve `*.localhost` to loopback themselves (RFC 6761)
+//! `http://<service>.<device>.localhost:<port>`, a quick expose (a service
+//! named by its port number) included. Members never make this device
+//! bind other ports: a port a member's advert names may be one a local
+//! server here needs. Browsers resolve `*.localhost` to loopback themselves (RFC 6761)
 //! and treat it as a secure context, so there is no DNS and no
 //! certificate. The loopback leg is plain HTTP that never leaves this
 //! machine; the leg to the member is the forward protocol, end to end
@@ -14,9 +14,18 @@
 //! spliced to the member's service; `Host` reaches the service unchanged.
 //! Requests are framed on the way in (Content-Length, chunked, raw after
 //! an Upgrade, so WebSockets work) only to check every one of them: a
-//! request whose `Origin` or `Referer` is not a `*.localhost` URL is
-//! refused, so a web page in the same browser cannot send requests to a
-//! member's service. Responses pass through untouched.
+//! request from another origin (`Sec-Fetch-Site`, `Origin`, `Referer`) is
+//! refused, so neither a web site nor another member's service in the
+//! same browser can send requests to a member's service; only a link
+//! followed from a `*.localhost` page (the index, say) opens one. A `Host`
+//! that is not `localhost` or under it (DNS rebinding) gets nothing.
+//! Responses pass through untouched.
+//!
+//! A member's URL name is its device name as a label. Members whose names
+//! give the same label all get it tagged with npub characters, except one
+//! that held it before (in `url-names.json`): a name chosen later cannot
+//! take a label, and with it a browser origin (cookies, storage), from
+//! the member that had it, nor its old name during the rename redirect.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -42,66 +51,91 @@ const RENAME_REDIRECT_SECS: u64 = 30 * 24 * 3600;
 const NAMES_FILE: &str = "url-names.json";
 /// A request head longer than this is refused.
 const MAX_HEAD: usize = 32 * 1024;
-/// A connection that sends no complete request head in this long is
-/// closed.
+/// A connection that sends no complete request head in this long (the
+/// first, or the next on a kept-alive connection) is closed.
 const HEAD_WAIT: Duration = Duration::from_secs(30);
+/// npub characters tagged onto a label two members' names give.
+const TAG_CHARS: usize = 4;
 
 /// A member as the proxy sees it: its URL name and services.
 #[derive(Debug, Clone)]
 pub(crate) struct Entry {
     pub npub: String,
     pub name: Option<String>,
-    /// Its name in URLs: the name as a URL label, tagged from its key when
-    /// a member before it in roster order has the same one, or the npub.
+    /// Its name in URLs: the name as a URL label, tagged with npub
+    /// characters when another member's name gives the same one, or the
+    /// npub (no usable name, this device, a tag clash).
     pub label: String,
     pub this_device: bool,
     pub online: bool,
     pub services: Vec<Service>,
 }
 
-/// The members in roster order with their URL names.
-pub(crate) fn directory(mut members: Vec<MemberStatus>) -> Vec<Entry> {
-    members.sort_by(|a, b| {
-        let key = |m: &MemberStatus| {
-            let name = m.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_lowercase);
-            (!m.this_device, name.is_none(), name, m.device.to_hex())
-        };
-        key(a).cmp(&key(b))
-    });
-    let mut taken = HashSet::new();
-    members
-        .into_iter()
+/// The members in roster order (as [`crate::Client::members`]) with
+/// their URL names. `held` is each label's last holder (label to npub)
+/// within the rename window: a label held by another current member is
+/// not given to a new name.
+pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, String>) -> Vec<Entry> {
+    let npubs: Vec<String> = members.iter().map(|m| npub_of(&m.device)).collect();
+    let mut order: Vec<usize> = (0..members.len()).collect();
+    order.sort_by_cached_key(|&i| crate::roster_key(members[i].this_device, members[i].name.as_deref(), &npubs[i]));
+    let current: HashSet<&str> = npubs.iter().map(String::as_str).collect();
+    // This device's label is never in a URL (its services open directly),
+    // so it claims none and pushes no member onto a tagged one. A name
+    // that reads as a key claims none either: npub URLs always work.
+    let wanted: Vec<Option<String>> = members
+        .iter()
         .map(|m| {
-            let npub = npub_of(&m.device);
-            let label = match m.name.as_deref().and_then(services::url_label) {
-                Some(l) if taken.insert(l.clone()) => l,
-                Some(l) => {
+            m.name.as_deref().and_then(services::url_label).filter(|l| !m.this_device && !l.starts_with("npub1"))
+        })
+        .collect();
+    let mut claims: HashMap<&str, usize> = HashMap::new();
+    for l in wanted.iter().flatten() {
+        *claims.entry(l).or_default() += 1;
+    }
+    let mut labels: Vec<String> = (0..members.len())
+        .map(|i| {
+            let npub = &npubs[i];
+            let Some(l) = &wanted[i] else { return npub.clone() };
+            let holder = held.get(l).filter(|h| current.contains(h.as_str()));
+            match holder {
+                Some(h) if h == npub => l.clone(),
+                None if claims[l.as_str()] == 1 => l.clone(),
+                _ => {
                     // "npub1" then the key's own characters.
-                    let tag = &npub[5..8];
-                    let mut base = l;
-                    base.truncate(services::MAX_LABEL - 4);
-                    let tagged = format!("{}-{tag}", base.trim_end_matches('-'));
-                    if taken.insert(tagged.clone()) { tagged } else { npub.clone() }
+                    let mut base = l.clone();
+                    base.truncate(services::MAX_LABEL - TAG_CHARS - 1);
+                    format!("{}-{}", base.trim_end_matches('-'), &npub[5..5 + TAG_CHARS])
                 }
-                None => npub.clone(),
-            };
-            Entry { npub, name: m.name, label, this_device: m.this_device, online: m.online, services: m.services }
+            }
+        })
+        .collect();
+    // A label two members still share (tags alike, a name that reads like
+    // another's tagged label) is neither's: both fall back to the npub.
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for l in &labels {
+        *count.entry(l.clone()).or_default() += 1;
+    }
+    for (i, l) in labels.iter_mut().enumerate() {
+        if count[l.as_str()] > 1 {
+            *l = npubs[i].clone();
+        }
+    }
+    let mut slots: Vec<Option<MemberStatus>> = members.drain(..).map(Some).collect();
+    order
+        .into_iter()
+        .filter_map(|i| {
+            let m = slots[i].take()?;
+            Some(Entry {
+                npub: npubs[i].clone(),
+                name: m.name,
+                label: labels[i].clone(),
+                this_device: m.this_device,
+                online: m.online,
+                services: m.services,
+            })
         })
         .collect()
-}
-
-/// A quick expose: a service named by its port number.
-pub(crate) fn is_quick(s: &Service) -> bool {
-    s.name.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Which listener a connection came in on.
-#[derive(Debug, Clone, Copy)]
-enum Listen {
-    /// The named services' listener.
-    Named,
-    /// A quick expose's port number.
-    Port(u16),
 }
 
 #[derive(Default)]
@@ -114,7 +148,6 @@ struct Names {
 /// The running proxy.
 pub(crate) struct Proxy {
     port: u16,
-    ports: Mutex<HashMap<u16, Arc<tokio::sync::Notify>>>,
     names: Mutex<Names>,
     dir: Option<PathBuf>,
 }
@@ -124,8 +157,8 @@ impl Proxy {
     pub(crate) async fn start(inner: &Arc<Inner>, port: u16, dir: Option<PathBuf>) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
         let port = listener.local_addr()?.port();
-        let proxy = Arc::new(Self { port, ports: Mutex::new(HashMap::new()), names: Mutex::new(Names::default()), dir });
-        spawn_accept(inner.clone(), proxy.clone(), listener, Listen::Named, None);
+        let proxy = Arc::new(Self { port, names: Mutex::new(Names::default()), dir });
+        spawn_accept(inner.clone(), proxy.clone(), listener);
         proxy.refresh(inner).await;
         Ok(proxy)
     }
@@ -135,41 +168,27 @@ impl Proxy {
         self.port
     }
 
-    /// Bring the quick exposes' port listeners in line with the members'
-    /// services, and note the current URL names.
-    pub(crate) async fn refresh(self: &Arc<Self>, inner: &Arc<Inner>) {
-        let dir = directory(inner.device.members().await);
+    /// Note the current URL names (after a roster or services change).
+    pub(crate) async fn refresh(&self, inner: &Arc<Inner>) {
+        let dir = self.directory(inner.device.members().await);
         self.note_names(&dir);
-        let own: HashSet<u16> = dir.iter().filter(|e| e.this_device).flat_map(|e| e.services.iter().map(|s| s.port)).collect();
-        let wanted: HashSet<u16> = dir
-            .iter()
-            .filter(|e| !e.this_device)
-            .flat_map(|e| e.services.iter().filter(|s| is_quick(s) && s.kind == ServiceKind::Web).map(|s| s.port))
-            .filter(|p| *p != self.port && !own.contains(p))
-            .collect();
-        let have: Vec<u16> = self.ports.lock().map(|m| m.keys().copied().collect()).unwrap_or_default();
-        for p in &have {
-            if !wanted.contains(p) {
-                if let Some(stop) = self.ports.lock().ok().and_then(|mut m| m.remove(p)) {
-                    stop.notify_one();
-                }
-            }
-        }
-        for p in wanted {
-            if have.contains(&p) {
-                continue;
-            }
-            match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], p))).await {
-                Ok(l) => {
-                    let stop = Arc::new(tokio::sync::Notify::new());
-                    if let Ok(mut m) = self.ports.lock() {
-                        m.insert(p, stop.clone());
-                    }
-                    spawn_accept(inner.clone(), self.clone(), l, Listen::Port(p), Some(stop));
-                }
-                Err(e) => tracing::debug!(port = p, "quick expose port taken here, URLs use the proxy port: {e}"),
-            }
-        }
+    }
+
+    /// [`directory`] with the labels this proxy has seen held.
+    pub(crate) fn directory(&self, members: Vec<MemberStatus>) -> Vec<Entry> {
+        let held = self.names.lock().map_or_else(
+            |_| HashMap::new(),
+            |mut n| {
+                self.load_names(&mut n);
+                let now = unix_now();
+                n.map
+                    .iter()
+                    .filter(|(_, (_, at))| now.saturating_sub(*at) < RENAME_REDIRECT_SECS)
+                    .map(|(l, (npub, _))| (l.clone(), npub.clone()))
+                    .collect()
+            },
+        );
+        directory(members, &held)
     }
 
     /// The URL of `service` of `entry` on this device, if a browser can
@@ -181,12 +200,7 @@ impl Proxy {
         if entry.this_device {
             return Some(format!("http://localhost:{}", service.port));
         }
-        let by_port = is_quick(service) && self.ports.lock().is_ok_and(|m| m.contains_key(&service.port));
-        Some(if by_port {
-            format!("http://{}.localhost:{}", entry.label, service.port)
-        } else {
-            format!("http://{}.{}.localhost:{}", service.name, entry.label, self.port)
-        })
+        Some(format!("http://{}.{}.localhost:{}", service.name, entry.label, self.port))
     }
 
     fn names_path(&self) -> Option<PathBuf> {
@@ -250,33 +264,18 @@ impl Proxy {
     }
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+use noscat_core::unix_now;
 
-fn spawn_accept(
-    inner: Arc<Inner>,
-    proxy: Arc<Proxy>,
-    listener: TcpListener,
-    listen: Listen,
-    stop: Option<Arc<tokio::sync::Notify>>,
-) {
+fn spawn_accept(inner: Arc<Inner>, proxy: Arc<Proxy>, listener: TcpListener) {
     let rt = inner.rt().clone();
     rt.spawn(async move {
         loop {
-            let accepted = match &stop {
-                Some(stop) => tokio::select! {
-                    a = listener.accept() => a,
-                    () = stop.notified() => return,
-                },
-                None => listener.accept().await,
-            };
-            match accepted {
+            match listener.accept().await {
                 Ok((tcp, _)) => {
                     let inner = inner.clone();
                     let proxy = proxy.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle(&inner, &proxy, tcp, listen).await {
+                        if let Err(e) = handle(&inner, &proxy, tcp).await {
                             tracing::debug!("proxy connection: {e}");
                         }
                     });
@@ -295,10 +294,14 @@ fn spawn_accept(
 /// What the proxy needs from a request head.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Head {
+    method: String,
     target: String,
     host: Option<String>,
     origin: Option<String>,
     referer: Option<String>,
+    /// `Sec-Fetch-Site` and `Sec-Fetch-Mode`, lowercase.
+    fetch_site: Option<String>,
+    fetch_mode: Option<String>,
     body: Body,
     upgrade: bool,
 }
@@ -344,18 +347,24 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
     let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
     let request = lines.next().ok_or("empty request")?;
     let mut parts = request.split(' ');
-    let (_method, target, version) = (parts.next(), parts.next(), parts.next());
-    let target = target.ok_or("bad request line")?;
-    if !version.is_some_and(|v| v.starts_with("HTTP/1.")) {
+    let (method, target, version) = (parts.next(), parts.next(), parts.next());
+    let (method, target) = (method.ok_or("bad request line")?, target.ok_or("bad request line")?);
+    if !version.is_some_and(|v| v.starts_with("HTTP/1.")) || parts.next().is_some() {
         return Err("only HTTP/1.x");
     }
-    let mut head = Head { target: target.to_string(), ..Head::default() };
+    let mut head = Head { method: method.to_string(), target: target.to_string(), ..Head::default() };
     let mut connection_upgrade = false;
     let mut has_upgrade = false;
+    let (mut has_length, mut has_chunked) = (false, false);
     for line in lines.filter(|l| !l.is_empty()) {
         let (name, value) = line.split_once(':').ok_or("bad header line")?;
+        // No whitespace in or after a field name (RFC 9112, 5.1): a server
+        // behind the proxy might read such a header differently.
+        if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+            return Err("bad header line");
+        }
         let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
+        match name.to_ascii_lowercase().as_str() {
             "host" => {
                 if head.host.is_some() {
                     return Err("two Host headers");
@@ -364,18 +373,22 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
             }
             "origin" => head.origin = Some(value.to_string()),
             "referer" => head.referer = Some(value.to_string()),
+            "sec-fetch-site" => head.fetch_site = Some(value.to_ascii_lowercase()),
+            "sec-fetch-mode" => head.fetch_mode = Some(value.to_ascii_lowercase()),
             "content-length" => {
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("bad Content-Length");
+                }
                 let n = value.parse().map_err(|_| "bad Content-Length")?;
                 if matches!(head.body, Body::Length(m) if m != n) {
                     return Err("conflicting Content-Length");
                 }
-                if head.body != Body::Chunked {
-                    head.body = Body::Length(n);
-                }
+                has_length = true;
+                head.body = Body::Length(n);
             }
             "transfer-encoding" => {
                 if value.to_ascii_lowercase().split(',').map(str::trim).next_back() == Some("chunked") {
-                    head.body = Body::Chunked;
+                    has_chunked = true;
                 } else {
                     return Err("unsupported Transfer-Encoding");
                 }
@@ -385,24 +398,51 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
             _ => {}
         }
     }
+    // Both framings at once is how requests get smuggled past a proxy.
+    if has_length && has_chunked {
+        return Err("both Content-Length and Transfer-Encoding");
+    }
+    if has_chunked {
+        head.body = Body::Chunked;
+    }
     head.upgrade = connection_upgrade && has_upgrade;
     Ok(head)
 }
 
-/// Whether a request may go through: no `Origin`/`Referer`, or both from
-/// a `*.localhost` URL (any port, any service of any member).
-fn same_site(head: &Head) -> bool {
-    let local = |url: &str| {
-        let Some(rest) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://")) else {
-            return false;
-        };
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        let lower = host.to_ascii_lowercase();
-        let host = host_only(&lower);
-        host == "localhost" || host.ends_with(".localhost")
-    };
-    // `Origin: null` (a sandboxed frame, a file) is not one of ours.
-    head.origin.as_deref().is_none_or(local) && head.referer.as_deref().is_none_or(local)
+/// Whether a URL is on `localhost` or under it.
+fn local_url(url: &str) -> bool {
+    url_host(url).is_some_and(|h| {
+        let h = host_only(&h).to_string();
+        h == "localhost" || h.ends_with(".localhost")
+    })
+}
+
+/// The host (with port) of an `http(s)://` URL, lowercase.
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Userinfo is no part of the origin a browser sends; refuse it.
+    (!host.contains('@')).then(|| host.to_ascii_lowercase())
+}
+
+/// Whether a request may go through. From its own origin, yes; from no
+/// page at all (a typed URL, an app opening it, curl), yes; a link
+/// followed from a `*.localhost` page (GET or HEAD, a navigation), yes.
+/// Anything else from another origin (another web site, another
+/// member's service, this machine's own dev servers), no: such a page
+/// could otherwise send requests with the service's cookies.
+fn allowed(head: &Head) -> bool {
+    let Some(host) = head.host.as_deref() else { return false };
+    let navigation = matches!(head.method.as_str(), "GET" | "HEAD") && head.fetch_mode.as_deref() == Some("navigate");
+    let own = |url: &str| url_host(url).as_deref() == Some(host);
+    // Browsers since 2023 send Sec-Fetch-Site on every request.
+    if matches!(head.fetch_site.as_deref(), Some("cross-site" | "same-site")) && !navigation {
+        return false;
+    }
+    // `Origin: null` (a sandboxed frame, a file) is no origin of ours.
+    let origin_ok = head.origin.as_deref().is_none_or(own);
+    let referer_ok = head.referer.as_deref().is_none_or(|r| if navigation { local_url(r) } else { own(r) });
+    origin_ok && referer_ok
 }
 
 /// A Host value without its port.
@@ -451,7 +491,7 @@ where
                 }
             }
             // The chunk and its CRLF.
-            let n = size + 2;
+            let n = size.checked_add(2).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
             if tokio::io::copy(&mut (&mut *r).take(n), w).await? != n {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk cut short"));
             }
@@ -476,9 +516,11 @@ where
             tokio::io::copy(r, w).await?;
             break;
         }
-        let Some(next) = read_head(r).await? else { break };
+        // An idle kept-alive connection holds a stream to the member.
+        let Ok(next) = tokio::time::timeout(HEAD_WAIT, read_head(r)).await else { break };
+        let Some(next) = next? else { break };
         let parsed = parse_head(&next).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if parsed.host != host || !same_site(&parsed) {
+        if parsed.host != host || !allowed(&parsed) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a later request on the connection was refused"));
         }
         (raw, head) = (next, parsed);
@@ -488,7 +530,7 @@ where
 
 // ---- routing and pages ----------------------------------------------------
 
-async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream, listen: Listen) -> io::Result<()> {
+async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::Result<()> {
     let (rd, mut wr) = tcp.into_split();
     let mut rd = BufReader::new(rd);
     let Ok(raw) = tokio::time::timeout(HEAD_WAIT, read_head(&mut rd)).await else { return Ok(()) };
@@ -497,30 +539,39 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream, listen: 
         Ok(h) => h,
         Err(e) => return page(&mut wr, 400, "Bad request", &format!("<p>{}</p>", esc(e))).await,
     };
-    if !same_site(&head) {
+    let host = head.host.clone().unwrap_or_default();
+    let host_name = host_only(&host).to_string();
+    // A name that is not ours resolving to loopback is DNS rebinding: a
+    // web site's page reading answers as its own origin. It gets nothing,
+    // not even the directory.
+    let Some(sub) = host_name.strip_suffix("localhost").filter(|s| s.is_empty() || s.ends_with('.')) else {
+        return page(&mut wr, 421, "Not a Noscat address", "<p>Open members' services at their <code>*.localhost</code> URLs.</p>")
+            .await;
+    };
+    let sub = sub.trim_end_matches('.');
+    if !allowed(&head) {
         return page(
             &mut wr,
             403,
             "Refused",
-            "<p>Noscat serves members' services only to pages on <code>*.localhost</code> URLs, not to other web sites.</p>",
+            "<p>Noscat serves a member's service only to its own pages, not to other web sites or services.</p>",
         )
         .await;
     }
-    let dir = directory(inner.device.members().await);
-    let host = head.host.clone().unwrap_or_default();
-    let host_name = host_only(&host).to_string();
-    let Some(sub) = host_name.strip_suffix("localhost").map(|s| s.trim_end_matches('.')) else {
-        return index(&mut wr, proxy, &dir, 404, "Not a Noscat address").await;
-    };
+    if !head.target.starts_with('/') {
+        return page(&mut wr, 400, "Bad request", "<p>Only origin-form request targets.</p>").await;
+    }
+    let dir = proxy.directory(inner.device.members().await);
     let labels: Vec<&str> = if sub.is_empty() { Vec::new() } else { sub.split('.').collect() };
-    let (service_name, device_label) = match (listen, labels.as_slice()) {
-        (Listen::Named, []) => return index(&mut wr, proxy, &dir, 200, "Services").await,
-        (Listen::Named, [d]) => (None, *d),
-        (Listen::Named, [s, d]) => (Some(*s), *d),
-        (Listen::Port(_), [d]) => (None, *d),
+    let (service_name, device_label) = match labels.as_slice() {
+        [] => return index(&mut wr, proxy, &dir, 200, "Services").await,
+        [d] => (None, *d),
+        [s, d] => (Some(*s), *d),
         _ => return index(&mut wr, proxy, &dir, 404, "Unknown address").await,
     };
-    let Some(entry) = dir.iter().find(|e| e.label == device_label || e.npub == device_label) else {
+    // The npub first: a member's name can never stand for another's key.
+    let found = dir.iter().find(|e| e.npub == device_label).or_else(|| dir.iter().find(|e| e.label == device_label));
+    let Some(entry) = found else {
         if let Some(now) = proxy.renamed(device_label, &dir) {
             let mut labels = labels.clone();
             if let Some(last) = labels.last_mut() {
@@ -532,17 +583,16 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream, listen: 
         }
         return index(&mut wr, proxy, &dir, 404, &format!("No member called {device_label}")).await;
     };
-    let service = match (listen, service_name) {
-        (Listen::Port(p), _) => entry.services.iter().find(|s| s.port == p && s.kind == ServiceKind::Web),
-        (Listen::Named, Some(name)) => entry.services.iter().find(|s| s.name == name),
-        (Listen::Named, None) => {
+    let service = match service_name {
+        Some(name) => entry.services.iter().find(|s| s.name == name),
+        None => {
             let one = Entry { services: entry.services.clone(), ..entry.clone() };
             return index(&mut wr, proxy, std::slice::from_ref(&one), 200, &display_name(entry)).await;
         }
     };
     let Some(service) = service.cloned() else {
         let one = entry.clone();
-        let what = service_name.unwrap_or("that port");
+        let what = service_name.unwrap_or_default();
         return index(&mut wr, proxy, std::slice::from_ref(&one), 404, &format!("{} offers no service {what}", display_name(entry)))
             .await;
     };
@@ -640,6 +690,7 @@ async fn page<W: AsyncWrite + Unpin>(w: &mut W, status: u16, title: &str, body: 
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
+        421 => "Misdirected Request",
         _ => "Bad Gateway",
     };
     let msg = format!(
@@ -669,7 +720,7 @@ mod tests {
         let h = head("POST /x HTTP/1.1\r\nHost: Grafana.Pi.localhost:7080\r\nContent-Length: 5\r\nOrigin: http://grafana.pi.localhost:7080\r\n\r\n");
         assert_eq!(h.host.as_deref(), Some("grafana.pi.localhost:7080"));
         assert_eq!(h.body, Body::Length(5));
-        assert!(same_site(&h));
+        assert!(allowed(&h));
         let h = head("GET /ws HTTP/1.1\r\nHost: a.localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n");
         assert!(h.upgrade);
         let h = head("POST / HTTP/1.1\r\nHost: a.localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
@@ -677,18 +728,109 @@ mod tests {
         assert!(parse_head(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_err());
         assert!(parse_head(b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n").is_err());
         assert!(parse_head(b"PRI * HTTP/2.0\r\n\r\n").is_err());
+        // Framings a server behind the proxy might read differently.
+        assert!(parse_head(b"POST / HTTP/1.1\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
+        assert!(parse_head(b"POST / HTTP/1.1\r\nContent-Length : 3\r\n\r\n").is_err());
+        assert!(parse_head(b"POST / HTTP/1.1\r\nContent-Length: +3\r\n\r\n").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_huge_chunk_size_is_refused() {
+        let mut r = BufReader::new(&b"ffffffffffffffff\r\nx"[..]);
+        let mut out = Vec::new();
+        assert!(copy_body(&mut r, &mut out, Body::Chunked).await.is_err());
     }
 
     #[test]
-    fn other_sites_are_refused() {
-        let with = |extra: &str| same_site(&head(&format!("GET / HTTP/1.1\r\nHost: a.localhost\r\n{extra}\r\n")));
+    fn other_origins_are_refused() {
+        let with = |extra: &str| allowed(&head(&format!("GET / HTTP/1.1\r\nHost: a.pi.localhost:7080\r\n{extra}\r\n")));
+        let post = |extra: &str| allowed(&head(&format!("POST / HTTP/1.1\r\nHost: a.pi.localhost:7080\r\n{extra}\r\n")));
+        // No page at all (typed, an app, curl), or the service's own.
         assert!(with(""));
-        assert!(with("Origin: http://localhost:3000\r\n"));
-        assert!(with("Referer: http://other.pi.localhost:7080/page?q=1\r\n"));
-        assert!(!with("Origin: https://example.com\r\n"));
-        assert!(!with("Origin: null\r\n"));
+        assert!(with("Sec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\n"));
+        assert!(post("Origin: http://a.pi.localhost:7080\r\nSec-Fetch-Site: same-origin\r\n"));
+        assert!(with("Referer: http://a.pi.localhost:7080/page?q=1\r\n"));
+        // A link followed from the index or another member's page.
+        assert!(with("Referer: http://localhost:7080/\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: navigate\r\n"));
+        // Requests from another origin: a web site, another member's
+        // service, a dev server here, a sandboxed frame.
+        assert!(!post("Origin: https://example.com\r\n"));
+        assert!(!post("Origin: http://x.mal.localhost:7080\r\n"));
+        assert!(!post("Origin: http://localhost:3000\r\n"));
+        assert!(!post("Origin: null\r\n"));
         assert!(!with("Referer: https://evil.example/localhost\r\n"));
-        assert!(!with("Origin: http://localhost.example.com\r\n"));
+        assert!(!with("Referer: http://a.pi.localhost:7080@evil.example/\r\n"));
+        // No headers to judge by but Sec-Fetch-Site (a no-referrer image).
+        assert!(!with("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n"));
+        assert!(!with("Sec-Fetch-Site: same-site\r\nSec-Fetch-Mode: cors\r\n"));
+        // A link from a web site, or a form posted from anywhere else.
+        assert!(!with("Referer: https://evil.example/\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"));
+        assert!(!post("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"));
+        // No Host, no service.
+        assert!(!allowed(&head("GET / HTTP/1.1\r\n\r\n")));
+    }
+
+    fn member(byte: u8, name: Option<&str>, this_device: bool) -> MemberStatus {
+        let keys = nostr::prelude::Keys::parse(&format!("{byte:064x}")).unwrap();
+        MemberStatus {
+            device: keys.public_key(),
+            name: name.map(str::to_string),
+            admin: true,
+            this_device,
+            online: true,
+            last_seen_secs: None,
+            reachable: false,
+            control: false,
+            services: Vec::new(),
+            state: noscat_core::marmot::MemberState::default(),
+        }
+    }
+
+    fn labels(dir: &[Entry]) -> Vec<(Option<&str>, &str)> {
+        dir.iter().map(|e| (e.name.as_deref(), e.label.as_str())).collect()
+    }
+
+    #[test]
+    fn a_label_two_names_give_is_tagged_for_both() {
+        let ms = vec![member(1, Some("me"), true), member(2, Some("pi"), false), member(3, Some("!PI"), false), member(4, Some("Laptop"), false)];
+        let npub2 = npub_of(&ms[1].device);
+        let npub3 = npub_of(&ms[2].device);
+        let dir = directory(ms.clone(), &HashMap::new());
+        let get = |name: &str| dir.iter().find(|e| e.name.as_deref() == Some(name)).unwrap().label.clone();
+        assert_eq!(get("pi"), format!("pi-{}", &npub2[5..9]));
+        assert_eq!(get("!PI"), format!("pi-{}", &npub3[5..9]));
+        assert_eq!(get("Laptop"), "laptop");
+        // This device claims no label.
+        assert_eq!(get("me"), npub_of(&ms[0].device));
+        // Roster order, as members() sorts.
+        assert_eq!(labels(&dir)[0].0, Some("me"));
+
+        // Whoever held "pi" keeps it; the newcomer, whatever its name or
+        // key, is tagged.
+        let held = HashMap::from([("pi".to_string(), npub2.clone())]);
+        let dir = directory(ms.clone(), &held);
+        let get = |name: &str| dir.iter().find(|e| e.name.as_deref() == Some(name)).unwrap().label.clone();
+        assert_eq!(get("pi"), "pi");
+        assert_eq!(get("!PI"), format!("pi-{}", &npub3[5..9]));
+
+        // Held by a member that renamed itself: still reserved for its
+        // redirect, so a new "pi" is tagged.
+        let ms2 = vec![member(2, Some("pie"), false), member(3, Some("pi"), false)];
+        let dir = directory(ms2.clone(), &held);
+        assert_eq!(dir.iter().find(|e| e.name.as_deref() == Some("pi")).unwrap().label, format!("pi-{}", &npub3[5..9]));
+        // Held by someone no longer a member: free again.
+        let dir = directory(vec![member(3, Some("pi"), false)], &held);
+        assert_eq!(dir[0].label, "pi");
+    }
+
+    #[test]
+    fn a_name_cannot_pose_as_a_key() {
+        let victim = member(2, None, false);
+        let npub = npub_of(&victim.device);
+        let dir = directory(vec![victim, member(3, Some(&npub), false)], &HashMap::new());
+        let poser = dir.iter().find(|e| e.name.is_some()).unwrap();
+        assert_ne!(poser.label, npub);
+        assert_eq!(poser.label, npub_of(&member(3, None, false).device), "a key-like name gets the member's own npub");
     }
 
     #[tokio::test]

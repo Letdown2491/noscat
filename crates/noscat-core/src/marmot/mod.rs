@@ -437,11 +437,7 @@ fn capabilities() -> Capabilities {
     )
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
+use crate::unix_now as now_secs;
 
 fn sha256(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()

@@ -40,7 +40,6 @@ use noscat_core::apps::{self, Incoming, Received, TextKind};
 use noscat_core::dataplane::{DataplaneConfig, Reachability};
 use noscat_core::device::{Device, DeviceConfig, DeviceEvent};
 use noscat_core::streams::Connection;
-use nostr::nips::nip19::ToBech32 as _;
 use nostr::prelude::PublicKey;
 use quinn::{RecvStream, SendStream};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -209,9 +208,9 @@ pub struct MeshService {
     pub online: bool,
     pub service: Service,
     /// Where a browser on this device opens it: the proxy's
-    /// `http://<service>.<device>.localhost:<port>`, or
-    /// `http://<device>.localhost:<number>` for a quick expose whose port
-    /// is free here, or `http://localhost:<port>` for this device's own.
+    /// `http://<service>.<device>.localhost:<port>` (a quick expose's
+    /// service name is its number), or `http://localhost:<port>` for this
+    /// device's own.
     /// `None` for a TCP service (forward a local port to it) and while
     /// the proxy is not running.
     pub url: Option<String>,
@@ -672,9 +671,7 @@ fn utc_now() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
 }
 
-fn npub_of(pk: &PublicKey) -> String {
-    pk.to_bech32().unwrap_or_else(|_| pk.to_hex())
-}
+use noscat_core::npub as npub_of;
 
 fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
     let id = |e: &dyn std::fmt::Display| ClientError::Identity(e.to_string());
@@ -936,7 +933,7 @@ impl Inner {
                     f.refuse().await;
                     return;
                 }
-                let part = dir.join(format!("{}{}", f.name, apps::PART_SUFFIX));
+                let part = f.partial_path(&dir).unwrap_or_else(|| dir.clone());
                 let mut last_pct = u64::MAX;
                 let progress = |got: u64, total: u64| {
                     let pct = if total == 0 { 100 } else { got * 100 / total };
@@ -1074,7 +1071,9 @@ impl Inner {
 
     async fn mesh_services(&self) -> Vec<MeshService> {
         let p = self.proxy.lock().await.clone();
-        proxy::directory(self.device.members().await)
+        let members = self.device.members().await;
+        p.as_ref()
+            .map_or_else(|| proxy::directory(members.clone(), &HashMap::new()), |p| p.directory(members.clone()))
             .into_iter()
             .flat_map(|e| {
                 let p = p.clone();
@@ -2105,14 +2104,16 @@ async fn bridge_stdio(mut s: SendStream, mut r: RecvStream) -> Result<(), Client
 /// The order every UI shows members in: this device first, then by name
 /// (case-insensitive), then devices with no name yet, each group by npub
 /// for a stable order. Presence never reorders the list.
+/// Roster order: this device, then named members by name, then the
+/// unnamed; ties by npub. [`Client::members`] and the proxy's directory
+/// (so `mesh_services`) both sort by it.
+pub(crate) fn roster_key(this_device: bool, name: Option<&str>, npub: &str) -> (bool, bool, Option<String>, String) {
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_lowercase);
+    (!this_device, name.is_none(), name, npub.to_string())
+}
+
 fn sort_members(members: &mut [Member]) {
-    members.sort_by(|a, b| {
-        let key = |m: &Member| {
-            let name = m.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_lowercase);
-            (!m.this_device, name.is_none(), name, m.npub.clone())
-        };
-        key(a).cmp(&key(b))
-    });
+    members.sort_by_cached_key(|m| roster_key(m.this_device, m.name.as_deref(), &m.npub));
 }
 
 #[cfg(test)]
