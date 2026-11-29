@@ -7,6 +7,7 @@
 #   tests/netrig/run.sh cone symmetric yes connect
 #   DUMP=A RUST_LOG=info tests/netrig/run.sh cone cone yes connect
 #   QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 60 3 16
+#   QUIC_FIRST=yes tests/netrig/run.sh symmetric symmetric yes connect 75 0 1
 #   TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
 #   tests/netrig/run.sh island linear        # or: island fork, island services
 #   KEEP_LOGS=/some/dir tests/netrig/run.sh ...  # copy every node's full log there
@@ -30,7 +31,7 @@ scenario() {
   [ -n "${KEEP_LOGS:-}" ] && { mkdir -p "$KEEP_LOGS"; keep="-v $KEEP_LOGS:/keep:Z"; }
   # shellcheck disable=SC2086
   podman run --rm --privileged $keep \
-    -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" -e FLAT="${FLAT:-}" -e PUB_DELAY_MS="${PUB_DELAY_MS:-}" \
+    -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" -e QUIC_FIRST="${QUIC_FIRST:-}" -e QUIC_FIRST_MS="${QUIC_FIRST_MS:-}" -e FLAT="${FLAT:-}" -e PUB_DELAY_MS="${PUB_DELAY_MS:-}" \
     -e A_CLOCK="${A_CLOCK:-}" -e B_CLOCK="${B_CLOCK:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
     -v noscat-netrig-target:/target:ro \
@@ -50,6 +51,10 @@ scenario symmetric symmetric yes connect || failed=1
 # QUIC streams under loss (16 MiB, BBR, sha256 checked), relayed and punched
 scenario symmetric symmetric yes connect 45 3 16 || failed=1
 QUIC_WAIT_DIRECT=yes scenario cone cone yes connect 75 3 16 || failed=1
+# A relayed QUIC connection between devices that have not talked yet: their
+# first full-size packets must fit too. Before 0.8.1 it took 8 to 24 s or
+# failed, and the scenarios above missed it because pings came first.
+QUIC_FIRST=yes scenario symmetric symmetric yes connect 75 0 1 || failed=1
 # A terminal relayed through the reachable member at 3% loss: keystroke
 # echoes stay quick, a 4 MiB burst arrives intact, the exit status comes back
 TERM_TEST=yes scenario symmetric symmetric yes connect 60 3 || failed=1

@@ -359,7 +359,10 @@ device and not part of the protocol.
 
 Each device runs one FIPS endpoint keyed by its Nostr identity, with
 link MTU 1320 so a path relayed by another member still carries 1210-byte
-service datagrams.
+service datagrams. FIPS's `coords_warmup_packets` MUST be 0 (since Noscat
+0.8.1): the routing coordinates it adds by default to some packets on a
+relayed path take QUIC's 1200-byte packets over that limit, and FIPS drops
+them.
 
 Admission: the endpoint only accepts peers that are current members.
 On every roster change the device replaces its peer list; a removed

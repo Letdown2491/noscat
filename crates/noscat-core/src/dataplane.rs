@@ -220,6 +220,13 @@ impl Dataplane {
         let mut config = Config::new();
         config.node.identity.nsec = Some(nsec);
         config.node.control.enabled = false;
+        // By default FIPS adds routing coordinates (68 bytes in netrig) to a
+        // session's first 5 packets on a relayed path, and to 5 more after
+        // a lost route. That takes QUIC's full-size packets over
+        // `FIPS_UDP_MTU`, and FIPS drops them: a new relayed connection then
+        // took 8 to 24 s or failed. Without them, a relaying device that
+        // needs coordinates asks, and gets them in a packet of their own.
+        config.node.session.coords_warmup_packets = 0;
         config.node.peer_admission.configured_only = true;
         config.node.discovery.lan.enabled = cfg.lan_discovery;
         config.node.discovery.local.enabled = false;

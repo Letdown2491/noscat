@@ -21,6 +21,9 @@
 //!      BIND (default 0.0.0.0:2121), DURATION_SECS (default 60),
 //!      PUBLIC (yes: reachable), QUIC_TO, QUIC_MIB (default 16),
 //!      QUIC_WAIT_DIRECT (yes: wait for a direct link before sending),
+//!      QUIC_FIRST (yes: A and B never probe each other outside `connect`,
+//!      as when a device dials one it has not talked to yet; QUIC starts
+//!      5 s in, once there is a direct link to C),
 //!      TERM_HOST (yes), TERM_TO
 
 use std::collections::HashMap;
@@ -251,6 +254,7 @@ async fn main() -> Result<()> {
     let quic_mib: usize = env("QUIC_MIB", "16").parse()?;
     let wait_direct = env("QUIC_WAIT_DIRECT", "no") == "yes";
     let quic_result: Arc<Mutex<Option<String>>> = Arc::default();
+    let quic_first = env("QUIC_FIRST", "no") == "yes";
     let mut quic_started = false;
 
     let start = Instant::now();
@@ -269,6 +273,7 @@ async fn main() -> Result<()> {
         // probe every peer concurrently
         let probes: Vec<_> = devices
             .iter()
+            .filter(|(p, _)| !quic_first || p.as_str() == "C" || name == "C")
             .map(|(pname, k)| {
                 let (streams, pname, k) = (streams.clone(), pname.clone(), *k);
                 tokio::spawn(async move {
@@ -286,13 +291,20 @@ async fn main() -> Result<()> {
         }
         let links = dp.peers().await.unwrap_or_default();
         let t = start.elapsed().as_secs_f64();
+        let c_direct = devices
+            .get("C")
+            .is_some_and(|c| links.iter().any(|l| l.device == *c && l.direct));
         for (pname, k) in &devices {
             let link = links.iter().find(|l| l.device == *k);
             let rtt = rtts.get(pname).copied().flatten();
+            let first_now = quic_first && c_direct && t > 5.0;
             if rtt.is_some() {
                 first_ok.entry(pname.clone()).or_insert(t);
+            }
+            if rtt.is_some() || first_now {
                 let direct = link.is_some_and(|l| l.direct);
                 if !quic_started
+                    && (first_now || !quic_first)
                     && (!wait_direct || direct)
                     && quic_to.as_ref().is_some_and(|(p, _)| p == pname)
                 {
@@ -308,7 +320,7 @@ async fn main() -> Result<()> {
                         *res.lock().unwrap() = Some(line);
                     });
                 }
-                if !term_started && term_to.as_deref() == Some(pname.as_str()) {
+                if rtt.is_some() && !term_started && term_to.as_deref() == Some(pname.as_str()) {
                     term_started = true;
                     let (streams, res, peer) = (streams.clone(), term_result.clone(), *k);
                     let label = format!("{name}->{pname}");

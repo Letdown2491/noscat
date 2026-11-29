@@ -10,6 +10,7 @@ tests/netrig/run.sh          # every scenario, non-zero exit on any miss
 tests/netrig/run.sh cone symmetric yes connect
 DUMP=A RUST_LOG=info tests/netrig/run.sh cone cone yes connect
 QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 75 3 16
+QUIC_FIRST=yes tests/netrig/run.sh symmetric symmetric yes connect 75 0 1
 TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
 KEEP_LOGS=/some/dir tests/netrig/run.sh cone cone yes connect   # every log, whole
 FLAT=yes tests/netrig/run.sh cone cone yes connect              # no hop between the NATs
@@ -49,6 +50,7 @@ Current scenarios and what they must show (results recorded in
 | symmetric | symmetric | yes | connects (relayed via member) |
 | symmetric | symmetric | yes, 3% loss | 16 MiB over QUIC, relayed |
 | cone | cone | yes, 3% loss | 16 MiB over QUIC, after the punch |
+| symmetric | symmetric | yes, no pings between A and B first | 1 MiB over QUIC, relayed, connected in under 3 s |
 | symmetric | symmetric | yes, 3% loss | a terminal, relayed: 200 keystroke echoes (95th percentile under 1 s), a 4 MiB burst intact, exit status 0 |
 
 The terminal scenario's B is an echo host speaking Noscat's terminal
@@ -96,6 +98,9 @@ Gotchas already paid for:
 - FIPS fragments service datagrams only on a direct link. Through a relay
   the limit is the FIPS UDP MTU minus 110 bytes, so FIPS's default 1280
   (limit 1170) silently drops every 1200-byte QUIC packet. noscat-core
-  runs FIPS at 1320; the relayed QUIC scenario guards it.
+  runs FIPS at 1320; the relayed QUIC scenario guards it. The routing
+  coordinates FIPS adds by default to some packets on relayed paths count
+  too, so noscat-core turns them off (`coords_warmup_packets`). Pings
+  before QUIC can hide that, so `QUIC_FIRST` has none between A and B.
 - Loopback hides this, and loopback's 64 KB MTU also makes kernel TCP
   baselines meaningless. Measure in the rig, not on `lo`.
