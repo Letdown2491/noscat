@@ -353,6 +353,9 @@ struct Inner {
     going_private: std::sync::atomic::AtomicBool,
     /// One catch-up at a time.
     catching_up: Mutex<()>,
+    /// One key package is signed and published at a time (see
+    /// [`Device::publish_key_package`]).
+    publishing_key_package: Mutex<()>,
 }
 
 /// A running device. Cheap to clone; stops when [`Device::shutdown`] is
@@ -605,6 +608,7 @@ impl Device {
             sync_unsaved: std::sync::atomic::AtomicBool::new(false),
             going_private: std::sync::atomic::AtomicBool::new(false),
             catching_up: Mutex::new(()),
+            publishing_key_package: Mutex::new(()),
         });
         let dev = Self {
             inner,
@@ -936,8 +940,12 @@ impl Device {
     }
 
     /// Publish a fresh key package (done automatically while not in a
-    /// mesh; exposed so a joiner can refresh it).
+    /// mesh; exposed so a joiner can refresh it). One at a time, from
+    /// signing to the relays' answer: each replaces the one before, and a
+    /// relay refuses one older than the one it has. The start's and
+    /// `join`'s could overtake each other, and `join` then failed.
     pub async fn publish_key_package(&self) -> Result<(), DeviceError> {
+        let _one = self.inner.publishing_key_package.lock().await;
         let ev = self.inner.group.lock().await.key_package_event()?;
         let relays = self.profile_relays().await;
         self.publish(&ev, &relays).await
