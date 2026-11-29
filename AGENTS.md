@@ -131,7 +131,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   STUN for private meshes.
 - `docs/plan-0.7.0.md`: shipped: BSD binaries (#19), invitations
   retried until they arrive.
-- `docs/plan-0.8.0.md`: the release in progress: services by name at `*.localhost` URLs (#21),
+- `docs/plan-0.8.0.md`: shipped: services by name at `*.localhost` URLs (#21),
   rejoin by readmission with splits and healing, NIP-77 catch-up.
 - `docs/plan-0.9.0.md`: two-way pairing and a private mesh without DNS
   (no-dns phases 2 to 4).

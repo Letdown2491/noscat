@@ -76,6 +76,28 @@ relay over FIPS lands in):
       go-nostr's `NEG-ERROR` label (the spec says `NEG-ERR`), and both
       are left as they are until this replaces them.
 
+Less traffic when idle (found 2026-11-29, on a phone running 0.8.0; look
+at it early in 0.9.0):
+
+- [ ] Find out what sends it. With the screen off, on Wi-Fi and with two
+      other members connected, the Android app sent and received about 10
+      packets and 2 KB a second: 175 to 190 MB a day, at about the same
+      rate since 2026-11-27, so 0.8.0's final build did not start it.
+      Count packets by type. To check first, from reading the settings
+      only: FIPS link reports (every 1 to 5 s), its 5 s refresh and 10 s
+      heartbeat timers, and QUIC's 10 s keepalive.
+- [ ] Send less while nothing is happening, without dropping connections
+      (NAT mappings have to stay open) or making reconnecting slower.
+      Netrig covers both. A change inside FIPS goes in `third_party/` and
+      its README's list.
+- [ ] Measure it again on a phone overnight, with wireless debugging off:
+      traffic on Wi-Fi and on mobile data, battery use, and how long the
+      processor stays awake with the screen off (about 84% of that time
+      in the first measurement, with other apps and wireless debugging
+      using Wi-Fi too, so Noscat's share is not known). Android estimated
+      60 mAh in 11 hours for Noscat, which may leave out part of what the
+      wakeups cost.
+
 Ideas, not decided:
 
 - [ ] Starts that only talk to the relay (`mesh members`, `requests`,
