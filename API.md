@@ -183,7 +183,7 @@ Receiving:
 | `up(out_dir, bridge_to)` | `SocketAddr` | Accept files into `out_dir`; bridge default-service streams to `bridge_to` when set. Emits `Listening`. |
 | `receive_file(out_dir)` | `()` | Accept files into `out_dir` without touching the bridge. |
 | `expose(to)` | `SocketAddr` | Bridge default-service streams to the TCP service `to`. Emits `Listening`. |
-| `serve_port(port, enabled)` | `()` | A quick expose: members may forward to `127.0.0.1:port` here by number while this client runs. Since 0.8.0 it is announced as a web service named by the number. Not saved. |
+| `serve_port(port, enabled)` | `()` | A quick expose: members may forward to `port` on this device's loopback (`127.0.0.1`, else `::1`; only `127.0.0.1` before 0.8.0) by number while this client runs. Since 0.8.0 it is announced as a web service named by the number (`http://<port>.<device>.localhost:7080`). Not saved. |
 | `served_ports()` | `Vec<u16>` | The quick exposes running (new in 0.8.0). |
 | `serve_stdio()` | `()` | Netcat mode: bridge the first default-service stream to stdio. Blocks. |
 

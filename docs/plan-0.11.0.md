@@ -13,6 +13,11 @@ re-cut of 2026-11-27.
       The CLI gets it when run from a terminal that has the permission;
       a background service (`brew services`) cannot ask, so the docs
       point background use with Bluetooth at the desktop app.
+- [ ] Safari with members' services (moved from 0.8.0, where it is
+      documented as untested): a saved service and a quick expose at
+      their `*.localhost:7080` URLs, a WebSocket, and Vite's live reload.
+      If Safari does not resolve `*.localhost`, choose what the app does
+      instead. Then update the notes in the README and man page.
 
 ## Release
 

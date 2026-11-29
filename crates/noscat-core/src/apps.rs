@@ -713,6 +713,39 @@ impl IncomingFile {
     }
 }
 
+/// How long `127.0.0.1` gets before `::1` is tried beside it. Windows
+/// retries a refused loopback connection for about 2 s.
+const LOOPBACK_V6_AFTER: Duration = Duration::from_millis(200);
+
+/// Connect to a service on this device's loopback: `127.0.0.1`, or `::1`
+/// when that fails or is slow. Some servers listen only on `::1`, as a
+/// Node dev server (Vite) does where `localhost` resolves to it first.
+/// When neither answers, the error is the one from `127.0.0.1`.
+pub async fn connect_loopback(port: u16) -> std::io::Result<tokio::net::TcpStream> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use tokio::net::TcpStream;
+
+    let v4 = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+    let v6 = TcpStream::connect((Ipv6Addr::LOCALHOST, port));
+    tokio::pin!(v4, v6);
+    match tokio::time::timeout(LOOPBACK_V6_AFTER, &mut v4).await {
+        Ok(Ok(tcp)) => return Ok(tcp),
+        Ok(Err(e)) => return v6.await.map_err(|_| e),
+        Err(_) => {}
+    }
+    tokio::select! {
+        biased;
+        r = &mut v4 => match r {
+            Ok(tcp) => Ok(tcp),
+            Err(e) => v6.await.map_err(|_| e),
+        },
+        r = &mut v6 => match r {
+            Ok(tcp) => Ok(tcp),
+            Err(_) => v4.await,
+        },
+    }
+}
+
 impl IncomingForward {
     /// Refuse the forward.
     pub async fn refuse(mut self) {
@@ -727,8 +760,20 @@ impl IncomingForward {
     }
 
     /// Accept and bridge to a TCP service at `to`.
-    pub async fn accept(mut self, to: std::net::SocketAddr) -> Result<(), AppError> {
-        let tcp = match tokio::net::TcpStream::connect(to).await {
+    pub async fn accept(self, to: std::net::SocketAddr) -> Result<(), AppError> {
+        let tcp = tokio::net::TcpStream::connect(to).await;
+        self.accept_connected(tcp).await
+    }
+
+    /// Accept and bridge to the service on this device's loopback at the
+    /// forward's port ([`connect_loopback`]).
+    pub async fn accept_loopback(self) -> Result<(), AppError> {
+        let tcp = connect_loopback(self.port).await;
+        self.accept_connected(tcp).await
+    }
+
+    async fn accept_connected(mut self, tcp: std::io::Result<tokio::net::TcpStream>) -> Result<(), AppError> {
+        let tcp = match tcp {
             Ok(t) => t,
             Err(e) => {
                 let _ = write(&mut self.s, &[FAIL]).await;
@@ -744,6 +789,28 @@ impl IncomingForward {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn loopback_services_are_found_on_either_family() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        use tokio::net::TcpListener;
+
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        assert!(connect_loopback(port).await.unwrap().peer_addr().unwrap().is_ipv4());
+        // On both, 127.0.0.1 wins. (Skipped where there is no IPv6
+        // loopback, or something else has the port there.)
+        if let Ok(_both) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+            assert!(connect_loopback(port).await.unwrap().peer_addr().unwrap().is_ipv4());
+        }
+
+        let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else { return };
+        let port = v6.local_addr().unwrap().port();
+        // Only a port free on 127.0.0.1 shows the fallback.
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_ok() {
+            assert!(connect_loopback(port).await.unwrap().peer_addr().unwrap().is_ipv6());
+        }
+    }
 
     #[test]
     fn names_are_made_safe() {

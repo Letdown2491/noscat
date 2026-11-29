@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use noscat_core::apps;
 use noscat_core::device::MemberStatus;
 use noscat_core::services::{self, Service, ServiceKind};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -657,7 +658,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         .await;
     }
     if entry.this_device {
-        let up = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], service.port))).await?;
+        let up = apps::connect_loopback(service.port).await?;
         let (mut up_rd, mut up_wr) = up.into_split();
         let to_service = requests(&mut rd, &mut up_wr, raw, head);
         let to_browser = async {

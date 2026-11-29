@@ -988,19 +988,19 @@ impl Inner {
             }
             Incoming::Terminal(t) => self.host_terminal(pk, peer, t).await,
             Incoming::Forward(fw) => {
-                let (stdio, to) = {
+                let (stdio, to, local) = {
                     let Ok(mut s) = self.serving.lock() else { return };
                     if fw.port == 0 {
                         match s.stdio.take() {
-                            Some(tx) => (Some(tx), None),
-                            None => (None, s.bridge),
+                            Some(tx) => (Some(tx), None, false),
+                            None => (None, s.bridge, false),
                         }
                     } else if s.ports.contains(&fw.port)
                         || self.services.lock().is_ok_and(|v| v.iter().any(|x| x.port == fw.port))
                     {
-                        (None, Some(SocketAddr::from(([127, 0, 0, 1], fw.port))))
+                        (None, None, true)
                     } else {
-                        (None, None)
+                        (None, None, false)
                     }
                 };
                 if let Some(tx) = stdio {
@@ -1010,6 +1010,11 @@ impl Inner {
                 } else if let Some(to) = to {
                     if let Err(e) = fw.accept(to).await {
                         tracing::debug!(%peer, "forward to {to} ended: {e}");
+                    }
+                } else if local {
+                    let port = fw.port;
+                    if let Err(e) = fw.accept_loopback().await {
+                        tracing::debug!(%peer, "forward to local port {port} ended: {e}");
                     }
                 } else {
                     fw.refuse().await;
@@ -1835,7 +1840,7 @@ impl Client {
     /// by number ([`Client::forward_port`]) while this client runs; `false`
     /// withdraws it. Since 0.8.0 it is announced as a web service named by
     /// the number (members' browsers open it at
-    /// `http://<device>.localhost:<port>`). Not saved: see
+    /// `http://<port>.<device>.localhost:7080`). Not saved: see
     /// [`Client::add_service`].
     pub fn serve_port(&self, port: u16, enabled: bool) {
         {

@@ -527,7 +527,7 @@ pub async fn exec(
                 Ok::<_, noscat_client::ClientError>(())
             })
             .await?;
-            line(out, format!("exposing local port {port} to members until Ctrl-C (members open http://<this device>.localhost:{port})"));
+            line(out, format!("exposing local port {port} to members until Ctrl-C (members open http://{port}.<this device>.localhost:7080)"));
             stop.await;
             ctx.blocking(move |c| {
                 c.serve_port(port, false);
