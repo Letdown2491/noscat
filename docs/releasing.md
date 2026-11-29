@@ -10,13 +10,26 @@ what happens from the tag on, in order.
 - [ ] CI is green on noscat's `main` (`gh run list --workflow ci.yml`):
       Linux (glibc tests, musl builds for both architectures), macOS (both
       architectures), Windows, FreeBSD, and the crates.io dry run.
+- [ ] No locked package was withdrawn (yanked) from crates.io. That is only
+      a warning, so a green CI does not show it. In the dev container,
+      `cargo package --workspace --no-verify --locked --allow-dirty` must
+      not print "yanked"; neither must the log of CI's crates.io dry run
+      on the commit to tag. Update a withdrawn package in every lock file
+      (`tests/mdk-interop`, `tests/netrig/node` and noscat-desktop have
+      their own), and raise its minimum in `Cargo.toml` when a fix
+      matters: the published crates should not allow the old version.
 - [ ] noscat-desktop builds here (both Linux variants) against this
       noscat checkout. Do not push it yet: until step 2 it builds from
       `../noscat`, which its CI does not have.
 - [ ] The workspace version in `Cargo.toml` equals the tag (the publish
       step refuses a mismatch). The desktop's `Cargo.toml` and the Android
       app's `versionName` carry the same version; `versionCode` is bumped.
-- [ ] The netns suite passes: `tests/netrig/run.sh`.
+- [ ] The netns suite passes: `tests/netrig/run.sh`; so does
+      `tests/mdk-interop/run.sh`.
+- [ ] Builds of the commit run on our own devices (a server, the desktop
+      app, a phone) and are checked there before anything is pushed. The
+      apps' final builds, from the published crates, are checked the same
+      way before the apps are pushed.
 - [ ] All four repos' docs are checked against the code and describe the
       release (versions, features, commands, options, API), with no "not
       released yet" notes, before any of them is pushed. The apps' docs
@@ -69,9 +82,12 @@ Only once the crates are on crates.io:
    `nvpn-fips-core` at the noscat tag instead of the local path, as the
    comment there shows; with no `third_party/` left, remove the whole
    section.
-2. `cargo update -p noscat-client -p noscat-core -p nvpn-fips-core` (in
-   the dev container), build, and check `Cargo.lock` points the noscat
-   crates at crates.io and `nvpn-fips-core` at the noscat tag.
+2. `cargo fetch` (in the dev container; it updates `Cargo.lock` for the
+   new sources, while `cargo update -p nvpn-fips-core` fails because the
+   locked one no longer matches). Build with `--locked`, and check
+   `Cargo.lock` points the noscat crates at crates.io and
+   `nvpn-fips-core` at the noscat tag: an unused patch is only a warning,
+   and without it the app gets the unpatched FIPS.
 3. Check README and AGENTS still match the build.
 4. Commit, push, wait for CI, then `git tag v0.7.0 && git push origin
    v0.7.0`. The release workflow attaches `noscat-desktop` (Wayland) and
