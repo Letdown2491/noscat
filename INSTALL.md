@@ -101,15 +101,16 @@ the shell installer above picks it on FreeBSD.
 
 `cargo install noscat` still fails on the BSDs: two of the FIPS crates
 need small fixes that are waiting upstream
-(`docs/upstream/01-freebsd-build.md`). The release builds with those
-fixes applied; to build from a checkout the same way:
+(`docs/upstream/01-freebsd-build.md`). A checkout already carries the
+one for `nvpn-fips-core` (`third_party/`, see its README); the script
+below patches the other, `nvpn-mdns-sd`, as the release does:
 
 ```
 cargo build --release -p noscat $(packaging/bsd/patch-crates.sh)
 ```
 
-The script fetches the two crates, applies `packaging/bsd/patches/` and
-prints the cargo options that use the patched copies (it needs `patch`,
+The script fetches the crate, applies `packaging/bsd/patches/` and
+prints the cargo options that use the patched copy (it needs `patch`,
 which FreeBSD's base system has). OpenBSD and NetBSD do not build yet,
 even patched: the socket library behind LAN discovery does not support
 them (`docs/plan-0.7.0.md`). A FreeBSD port (and then pkgsrc-wip) is on the table if there is

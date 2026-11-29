@@ -43,9 +43,14 @@ Manual, from the release's assets:
 
 Only once the crates are on crates.io:
 
-1. Remove the `[patch.crates-io]` section from `Cargo.toml`.
-2. `cargo update -p noscat-client -p noscat-core` (in the dev container),
-   build, and check `Cargo.lock` now points at crates.io.
+1. In `Cargo.toml`'s `[patch.crates-io]`, remove the two noscat lines.
+   While noscat carries a patched FIPS (`third_party/` in noscat), point
+   `nvpn-fips-core` at the noscat tag instead of the local path, as the
+   comment there shows; with no `third_party/` left, remove the whole
+   section.
+2. `cargo update -p noscat-client -p noscat-core -p nvpn-fips-core` (in
+   the dev container), build, and check `Cargo.lock` points the noscat
+   crates at crates.io and `nvpn-fips-core` at the noscat tag.
 3. Remove the "noscat's main branch" notes from README and AGENTS.
 4. Commit, push, wait for CI, then `git tag v0.7.0 && git push origin
    v0.7.0`. The release workflow attaches `noscat-desktop` (Wayland) and
@@ -55,6 +60,9 @@ Only once the crates are on crates.io:
 
 1. `scripts/build-release.sh 0.7.0`: builds the published `noscat-ffi`
    optimized and a signed `app-release.apk` (needs `keystore.properties`).
+   From 0.8.0 the script patches `nvpn-fips-core` to noscat's copy at the
+   same tag (`third_party/` in noscat), so the noscat tag must be pushed
+   first.
 2. Remove the "built from a local noscat checkout" notes from README and
    AGENTS.
 3. Commit, push, `git tag v0.7.0 && git push origin v0.7.0`, and attach

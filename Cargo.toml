@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/noscat-core", "crates/noscat", "crates/noscat-client", "crates/noscat-ffi"]
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.7.1"
@@ -61,6 +62,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
+
+# FIPS with fixes not released upstream yet (third_party/README.md says
+# which, and when each copy goes). A path patch: every build of this
+# workspace uses it, and the apps' release builds patch to the same copy
+# at the noscat tag. Crates published from here still name the crates.io
+# version, so `cargo install noscat` gets the unpatched crate.
+[patch.crates-io]
+nvpn-fips-core = { path = "third_party/nvpn-fips-core" }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

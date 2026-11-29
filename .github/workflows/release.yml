@@ -9,8 +9,10 @@
 # - macOS (aarch64 + x86_64): unsigned tarballs; the publish job generates
 #   the Homebrew formula (noscat.rb) with real sha256s for the tap.
 # - Windows (x86_64): zip for Scoop and the winget manifests.
-# - FreeBSD (x86_64): a tarball built in a FreeBSD VM, with the FIPS crates
+# - FreeBSD (x86_64): a tarball built in a FreeBSD VM, with nvpn-mdns-sd
 #   patched (packaging/bsd/patch-crates.sh) until upstream builds there.
+# - Every binary builds against the workspace's patched nvpn-fips-core
+#   (third_party/README.md).
 # - The publish job also fills the AUR and winget templates
 #   (packaging/PKGBUILD, .SRCINFO, packaging/winget/) and attaches them.
 name: release

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Fetches the FIPS crates that do not build on the BSDs yet, applies
+# Fetches the FIPS crates that do not build on the BSDs yet (now only
+# nvpn-mdns-sd: nvpn-fips-core's fix lives in third_party/), applies
 # packaging/bsd/patches/ to them, and prints the cargo `--config` arguments
 # that use the patched copies (upstream draft: docs/upstream/01-freebsd-build.md).
 # Only BSD builds use this; every other platform builds pure crates.io code.

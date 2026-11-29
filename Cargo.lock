@@ -2941,8 +2941,6 @@ dependencies = [
 [[package]]
 name = "nvpn-fips-core"
 version = "0.4.124"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfdf586bc3a1f21f39bdcd7dea79c994afe005c54c2d87a23389ddfdc033ab63"
 dependencies = [
  "async-wsocket 0.13.2",
  "base64 0.22.1",
