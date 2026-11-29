@@ -133,7 +133,15 @@ expose target and the port forwards):
       on Android; Vite's host check and live reload through the proxy.
       Document the fallback where a browser does not resolve it.
       Tested by hand (2026-11-28) in Chrome, Firefox and Edge on desktop
-      and Chrome and Firefox on Android; Safari and Vite not yet.
+      and Chrome and Firefox on Android. Vite 8.4 with its default
+      settings (2026-11-29, two network namespaces, headless Chromium
+      158, as a quick expose and as a saved service): its host check
+      accepts our names, and live reload works through the proxy (JS and
+      CSS edits without a page reload, HTML edits with one). Found on the
+      way: Vite listened only on `::1`, which Noscat never tried, so it
+      got a 502. Noscat now tries `::1` when `127.0.0.1` fails or is slow.
+      Safari is untested and moved to 0.11.0, with the macOS app; the
+      README and man page say so, with `noscat forward` as the fallback.
 - [x] Netrig: a member's HTTP service through the proxy by name and by
       port, a WebSocket through it, a rename, an unknown name, and a
       request from another origin refused. (`run.sh island services`; the

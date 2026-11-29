@@ -450,8 +450,9 @@ then raw bytes both ways until either side finishes
 ```
 
 Port `0` is the member's default service, whatever it chose to expose.
-Any other port is `127.0.0.1:<port>` on the member and is refused unless
-the member serves that port (one of its services, see Services).
+Any other port is that port on the member's loopback (`127.0.0.1`, or
+`::1` when nothing answers there) and is refused unless the member serves
+that port (one of its services, see Services).
 Receivers MUST NOT bridge to ports they did not explicitly serve.
 
 ### Terminal (tag 4)

@@ -269,6 +269,11 @@ service is forwarded instead:
 noscat forward <npub> --port 15432 --remote-port 5432
 ```
 
+Safari has not been tested with `*.localhost` URLs. Where a browser does
+not open one, forward the service the same way (`--port 13000
+--remote-port 3000` for grafana above) and open `http://localhost:13000`.
+A site that depends on its address may behave differently there.
+
 Who may connect is the member's services access group (`noscat access`).
 The proxy refuses requests from other web sites; other users of the same
 machine can reach it, as they can a forward.

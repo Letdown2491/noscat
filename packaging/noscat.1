@@ -80,8 +80,9 @@ while setting devices up and turn it off afterwards.
 .TP
 .BI "expose add " "name port" " \fR[\fB\-\-tcp\fR]"
 Save a service: members see it by name and may connect to
-.RI 127.0.0.1: port
-here, as the services access group allows (see
+.I port
+on this device's loopback (127.0.0.1, or ::1 when nothing answers there),
+as the services access group allows (see
 .BR access ).
 The name is lowercase letters, digits and
 .BR \- ,
@@ -102,6 +103,12 @@ Stop offering a saved service.
 A quick expose: offer a local port (a dev server), named by its number,
 until Ctrl-C. Members open it at
 .RI http:// port . device .localhost:7080.
+Safari has not been tested with these URLs. Where a browser does not open
+one, use
+.B forward
+with
+.B \-\-remote\-port
+and open http://localhost: and the local port.
 .TP
 .B serve
 Netcat listen: bridge the first member stream to stdio.

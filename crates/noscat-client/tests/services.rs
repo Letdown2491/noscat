@@ -25,7 +25,10 @@ fn tmp(tag: &str) -> PathBuf {
 /// A keep-alive HTTP server on loopback that answers every request with
 /// `<tag> <method> <path> host=<Host it got>`.
 fn http_server(tag: &'static str) -> u16 {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    http_server_on(TcpListener::bind("127.0.0.1:0").unwrap(), tag)
+}
+
+fn http_server_on(l: TcpListener, tag: &'static str) -> u16 {
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
@@ -248,6 +251,28 @@ fn a_members_web_service_opens_through_the_proxy() {
     assert_eq!(dev_url, format!("http://{dev}.alpha-two.localhost:{proxy}"));
     let (code, _, body) = get(proxy, url_host(&dev_url), "");
     assert_eq!((code, body.starts_with("dev GET /page")), (200, true));
+
+    // A server that listens only on ::1 (Vite's default on many systems),
+    // from another member and on its own device. Skipped without IPv6, or
+    // where its port is taken on 127.0.0.1.
+    let v6 = TcpListener::bind("[::1]:0").ok().filter(|l| {
+        TcpListener::bind(("127.0.0.1", l.local_addr().unwrap().port())).is_ok()
+    });
+    if let Some(l) = v6 {
+        let six = http_server_on(l, "six");
+        host.serve_port(six, true);
+        wait_for("the ::1 service", || {
+            viewer.mesh_services().iter().any(|m| m.service.name == six.to_string()).then_some(())
+        });
+        // A device's name is no label on its own proxy (it lists its
+        // services at http://localhost:<port>); its npub always is.
+        for (c, device) in [(&viewer, "alpha-two"), (&host, host.npub())] {
+            let port = c.proxy_port().unwrap();
+            let (code, _, body) = get(port, &format!("{six}.{device}.localhost:{port}"), "");
+            assert_eq!((code, body.starts_with("six GET /page")), (200, true), "{body}");
+        }
+        host.serve_port(six, false);
+    }
 
     // Gone once removed.
     assert!(host.remove_service("site").unwrap());
