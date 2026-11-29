@@ -79,6 +79,40 @@ where
     }
 }
 
+/// A relay on a runtime of its own, so stopping it ends every connection:
+/// `LocalRelay::shutdown` only wakes the connection tasks waiting at that
+/// moment, and one busy with a message keeps serving.
+struct StoppableRelay {
+    url: String,
+    stop: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+impl StoppableRelay {
+    fn start(builder: RelayBuilder) -> Self {
+        let (url_tx, url_rx) = std::sync::mpsc::channel();
+        let (stop, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Runtime::new().unwrap();
+            let relay = rt.block_on(async {
+                let relay = LocalRelay::new(builder);
+                relay.run().await.unwrap();
+                relay
+            });
+            url_tx.send(rt.block_on(relay.url()).to_string()).unwrap();
+            let _ = stop_rx.recv();
+            drop(relay);
+            rt.shutdown_timeout(Duration::from_secs(1));
+        });
+        Self { url: url_rx.recv().unwrap(), stop, thread }
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        tokio::task::spawn_blocking(move || self.thread.join().unwrap()).await.unwrap();
+    }
+}
+
 async fn invite_and_join(admin: &Device, joiner: &Device) {
     invite_and_join_via(admin, joiner, &[]).await;
 }
@@ -89,7 +123,7 @@ async fn invite_and_join_via(admin: &Device, joiner: &Device, relays: &[String])
     let j = joiner.clone();
     let inviter = admin.device();
     let relays = relays.to_vec();
-    let waiting = tokio::spawn(async move { j.join(inviter, &relays, T).await });
+    let mut waiting = tokio::spawn(async move { j.join(inviter, &relays, T).await });
     // The joiner asks the inviter (the QR it scanned) to invite it.
     let asked = tokio::time::timeout(T, async {
         loop {
@@ -99,9 +133,12 @@ async fn invite_and_join_via(admin: &Device, joiner: &Device, relays: &[String])
                 }
             }
         }
-    })
-    .await;
-    assert!(asked.is_ok(), "no join request from the joiner");
+    });
+    tokio::select! {
+        biased;
+        asked = asked => assert!(asked.is_ok(), "no join request from the joiner"),
+        r = &mut waiting => panic!("join ended before the invitation: {r:?}"),
+    }
     admin.invite(joiner.device()).await.unwrap();
     waiting.await.unwrap().unwrap();
 }
@@ -226,6 +263,29 @@ async fn state_survives_a_restart() {
     for n in [&na, &nb, &nc] {
         let _ = std::fs::remove_dir_all(&n.dir);
     }
+}
+
+/// Key packages published at the same moment (at start and by `join`) all
+/// reach the relay in the order they were signed: it refuses one older
+/// than the one it has, which made `join` fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn key_packages_published_together_are_all_accepted() {
+    logs();
+    let relay = LocalRelay::new(RelayBuilder::default());
+    relay.run().await.unwrap();
+    let url = relay.url().await.to_string();
+    let n = node("kp");
+    let d = start(&n, "alpha", &url, &[&n]).await;
+    let mut all = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        let d = d.clone();
+        all.spawn(async move { d.publish_key_package().await });
+    }
+    while let Some(r) = all.join_next().await {
+        r.unwrap().unwrap();
+    }
+    d.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
 }
 
 /// A mesh moves to its own relay and goes private: its devices log in
@@ -571,9 +631,8 @@ async fn a_member_that_lost_its_state_is_readmitted() {
 async fn a_member_that_fell_behind_is_readmitted() {
     logs();
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let relay = LocalRelay::new(RelayBuilder::default().port(port));
-    relay.run().await.unwrap();
-    let url = relay.url().await.to_string();
+    let relay = StoppableRelay::start(RelayBuilder::default().port(port));
+    let url = relay.url.clone();
     let (na, nb, nc) = (node("fa"), node("fb"), node("fc"));
     let all = [&na, &nb, &nc];
     let a = start(&na, "alpha", &url, &all).await;
@@ -585,7 +644,7 @@ async fn a_member_that_fell_behind_is_readmitted() {
     // While b is away, c joins; then the relay forgets it all.
     let c = start(&nc, "charlie", &url, &all).await;
     invite_and_join(&a, &c).await;
-    relay.shutdown();
+    relay.stop().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let relay = LocalRelay::new(RelayBuilder::default().port(port));
     relay.run().await.unwrap();
@@ -616,32 +675,15 @@ async fn a_member_that_fell_behind_is_readmitted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_island_cannot_change_membership() {
     logs();
-    // The relay runs on a runtime of its own, so stopping it ends every
-    // connection: `LocalRelay::shutdown` only wakes the connection tasks
-    // waiting at that moment, and one busy with a message keeps serving.
-    let (url_tx, url_rx) = std::sync::mpsc::channel();
-    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
-    let relay_thread = std::thread::spawn(move || {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let relay = rt.block_on(async {
-            let relay = LocalRelay::new(RelayBuilder::default());
-            relay.run().await.unwrap();
-            relay
-        });
-        url_tx.send(rt.block_on(relay.url()).to_string()).unwrap();
-        let _ = stop_rx.recv();
-        drop(relay);
-        rt.shutdown_timeout(Duration::from_secs(1));
-    });
-    let url = url_rx.recv().unwrap();
+    let relay = StoppableRelay::start(RelayBuilder::default());
+    let url = relay.url.clone();
     let (na, nb, nx) = (node("ia"), node("ib"), node("ix"));
     let all = [&na, &nb, &nx];
     let a = start(&na, "alpha", &url, &all).await;
     let b = start(&nb, "bravo", &url, &all).await;
     a.create("home").await.unwrap();
     invite_and_join(&a, &b).await;
-    stop_tx.send(()).unwrap();
-    tokio::task::spawn_blocking(move || relay_thread.join().unwrap()).await.unwrap();
+    relay.stop().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let t0 = std::time::Instant::now();
