@@ -17,3 +17,8 @@ sha2 = "0.10"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The relays of the island scenarios (src/bin/relay.rs).
 nostr-relay-builder = "0.44"
+
+# The FIPS the workspace ships (its [patch.crates-io]; a standalone crate
+# does not inherit it).
+[patch.crates-io]
+nvpn-fips-core = { path = "../../../third_party/nvpn-fips-core" }

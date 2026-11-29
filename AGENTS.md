@@ -33,7 +33,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
    - Unix-only APIs (file modes, symlinks, signals, fork) need a documented
      Windows/BSD fallback or a graceful degradation.
    - FreeBSD builds and tests in a CI VM with the FIPS crates patched
-     (`packaging/bsd/patch-crates.sh`); OpenBSD and NetBSD do not build
+     (`packaging/bsd/patch-crates.sh`, plus `third_party/`); OpenBSD and NetBSD do not build
      yet (`socket-pktinfo`, under FIPS's mDNS).
      Keep dependencies portable and avoid Linux-only crates (io_uring,
      procfs) unless gated.
@@ -117,6 +117,11 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   `docs/private-mesh.md`: a change to one updates the other in the same
   commit. A change to commands, install methods or the apps' features
   checks `site/index.html` too.
+- `third_party/`: dependencies carrying fixes upstream has not released
+  (now `nvpn-fips-core`: the hole punch fix and the BSD build fix); the
+  workspace's `[patch.crates-io]` uses them, and so do the apps' release
+  builds at the noscat tag. Its README lists each patch and when the copy
+  goes; never edit a copy without adding the change to that list.
 - `containers/noscat-dev.containerfile`: the dev image (Rust plus the
   libdbus and libclang the FIPS crates need on glibc).
 - `docs/plan-0.6.0.md`: shipped: access and privacy: access
