@@ -4,6 +4,10 @@
 //! command on the same directory goes through that process's control
 //! channel (`control.rs`), or starts the device itself when none runs.
 
+// First: its macros replace std's in every module after it.
+#[macro_use]
+mod output;
+
 mod clipboard;
 mod control;
 mod service;
@@ -862,7 +866,9 @@ fn main() -> Result<()> {
     let d = &cli.device;
     match cli.command {
         Command::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "noscat", &mut std::io::stdout());
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "noscat", &mut script);
+            output::raw(&script);
         }
         Command::Keygen { show_secret } => {
             let id = noscat_core::Identity::generate();

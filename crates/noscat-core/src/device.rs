@@ -18,7 +18,7 @@
 //! package), [`Device::join`] waits for an invitation from a named device,
 //! [`Device::remove`] and [`Device::leave`] shrink the mesh.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -466,6 +466,54 @@ fn reached_no_relay(e: &DeviceError) -> bool {
             let err = part.rsplit_once(": ").map_or(part, |(_, e)| e);
             unconnected(err) || err.to_lowercase().contains("timeout") || err.to_lowercase().contains("timed out")
         })
+}
+
+/// Most events [`FetchedFirst`] remembers, the newest seen staying.
+const FETCHED_FIRST_KEEP: usize = 8192;
+
+/// Which events the live subscriptions still owe this device.
+///
+/// nostr-sdk announces an event (`ClientNotification::Event`) only the
+/// first time any subscription brings it. A fetch's subscription stays
+/// open for a moment after its stored events, when the fetch has returned:
+/// an event that came in then was announced there, in no fetch's result,
+/// and the live subscription's copy was never announced. A commit lost
+/// that way left the device on the old epoch. Every copy still comes as a
+/// `Message`, so an event first announced on a fetch is taken, once, from
+/// the live subscription.
+#[derive(Default)]
+struct FetchedFirst {
+    ids: HashSet<EventId>,
+    order: VecDeque<EventId>,
+}
+
+impl FetchedFirst {
+    fn live(sub: &str) -> bool {
+        sub == SUB_GROUP || sub == SUB_INBOX
+    }
+
+    /// An event announced for the first time: whether to handle it now.
+    fn first(&mut self, sub: &str, event: &Event) -> bool {
+        if Self::live(sub) {
+            return true;
+        }
+        let ours = event.kind == Kind::Custom(GROUP_KIND) || event.kind == Kind::GiftWrap;
+        if ours && self.ids.insert(event.id) {
+            self.order.push_back(event.id);
+            while self.order.len() > FETCHED_FIRST_KEEP {
+                if let Some(old) = self.order.pop_front() {
+                    self.ids.remove(&old);
+                }
+            }
+        }
+        false
+    }
+
+    /// Any copy of an event (the first one too, after [`Self::first`]):
+    /// whether it is the live copy of one first announced on a fetch.
+    fn copy(&mut self, sub: &str, id: &EventId) -> bool {
+        Self::live(sub) && self.ids.remove(id)
+    }
 }
 
 /// Normal form of a relay URL for comparisons (nostr-sdk adds a slash).
@@ -1360,13 +1408,14 @@ impl Device {
         });
         self.keep(h);
         let h = tokio::spawn(async move {
+            let mut fetched = FetchedFirst::default();
             while let Some(n) = notes.next().await {
                 match n {
                     // Live events only: a fetch's results (catch-up pages,
                     // NIP-77's missing events) come here too, and catch_up
                     // already processes them, in order.
                     ClientNotification::Event { relay_url, subscription_id, event }
-                        if subscription_id.as_str() == SUB_GROUP || subscription_id.as_str() == SUB_INBOX =>
+                        if fetched.first(subscription_id.as_str(), &event) =>
                     {
                         // This relay's subscriptions work: a later refusal
                         // from it starts its backoff over.
@@ -1377,16 +1426,38 @@ impl Device {
                             tracing::debug!("event queue full, one event left to catch-up");
                         }
                     }
-                    ClientNotification::Message { relay_url, message } => {
-                        if let RelayMessage::Closed { subscription_id, message } = *message {
+                    ClientNotification::Message { relay_url, message } => match *message {
+                        RelayMessage::Closed { subscription_id, message } => {
                             dev.on_closed(relay_url.as_str(), subscription_id.as_str(), &message);
                         }
-                    }
+                        RelayMessage::Event { subscription_id, event }
+                            if fetched.copy(subscription_id.as_str(), &event.id) && !dev.caught_up_past(&event) =>
+                        {
+                            if tx.try_send(Box::new(event.into_owned())).is_err() {
+                                tracing::debug!("event queue full, one event left to catch-up");
+                            }
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }
         });
         self.keep(h);
+    }
+
+    /// Whether this device is done with a group event: it handled it, or
+    /// it is so far behind the sync point that a catch-up did. A relay
+    /// that reconnects replays its live subscription from where it began,
+    /// and an event from an epoch whose key is gone would count as one
+    /// this device cannot open (see [`MeshGroup::behind`]).
+    fn caught_up_past(&self, event: &Event) -> bool {
+        if event.kind != Kind::Custom(GROUP_KIND) {
+            return false;
+        }
+        let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        s.items.contains_key(&event.id.to_hex())
+            || event.created_at.as_secs() < s.since.saturating_sub(RESUME_OVERLAP_SECS)
     }
 
     /// A relay this device logs in to closed one of its subscriptions.
@@ -2420,6 +2491,80 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
+    /// nostr-sdk announces an event once, on whichever subscription brings
+    /// it first. One a fetch brought first must still be handled when the
+    /// live subscription brings it, and only once.
+    #[tokio::test]
+    async fn an_event_first_seen_on_a_fetch_is_taken_from_the_live_subscription() {
+        use super::*;
+        use futures_util::FutureExt as _;
+        use nostr::prelude::{EventBuilder, FinalizeEvent as _, Keys};
+        use nostr_relay_builder::prelude::{LocalRelay, RelayBuilder};
+
+        let relay = LocalRelay::new(RelayBuilder::default());
+        relay.run().await.unwrap();
+        let url = relay.url().await.to_string();
+        let connect = || async {
+            let c = Client::default();
+            c.add_relay(url.as_str()).await.unwrap();
+            c.connect().await;
+            c
+        };
+        let (sender, client) = (connect().await, connect().await);
+        let event = EventBuilder::new(Kind::Custom(GROUP_KIND), "commit").finalize(&Keys::generate()).unwrap();
+        let mut sent = false;
+        for _ in 0..50 {
+            if sender.send_event(&event).await.is_ok_and(|o| !o.success.is_empty()) {
+                sent = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(sent, "the relay did not take the event");
+
+        let mut notes = client.notifications();
+        let filter = Filter::new().kind(Kind::Custom(GROUP_KIND));
+        let mut got = 0;
+        for _ in 0..50 {
+            got = client.fetch_events(filter.clone()).timeout(Duration::from_secs(5)).await.map_or(0, |e| e.len());
+            if got == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(got, 1, "the fetch did not bring the event");
+        // Twice: as after a reconnect, which sends the subscription again
+        // (nostr-sdk refuses an id in use, so it is closed in between).
+        let id = SubscriptionId::new(SUB_GROUP);
+        for _ in 0..2 {
+            let _ = client.unsubscribe(&id).await;
+            let out = client.subscribe(filter.clone()).with_id(id.clone()).await.unwrap();
+            assert!(out.failed.is_empty(), "{:?}", out.failed);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        let mut fetched = FetchedFirst::default();
+        let (mut live_announced, mut live_copies, mut taken) = (0, 0, 0);
+        while let Some(Some(n)) = notes.next().now_or_never() {
+            match n {
+                ClientNotification::Event { subscription_id, event, .. } => {
+                    live_announced += usize::from(FetchedFirst::live(subscription_id.as_str()));
+                    taken += usize::from(fetched.first(subscription_id.as_str(), &event));
+                }
+                ClientNotification::Message { message, .. } => {
+                    if let RelayMessage::Event { subscription_id, event } = *message {
+                        live_copies += usize::from(FetchedFirst::live(subscription_id.as_str()));
+                        taken += usize::from(fetched.copy(subscription_id.as_str(), &event.id));
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(live_announced, 0, "nostr-sdk now announces live copies: FetchedFirst may be needless");
+        assert_eq!(live_copies, 2);
+        assert_eq!(taken, 1);
+    }
+
     #[test]
     fn readmission_waits_for_a_quiet_member() {
         use super::{MEMBER_QUIET_SECS, readmission_wanted};

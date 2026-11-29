@@ -72,6 +72,37 @@ fn id(dir: &Path) -> String {
     String::from_utf8_lossy(&out.stdout).lines().last().unwrap().trim().to_string()
 }
 
+/// A command whose reader is gone before it writes (as after `| head -1`)
+/// drops its output instead of panicking, on stdout and on stderr (where
+/// `id` prints its QR code).
+#[test]
+fn a_closed_pipe_is_no_panic() {
+    let dir = tmp("pipe");
+    id(&dir);
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    };
+    let cmd = |args: &[&str]| {
+        let mut c = Command::new(BIN);
+        c.arg("--dir").arg(&dir);
+        c.args(["--relay", "ws://127.0.0.1:9", "--listen", &free_udp().to_string(), "--no-lan", "--stun", "stun:127.0.0.1:9"]);
+        c.args(args).env_remove("NOSCAT_IDENTITY");
+        c
+    };
+    for args in [&["id"][..], &["completions", "bash"], &["mesh", "members"]] {
+        let out = cmd(args).stdout(closed()).stderr(Stdio::piped()).spawn().unwrap().wait_with_output().unwrap();
+        // A panic in a task can leave the exit status at 0.
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && !err.contains("panicked"), "{args:?}: {}\n{err}", out.status);
+    }
+    let out = cmd(&["id"]).stdout(Stdio::piped()).stderr(closed()).spawn().unwrap().wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr closed: {}", out.status);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("npub1"), "stdout still works");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn echo() -> SocketAddr {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
