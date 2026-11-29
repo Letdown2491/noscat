@@ -262,8 +262,8 @@ misses events when one second holds more than a page.
 
 ## Release
 
-- [ ] Docs in all three repos (README, API, man page, nip-noscat for the
+- [x] Docs in all three repos (README, API, man page, nip-noscat for the
       advert's services field and the rejoin request, CONTEXT terms), CI
       green, netns suite.
-- [ ] noscat-relay with NIP-77 in the same lockstep.
-- [ ] Lockstep 0.8.0 per `docs/releasing.md`.
+- [x] noscat-relay with NIP-77 in the same lockstep (0.4.0).
+- [x] Lockstep 0.8.0 per `docs/releasing.md` (released 2026-11-29).

@@ -18,6 +18,12 @@ what happens from the tag on, in order.
       (`tests/mdk-interop`, `tests/netrig/node` and noscat-desktop have
       their own), and raise its minimum in `Cargo.toml` when a fix
       matters: the published crates should not allow the old version.
+      noscat-desktop needs its own check, again on its final `Cargo.lock`
+      (step 2): its CI only runs `cargo build`, which says nothing about
+      withdrawn packages already in the lock file. Look up every
+      crates.io package in it in the crates.io index
+      (`https://index.crates.io/`, the `yanked` field), and check that
+      the lookup reports a version known to be withdrawn (nostr 0.45.7).
 - [ ] noscat-desktop builds here (both Linux variants) against this
       noscat checkout. Do not push it yet: until step 2 it builds from
       `../noscat`, which its CI does not have.
@@ -87,7 +93,8 @@ Only once the crates are on crates.io:
    locked one no longer matches). Build with `--locked`, and check
    `Cargo.lock` points the noscat crates at crates.io and
    `nvpn-fips-core` at the noscat tag: an unused patch is only a warning,
-   and without it the app gets the unpatched FIPS.
+   and without it the app gets the unpatched FIPS. Check the final lock
+   file for withdrawn packages too (see Before tagging).
 3. Check README and AGENTS still match the build.
 4. Commit, push, wait for CI, then `git tag v0.7.0 && git push origin
    v0.7.0`. The release workflow attaches `noscat-desktop` (Wayland) and
