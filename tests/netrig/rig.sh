@@ -12,7 +12,10 @@
 #                 work, and the scenario also requires a verified transfer
 #
 # env: QUIC_WAIT_DIRECT=yes (hold the transfer until A has a direct link
-#      to B), TERM_TEST=yes (A opens a terminal on B, an echo host: 200
+#      to B), QUIC_FIRST=yes (A and B never probe each other first; needs
+#      quic_mib and C. Instead of their pings, the scenario then requires
+#      the transfer, with the connection made in under QUIC_FIRST_MS,
+#      default 3000), TERM_TEST=yes (A opens a terminal on B, an echo host: 200
 #      timed keystrokes, a 4 MiB burst, the exit status; the scenario then
 #      requires it, with the 95th percentile echo under TERM_P95_MS,
 #      default 1000), RUST_LOG, DUMP=<A|B|C> (print that node's log),
@@ -137,7 +140,7 @@ run() { # ns name peers [public] [quic_to] [term_to] [term_host]
   case "$2" in A) clock=${A_CLOCK:-} ;; B) clock=${B_CLOCK:-} ;; esac
   # shellcheck disable=SC2086
   ns "$1" setpriv --reuid 65534 --regid 65534 --clear-groups --inh-caps=-all \
-    env QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-no}" PUBLIC="${4:-no}" QUIC_TO="${5:-}" QUIC_MIB="${QUIC_MIB:-16}" NAME="$2" PEERS="$3" SHARED=/shared \
+    env QUIC_FIRST="${QUIC_FIRST:-no}" QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-no}" PUBLIC="${4:-no}" QUIC_TO="${5:-}" QUIC_MIB="${QUIC_MIB:-16}" NAME="$2" PEERS="$3" SHARED=/shared \
         TERM_TO="${6:-}" TERM_HOST="${7:-no}" \
         STUN=stun:37.120.10.3:3478 DURATION_SECS="$DUR" HOME=/tmp \
         RUST_LOG="${RUST_LOG:-warn}" \
@@ -173,6 +176,15 @@ if [ "${TERM_TEST:-}" = yes ]; then
     echo "FAIL ($line)"
     exit 1
   fi
+fi
+if [ "${QUIC_FIRST:-}" = yes ]; then
+  ms=$(sed -n 's/^RESULT quic A->B .* ok .*handshake_ms=\([0-9]*\).*/\1/p' /logs/A.log)
+  if [ -z "$ms" ] || [ "$ms" -ge "${QUIC_FIRST_MS:-3000}" ]; then
+    echo "FAIL (first QUIC connection took ${ms:-unknown} ms)"
+    exit 1
+  fi
+  echo "PASS"
+  exit 0
 fi
 ab=$(grep -h 'RESULT A->B' /logs/A.log | sed 's/.*=//')
 ba=$(grep -h 'RESULT B->A' /logs/B.log | sed 's/.*=//')
