@@ -70,7 +70,8 @@ mesh. `join()` alone switches to the code's relays only when it is called,
 after the device has already published at start.
 
 `set_storage_key(Option<[u8; 32]>)` seals the device's secret files
-(`identity.nsec`, `mesh-state.json`, `mesh-history.json`) at rest with XChaCha20-Poly1305 from
+(`identity.nsec`, `mesh-state.json`, `mesh-history.json`, `access.json`,
+`services.json`, `url-names.json`) at rest with XChaCha20-Poly1305 from
 then on; plain files migrate on their next write. It is process-wide:
 call it once at start, before any client or device-directory helper. The
 apps keep the key in the platform keystore (Android Keystore, the desktop
@@ -130,7 +131,7 @@ Mesh:
 | `pairing_uri()` | `String` | What the pairing QR shows: `noscat:<npub>`, plus `?relay=` for each of a private mesh's relays. |
 | `remove(target)` | `()` | Remove a member. Every member is an admin and may do this. Fails with "no relay reachable ..." when none of the mesh's relays is (see `invite`); so do `leave`, `set_mesh_relays`, `set_private` and `set_mesh_stun`, which commit too (new in 0.8.0). |
 | `leave(timeout)` | `()` | Leave; waits for another member to commit it. With none in time it forgets the mesh locally anyway: the request stays on the relays and the next member to come online completes it. The last member just forgets the mesh. When there is nothing to leave, the error message contains "this device is not in a mesh". |
-| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state, services`. `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: a join request from that device readmits it, so offer to join again from there). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
+| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state, services`. `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: a join request from that device readmits it, so offer to join again from there). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s; a member it cannot reach is dialed less and less often, down to every 10 minutes, until a dial succeeds or it goes offline), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
 | `member_age_secs(npub)` / `member_online(npub)` | `Option<u64>` / `bool` | Presence from adverts (sent every 2 minutes, fresh for 10). |
 | `join_requests()` | `Vec<JoinRequest>` | `npub, name, age_secs`: devices that asked to join in the last 15 minutes and are not members yet, oldest first. Read from the relays, so a process started after the request (a CLI next to a service) sees it too; the `JoinRequest` event is the live signal. Invite one with `invite(npub)`. Not in the FFI (the apps use the event). |
 | `network_changed()` | `()` | Re-check paths after a network switch. Apps call it when the platform reports a new default network (Wi-Fi to cellular and back): without it, paths through the old address take minutes to time out. |
@@ -203,7 +204,8 @@ Sending:
 Services (new in 0.8.0, #21). A service is a port on this device's
 loopback with a name; members see it in this device's adverts and reach
 it by port number, as the services access group allows. The proxy, which
-`up` and `expose` start (never one-shot commands), serves members' web
+`up()` and `expose()` start (not `serve_port()`, so not the CLI's
+`noscat expose <port>` on its own), serves members' web
 services to this machine's browsers at `*.localhost` URLs.
 
 | Method | Returns | Contract |
@@ -216,8 +218,10 @@ services to this machine's browsers at `*.localhost` URLs.
 
 The proxy routes each connection by the `Host` of its first request and
 passes `Host` on unchanged. It refuses any request (every one on a
-connection, not only the first) whose `Origin` or `Referer` is not a
-`*.localhost` URL, so web sites cannot reach members' services; other
+connection, not only the first) from another origin (by `Sec-Fetch-Site`,
+`Origin` and `Referer`), other `*.localhost` origins included, except a
+link followed from a `*.localhost` page (never in a frame). So neither web
+sites nor other members' services can send requests to a service; other
 users of the machine can, as with a forward. An unknown name gets a page
 listing the services; a device's old URL name redirects to its new one
 for 30 days after a rename.
@@ -314,7 +318,7 @@ same `mesh_dir`), and otherwise run the device just for the call.
   dir's `identity.nsec`; apps should do that rather than read the file,
   which is sealed under a storage key.
   `listen_port` None = any free port.
-- `MeshMember { npub, name?, last_seen_secs?, online, admin, this_device, reachable, connected, control, state }` (see `members()`).
+- `MeshMember { npub, name?, last_seen_secs?, online, admin, this_device, reachable, connected, control, state, services }` (see `members()`).
   Every device is an admin. `state` is the UniFFI enum `MemberState`
   (`Active`, `Pending`, `NeverJoined`), new in 0.7.0.
 - `ForwardInfo { id, target, local }` (`local` as a string, e.g.

@@ -95,7 +95,8 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   device (`Client::start` locks the state directory); `control.rs` is the
   loopback channel every other command on that directory goes through
   (unrelated to the control access group); `shell.rs` is `noscat shell`,
-  the raw-mode terminal on a member.
+  the raw-mode terminal on a member; `output.rs` replaces `println!` and
+  `eprintln!` so a closed pipe is ignored (use those, not `std`'s).
   `tests/cli.rs` drives the real binary. The man page
   (`packaging/noscat.1`) is written by hand: a change to commands, flags or
   defaults updates it, README's CLI section and the `--help` text together.

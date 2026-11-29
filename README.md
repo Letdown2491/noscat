@@ -1,93 +1,131 @@
 # Noscat
 
-*like netcat, but over your own device mesh: npub-addressed, end-to-end encrypted, no root, no accounts.*
+*Like netcat, but over your own device mesh: end-to-end encrypted, no root, no accounts.*
 
-Noscat joins your devices into a private mesh. Each device has its own
-self-generated Nostr identity (a keypair: no email, no phone number, no
-account). Membership is a [Marmot](https://github.com/marmot-protocol)
-group (MLS, the IETF group-encryption standard) carried by Nostr relays,
-so every member can verify who is in the mesh and any member can manage
-it. Data goes device to device over [FIPS](https://github.com/jmcorgan/fips),
-an end-to-end encrypted overlay keyed by those same identities, with
-QUIC streams on top. Relays never see who is in a mesh, names,
-addresses or data.
+Noscat joins your devices (a laptop, a server, a Raspberry Pi, a phone)
+into one private mesh, wherever they are. Then you can:
+
+- **send files** that resume if interrupted and are checked on arrival,
+- **open a member's web services in your browser**, at addresses like
+  `http://grafana.home-server.localhost:7080`, with no DNS or certificates,
+- **forward ports** (SSH, a database) and pipe data, netcat style,
+- **open a shell** on a member that allows it,
+- **chat and share your clipboard** between devices.
+
+[Website](https://nos.cat) ·
+[Install](#install) ·
+[Quick start](#quick-start) ·
+[Apps](#apps) ·
+[Private mesh guide](https://nos.cat/private-mesh.html) ·
+[Using the CLI](#using-the-cli) ·
+[Protocol](docs/nip-noscat.md)
+
+## How it works
+
+Each device makes its own Nostr keypair, and its npub is its address: no
+email, phone number or account. Two separate layers do the rest:
+
+- **Membership** is a [Marmot](https://github.com/marmot-protocol) group
+  (MLS, the IETF group-encryption standard) carried by Nostr relays.
+  Every member can check who is in the mesh, and any member can manage it.
+- **Data** goes device to device over
+  [FIPS](https://github.com/jmcorgan/fips), an end-to-end encrypted
+  overlay keyed by the same identities, with QUIC streams on top. When two
+  devices cannot connect directly, a reachable member passes their traffic
+  on without being able to read it.
+
+Relays never see who is in a mesh, device names, addresses or data. They
+do see the traffic itself: which keys publish key packages and receive
+invitations, and when. Your own [members-only relay](#relays) keeps that
+off other people's servers.
 
 Think Tailscale, but:
 
-- the control plane is not a company: it is Marmot over any Nostr relays,
-  so anyone can interoperate or self-host every piece (a White Noise
-  account can even be invited into a mesh),
+- no company runs the control plane: it is Marmot over any Nostr relays,
+  and you can host every piece yourself (a White Noise account can even be
+  invited into a mesh),
 - there is no coordinator and no single owner: lose any device and the
-  mesh carries on,
+  mesh carries on, as long as one that others can reach remains,
 - everything runs in userspace on Linux, macOS, Windows, FreeBSD and
-  Android; no root, no kernel module,
+  Android: no root, no kernel module,
 - it is written in Rust.
-
-The noscat-specific protocol is specified in [`docs/nip-noscat.md`](docs/nip-noscat.md).
 
 ## Install
 
-Noscat is a single binary, packaged for every major platform (the Linux
-packages are static, with no dependencies): Linux (x86_64 and aarch64: deb, rpm, apk, and a live pacman
-repository), macOS (Intel and Apple Silicon, via Homebrew with prebuilt
-bottles), Windows (Scoop and winget, winget in community review), and
-FreeBSD (a release tarball). Nix and cargo cover everything else
-(`cargo install` on the BSDs waits on an upstream fix; INSTALL says how to
-build there).
-
-**All installation options: [`INSTALL.md`](INSTALL.md)**
-
-The two most people want:
-
-Linux and macOS, into `~/.local/bin`:
+On Linux, macOS and FreeBSD (x86_64), into `~/.local/bin`:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/Letdown2491/noscat/main/packaging/install.sh | sh
 ```
 
-or Homebrew, on macOS and Linux:
+With Homebrew, on macOS and Linux:
 
 ```
 brew install Letdown2491/tap/noscat
 ```
 
+On Windows, with Scoop:
+
+```
+scoop bucket add letdown2491 https://github.com/Letdown2491/scoop-bucket
+scoop install noscat
+```
+
+**[`INSTALL.md`](INSTALL.md) has every option**: deb, rpm and apk packages,
+the pacman repository, Nix, cargo, and building on FreeBSD. The Linux
+packages are static, with no dependencies, for x86_64 and aarch64.
+
 Every package ships shell completions (`noscat completions <bash|zsh|fish|powershell|elvish>`)
 and a man page.
 
-## Clients
+## Quick start
 
-The CLI is not the only way to use Noscat: the same protocol crate powers
-native GUI clients:
+This uses public relays. For a mesh on your own server, follow the
+[private mesh guide](https://nos.cat/private-mesh.html) instead.
 
-- **[noscat-android](https://github.com/Letdown2491/noscat-android)**: native
-  Kotlin (Compose) app over a Rust UniFFI bridge: chat, file send/receive,
-  members' services in the browser, port forwards, clipboard sharing,
-  terminals on the mesh's computers, and joining a mesh by scanning a
-  member's QR.
-- **[noscat-desktop](https://github.com/Letdown2491/noscat-desktop)**: pure
-  Rust desktop app (GPUI), embedding `noscat-client` directly with no FFI
-  layer: feature parity with the Android client plus offering this
-  device's own services and hosting terminals for other members.
+1. On a device others can reach from the internet (a server, or one with
+   UDP 41641 forwarded to it), create the mesh and leave it running:
 
-Neither app can create a mesh yet: a CLI device creates it. Once in, the
-apps approve join requests like any member (Devices tab).
+   ```
+   noscat mesh create home
+   noscat up --reachable
+   ```
 
-Both repos contain no protocol code; the wire format lives in this
-workspace and is specified in the draft NIP above, so the clients are
-interoperable by construction.
+2. `up` prints a pairing code. On another device:
 
-## Status
+   ```
+   noscat mesh join <pairing code>
+   ```
 
-Version 0.8.0. The design decisions are in [`docs/adr/`](docs/adr/).
+3. The first device prints an `invite npub1...` line. Check that the npub
+   matches the one on the new device, then type that line. The new device
+   is in.
 
-- `crates/noscat-core`: the library: `dataplane` (FIPS), `streams` (QUIC
-  over FIPS), `marmot` (the mesh group), `device` (the runtime tying them
-  to relays), `apps` (file transfer, text, TCP forwarding).
-- `crates/noscat-client`: the UI-facing layer: one `Client` per device
-  with an event stream. Graphical clients embed it.
-- `crates/noscat-ffi`: UniFFI bindings over `noscat-client` for mobile
-  apps (Kotlin today, Swift later).
-- `crates/noscat`: the CLI: a terminal skin over `noscat-client`.
+4. Run `noscat up` on the new device too, then try it from there:
+
+   ```
+   noscat mesh members
+   noscat send ./report.pdf <npub>
+   ```
+
+`noscat service install` keeps a device running
+[in the background](#running-in-the-background).
+
+## Apps
+
+- **[Noscat for Android](https://github.com/Letdown2491/noscat-android)**:
+  join by scanning a code, then chat, send files, open members' services,
+  forward ports, share the clipboard and open terminals.
+- **[Noscat for desktop](https://github.com/Letdown2491/noscat-desktop)**
+  (Linux): all of that (joining by pasting the code), plus offering this
+  computer's services and hosting terminals for other members.
+
+Neither app can create a mesh yet: a device running the CLI does that.
+Once in, the apps approve join requests like any member.
+
+To keep a mesh off public relays, run
+**[noscat-relay](https://github.com/Letdown2491/noscat-relay)**, a
+members-only relay for one mesh.
 
 ## Using the CLI
 
@@ -97,7 +135,9 @@ Each machine is one device. Its state (identity and mesh) lives in the
 platform data directory (`~/.local/share/noscat` on Linux,
 `~/Library/Application Support/noscat` on macOS, `%APPDATA%\noscat` on
 Windows); `--dir` or `NOSCAT_DIR` picks another. `NOSCAT_IDENTITY` (hex
-or nsec) supplies the identity instead of the stored file.
+or nsec) supplies the identity instead of the stored file. `noscat keygen`
+prints a throwaway npub (`--show-secret` adds its secret key); devices
+create their own identity, so it is rarely needed.
 
 ```
 noscat id      # this device's npub and its QR (in a mesh, `noscat mesh qr`)
@@ -109,6 +149,9 @@ Only one process runs a device. While `noscat up` runs, every other
 runs, a command starts the device just for itself. If `noscat up` starts
 while such a command still holds the device, it waits for it (up to 30 s)
 instead of failing; a second `noscat up` fails at once.
+
+`--verbose` prints more logs (`RUST_LOG` overrides it). `man noscat` and
+`noscat <command> --help` describe every command and option.
 
 ### Running in the background
 
@@ -153,14 +196,17 @@ noscat mesh join <pairing code or npub of a device in the mesh>
 ```
 
 The pairing code is what `noscat mesh qr` (or `up`) prints on a member:
-`noscat:<npub>`, plus the mesh's relays in a private mesh. `mesh join` prints the new device's npub and QR, sends the device it
-names a join request and waits. On that device, `up` prints
+`noscat:<npub>`, plus the mesh's relays in a private mesh. `mesh join` prints the new
+device's npub and QR, sends the device it names a join request and waits. On that device, `up` prints
 
 ```
 # 🙋 laptop (npub1...) asks to join; type `invite npub1...` to add it
 ```
 
-Type that and the new device is in. On a phone you scan the QR instead
+Check that npub against the one on the new device, then type the
+`invite` line, and the new device is in. `noscat mesh invite <npub>` on any
+member adds it too. `mesh join` waits 10 minutes (`--timeout <secs>`
+changes it). On a phone you scan the QR instead
 of typing the npub. In the apps a request shows on the Devices tab with
 Approve and Decline.
 
@@ -179,8 +225,13 @@ Every member can invite and remove:
 ```
 noscat mesh members            # who is in, names, presence, who is still joining
 noscat mesh remove <npub>
-noscat mesh leave              # this device leaves
+noscat mesh leave              # this device leaves (waits up to 2 minutes; --timeout changes it)
 ```
+
+Changing the mesh (its members, relays, STUN servers, or whether it is
+private) needs one of its relays. With none reachable, the change fails
+with "no relay reachable" and nothing changes; connections between
+members go on.
 
 A device that fell behind the mesh for good (offline past what the
 relays keep, or on the losing side of a split) is readmitted on its own:
@@ -188,17 +239,21 @@ it asks, and a member gives it a fresh place, with no prompt. One that
 never opened its invitation (`mesh members` shows it as never joined)
 gets the same by running `mesh join` again.
 
-**A shell on another device.** `noscat shell laptop` opens laptop's login
+### A shell on another device
+
+`noscat shell laptop` opens laptop's login
 shell (cmd on Windows) in your terminal, as laptop's user. Laptop asks first (in its app)
 unless it already allows you; a server with no app refuses until you run
 `noscat allow <you> control` on it. On the host, `noscat sessions` lists
 open sessions and `noscat sessions end <id>` ends one; each is logged in
 `terminal.log` in the state directory.
 
-**Who may do what.** Each device decides what every member may do to it,
+### Who may do what
+
+Each device decides what every member may do to it,
 in three groups: `send` (files, chat, clipboard), `services` (forwards)
 and `control` (the terminal). Send and services are
-allowed, as before; control asks on first use, and a device with no app
+allowed by default; control asks on first use, and a device with no app
 to answer (a server running `noscat up`) refuses it unless you allow it
 ahead of time. The rules stay on the device; other members never see
 them.
@@ -208,17 +263,22 @@ noscat access                      # the rules, and recent refused or asked requ
 noscat allow laptop control        # a member by name or npub
 noscat allow laptop control --once # just its next request (or the waiting one)
 noscat deny everyone send          # the default for every member
+noscat ask laptop control          # ask on first use again (control only)
 noscat access reset laptop         # the defaults apply to it again
 ```
 
-**Reachability.** Every mesh needs at least one member the others can
+### Reachability
+
+Every mesh needs at least one member the others can
 reach from the internet: a home server with a forwarded UDP port, a VPS,
 anything with a public IPv6 address. Start it with `--reachable` (learn
 the address by STUN) or `--reachable <ip:port>` (required in a private
 mesh without STUN servers of its own); it listens on UDP 41641
 unless `--listen` says otherwise. Members behind NAT reach
 each other directly where they can and through that member otherwise.
-Members on the same LAN find each other by mDNS.
+Members on the same LAN find each other by mDNS (`--no-lan` turns that
+off), and `--peer <npub>@<ip:port>` (repeatable) gives a device's known
+address.
 
 ### Sending things
 
@@ -242,6 +302,9 @@ noscat up --to 127.0.0.1:22
 noscat forward <npub> --port 2222          # on another member; then: ssh -p 2222 localhost
 ```
 
+A forward listens on 127.0.0.1. `--bind <ip>` picks another address;
+anyone who can reach it can use the forward.
+
 ### Services
 
 A member offers local ports by name; members' browsers open web services
@@ -256,6 +319,9 @@ noscat expose 5173                         # a quick expose, until Ctrl-C (a dev
 noscat expose list                         # this device's, then every member's with its URL
 noscat expose remove db
 ```
+
+Each is a port on that device's loopback: `127.0.0.1`, or `::1` when
+nothing answers there (Vite's default on many systems).
 
 On another member running `noscat up`, open
 `http://grafana.home-server.localhost:7080` (`http://localhost:7080` lists
@@ -337,11 +403,13 @@ nothing: a publish goes to all of them and succeeds on the first that
 accepts. A device coming back after a while catches up with each relay by
 NIP-77 set reconciliation where the relay supports it (noscat-relay
 does), so nothing is missed however many events arrived at once; with
-other relays it pages back through history. Noscat sends each event once per relay (again only if that relay
-was not connected), and republishes the device's relay lists only when they
+other relays it pages back through history. Noscat sends each event once
+per relay (again only if that relay was not connected), and republishes the device's relay lists only when they
 change or once a week.
 
-**A mesh's own relays, and private meshes.** Any member can change the
+### A mesh's own relays, and private meshes
+
+Any member can change the
 relays a mesh lists, and make it private:
 
 ```
@@ -375,8 +443,24 @@ at its next start; `--stun` overrides it.
 
 ## Development
 
-The project targets atomic/bootc hosts: there is no toolchain on the host, builds run
-in a container (same pattern as our other projects).
+This is version 0.8.0. The protocol is specified in
+[`docs/nip-noscat.md`](docs/nip-noscat.md), the API the apps build on in
+[`API.md`](API.md), and the design decisions in [`docs/adr/`](docs/adr/).
+
+- `crates/noscat-core`: the library: `dataplane` (FIPS), `streams` (QUIC
+  over FIPS), `marmot` (the mesh group), `device` (the runtime tying them
+  to relays), `apps` (file transfer, text, TCP forwarding, terminal),
+  `access` (who may do what to this device), `services` (the local ports
+  it offers by name).
+- `crates/noscat-client`: the UI-facing layer: one `Client` per device
+  with an event stream. Graphical clients embed it.
+- `crates/noscat-ffi`: UniFFI bindings over `noscat-client` for mobile
+  apps (Kotlin today, Swift later).
+- `crates/noscat`: the CLI: a terminal skin over `noscat-client`.
+
+The apps contain no protocol code: it all lives here.
+
+Builds run in a container, so the host needs no Rust toolchain:
 
 ```
 # Build the dev image (once, and whenever containers/ changes):

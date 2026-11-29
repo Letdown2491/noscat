@@ -247,7 +247,8 @@ enum ExposeCommand {
         /// Lowercase letters, digits and '-' (it is part of a URL).
         #[arg(id = "service_name", value_name = "NAME")]
         name: String,
-        /// The port on this device's loopback (127.0.0.1).
+        /// The port on this device's loopback (127.0.0.1, or ::1 when
+        /// nothing answers there).
         port: u16,
         /// Not for browsers (SSH, a database): members forward a local port
         /// to it instead of opening a URL.
