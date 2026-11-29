@@ -16,8 +16,15 @@ with two patches:
 
 | Patch | Files | Why |
 |---|---|---|
-| The NAT traversal initiator punches at the start time in the responder's answer | `src/discovery/nostr/runtime/traversal.rs` | Two devices behind Linux NATs (most home routers) mostly failed to punch a direct link when signaling went through a distant member (`PUB_DELAY_MS=40` in `tests/netrig` shows it) |
+| The NAT traversal initiator punches at the start time in the responder's answer, corrected for the difference between their clocks | Under `src/discovery/nostr/`: `failure_state.rs`, `runtime.rs`, `runtime/traversal.rs`, `signal.rs`, `tests.rs`, `tests/freshness.rs` | Two devices behind Linux NATs (most home routers) mostly failed to punch a direct link when signaling went through a distant member (`PUB_DELAY_MS=40` in `tests/netrig` shows it; add `B_CLOCK=+1.1` for clocks that differ) |
 | An underlay fallback for the other unixes | `src/transport/udp/mod.rs`, `src/transport/udp/underlay.rs` | FreeBSD does not build without it (changes nothing on Linux, macOS, Android, iOS or Windows) |
+
+The clock difference is measured when the whole offer and answer exchange
+takes under 1 s (before FIPS resends an offer), and remembered per peer
+for an hour. A slower exchange uses the remembered difference if the
+exchange's timestamps allow it; with none, it keeps FIPS's own timing
+(2 s after the answer arrives), so a first attempt with a slow exchange
+can still miss.
 
 Everything else is the published 0.4.124 as is (`.cargo-ok`,
 `.cargo_vcs_info.json` and `Cargo.toml.orig` left out). To check:

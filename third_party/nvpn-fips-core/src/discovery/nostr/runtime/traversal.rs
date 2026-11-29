@@ -275,17 +275,35 @@ impl NostrDiscovery {
         // records them as a new inbound flow, and our own packets to the
         // responder clash with it and leave from another port, so the
         // attempt fails on both sides.
-        let punch = answer
-            .payload
-            .punch
-            .clone()
-            .map(|hint| align_punch_start(hint, &offer, &answer.payload, answer_received_at))
-            .unwrap_or_else(|| self.punch_hint());
+        //
+        // The start time is on the responder's clock, so it is only usable
+        // with a known clock skew: measured in this exchange if it was
+        // quick, else in a recent one. Without either, a hint of our own is
+        // the safer choice.
+        let measured_skew = measured_clock_skew(&offer, &answer.payload, answer_received_at);
+        if let Some(skew_ms) = measured_skew {
+            self.failure_state
+                .note_trusted_skew(peer_key, skew_ms, answer_received_at);
+        }
+        let skew = measured_skew.or_else(|| {
+            self.failure_state
+                .trusted_skew(&peer_key, answer_received_at)
+                .filter(|skew_ms| {
+                    clock_skew_is_plausible(*skew_ms, &offer, &answer.payload, answer_received_at)
+                })
+        });
+        let (punch, aligned) = match (answer.payload.punch.clone(), skew) {
+            (Some(hint), Some(skew_ms)) => (align_punch_start(hint, skew_ms), true),
+            _ => (self.punch_hint(), false),
+        };
         debug!(
             peer = %peer_short,
             session = %short_id(&session_id),
+            aligned,
+            skew_ms = ?skew,
+            skew_measured_now = measured_skew.is_some(),
             start_in_ms = punch.start_at_ms as i64 - now_ms() as i64,
-            "traversal: initiator punch start aligned with responder"
+            "traversal: initiator punch start chosen"
         );
         let remote_addr = run_punch_attempt(
             &base_socket,
@@ -688,28 +706,4 @@ impl NostrDiscovery {
             answer,
         })
     }
-}
-
-/// The responder's punch start time, moved onto our clock when the
-/// exchange gives a trustworthy offset: its round trip is short, so neither
-/// message waited on a retry (a resent offer or cached answer keeps its
-/// first timestamps, which would skew the estimate by half the wait).
-fn align_punch_start(
-    mut hint: PunchHint,
-    offer: &TraversalOffer,
-    answer: &TraversalAnswer,
-    answer_received_at: u64,
-) -> PunchHint {
-    const MAX_TRUSTED_RTT_MS: i64 = 500;
-    if let (Some(skew), Some(received)) = (
-        estimate_clock_skew(offer, answer, answer_received_at),
-        answer.offer_received_at,
-    ) {
-        let rtt = (answer_received_at as i64 - offer.issued_at as i64)
-            - (answer.issued_at as i64 - received as i64);
-        if (0..=MAX_TRUSTED_RTT_MS).contains(&rtt) {
-            hint.start_at_ms = (hint.start_at_ms as i64 - skew).max(0) as u64;
-        }
-    }
-    hint
 }

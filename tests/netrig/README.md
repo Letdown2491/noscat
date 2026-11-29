@@ -14,6 +14,7 @@ TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
 KEEP_LOGS=/some/dir tests/netrig/run.sh cone cone yes connect   # every log, whole
 FLAT=yes tests/netrig/run.sh cone cone yes connect              # no hop between the NATs
 PUB_DELAY_MS=40 tests/netrig/run.sh cone cone yes connect       # slow relayed signaling
+PUB_DELAY_MS=300 B_CLOCK=+1.1 tests/netrig/run.sh cone cone yes connect  # and B's clock 1.1 s ahead
 ```
 
 `KEEP_LOGS` copies each node's full log, the STUN server's and both
@@ -25,7 +26,11 @@ Topology, NAT modes and the scenario arguments are documented at the top of
 so a packet from one NAT to the other crosses a hop, as on the internet;
 `FLAT=yes` puts them on one bridge instead. `PUB_DELAY_MS` delays the
 reachable member's link, so signaling relayed through it is slower than
-the direct path, as through a distant VPS. Each device runs `node/` as `nobody` with every capability
+the direct path, as through a distant VPS. The nodes share the host's
+clock; `A_CLOCK` and `B_CLOCK` (signed seconds, such as `+1.1`) shift one
+node's wall clock through libfaketime and leave its timers alone, since
+real devices' clocks differ and hole punches are timed by them. A shifted
+node's log timestamps are shifted too. Each device runs `node/` as `nobody` with every capability
 dropped: a thin driver around noscat-core's `Dataplane` and `Streams`, so
 the rig tests the code that ships (it is a standalone crate, not part of
 the published workspace). Devices swap signed adverts through a shared

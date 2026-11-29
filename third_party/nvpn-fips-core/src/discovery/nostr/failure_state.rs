@@ -81,6 +81,10 @@ pub(super) struct PeerFailureRecord {
     /// successful traversal cleared the streak (we keep the last-seen
     /// skew, but only on records that are still in the map).
     pub last_observed_skew_ms: Option<i64>,
+    /// Skew from the last exchange quick enough to trust, and when it was
+    /// measured. Unlike `last_observed_skew_ms`, a slow exchange never
+    /// overwrites it.
+    pub trusted_skew: Option<(i64, u64)>,
 }
 
 impl PeerFailureRecord {
@@ -91,9 +95,14 @@ impl PeerFailureRecord {
             last_warn_at_ms: None,
             cooldown_until_ms: None,
             last_observed_skew_ms: None,
+            trusted_skew: None,
         }
     }
 }
+
+/// How long a trusted skew stays usable: clocks drift by a few tens of ms
+/// an hour.
+const TRUSTED_SKEW_MAX_AGE_MS: u64 = 60 * 60 * 1000;
 
 /// What the lifecycle layer should do based on the recorded failure.
 #[derive(Debug, Clone, Copy)]
@@ -244,6 +253,26 @@ impl FailureState {
         if map.len() > self.max_entries {
             evict_oldest(&mut map, self.max_entries);
         }
+    }
+
+    /// Remember a skew measured in an exchange quick enough to trust.
+    pub(super) fn note_trusted_skew(&self, peer: NostrPeerKey, skew_ms: i64, now_ms: u64) {
+        let mut map = self.inner.lock().expect("failure-state mutex poisoned");
+        map.entry(peer)
+            .or_insert_with(|| PeerFailureRecord::new(now_ms))
+            .trusted_skew = Some((skew_ms, now_ms));
+
+        if map.len() > self.max_entries {
+            evict_oldest(&mut map, self.max_entries);
+        }
+    }
+
+    /// The last trusted skew for `peer`, if recent enough that clock drift
+    /// since then does not matter.
+    pub(super) fn trusted_skew(&self, peer: &NostrPeerKey, now_ms: u64) -> Option<i64> {
+        let map = self.inner.lock().expect("failure-state mutex poisoned");
+        let (skew_ms, measured_at) = map.get(peer)?.trusted_skew?;
+        (now_ms.checked_sub(measured_at)? <= TRUSTED_SKEW_MAX_AGE_MS).then_some(skew_ms)
     }
 
     /// Reset streak/cooldown after a successful B6 advert refresh.
@@ -434,6 +463,21 @@ mod tests {
         assert_eq!(*key, p);
         assert_eq!(rec.last_observed_skew_ms, Some(250));
         assert_eq!(rec.consecutive_failures, 0);
+    }
+
+    #[test]
+    fn trusted_skew_expires_and_survives_untrusted_observations() {
+        let s = fs();
+        let p = peer(1);
+        assert_eq!(s.trusted_skew(&p, 1_000), None);
+        s.note_trusted_skew(p, 1_100, 1_000);
+        s.note_observed_skew(p, 4_500, 2_000);
+        assert_eq!(s.trusted_skew(&p, 2_000), Some(1_100));
+        let last = 1_000 + TRUSTED_SKEW_MAX_AGE_MS;
+        assert_eq!(s.trusted_skew(&p, last), Some(1_100));
+        assert_eq!(s.trusted_skew(&p, last + 1), None);
+        // Our own clock was set back since.
+        assert_eq!(s.trusted_skew(&p, 999), None);
     }
 
     #[test]
