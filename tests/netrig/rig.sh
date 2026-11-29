@@ -15,7 +15,9 @@
 #      to B), TERM_TEST=yes (A opens a terminal on B, an echo host: 200
 #      timed keystrokes, a 4 MiB burst, the exit status; the scenario then
 #      requires it, with the 95th percentile echo under TERM_P95_MS,
-#      default 1000), RUST_LOG, DUMP=<A|B|C> (print that node's log)
+#      default 1000), RUST_LOG, DUMP=<A|B|C> (print that node's log),
+#      A_CLOCK, B_CLOCK (seconds that node's wall clock is off, signed:
+#      +1.1 or -1.1; the nodes share one clock otherwise)
 #
 # The nodes run noscat-core's Dataplane and Streams (node/), so FIPS MTU
 # and congestion control are whatever noscat ships (1320, BBR). The relayed
@@ -125,12 +127,22 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 [ -n "$stun_ok" ] || { echo "FAIL rig: STUN unreachable from behind NAT"; exit 1; }
 
+# A shifted wall clock through libfaketime; timers (the monotonic clock)
+# stay real.
+FAKETIME_LIB=$(find /usr/lib64 /usr/lib -name libfaketime.so.1 2>/dev/null | head -1)
+[ -z "${A_CLOCK:-}${B_CLOCK:-}" ] || [ -n "$FAKETIME_LIB" ] || { echo "FAIL rig: libfaketime missing"; exit 1; }
+
 run() { # ns name peers [public] [quic_to] [term_to] [term_host]
+  clock=
+  case "$2" in A) clock=${A_CLOCK:-} ;; B) clock=${B_CLOCK:-} ;; esac
+  # shellcheck disable=SC2086
   ns "$1" setpriv --reuid 65534 --regid 65534 --clear-groups --inh-caps=-all \
     env QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-no}" PUBLIC="${4:-no}" QUIC_TO="${5:-}" QUIC_MIB="${QUIC_MIB:-16}" NAME="$2" PEERS="$3" SHARED=/shared \
         TERM_TO="${6:-}" TERM_HOST="${7:-no}" \
         STUN=stun:37.120.10.3:3478 DURATION_SECS="$DUR" HOME=/tmp \
-        RUST_LOG="${RUST_LOG:-warn}" "$NODE" > "/logs/$2.log" 2>&1 &
+        RUST_LOG="${RUST_LOG:-warn}" \
+        ${clock:+LD_PRELOAD=$FAKETIME_LIB FAKETIME=$clock FAKETIME_DONT_FAKE_MONOTONIC=1 DONT_FAKE_MONOTONIC=1} \
+        "$NODE" > "/logs/$2.log" 2>&1 &
 }
 TT=; TH=no
 [ "${TERM_TEST:-}" = yes ] && { TT=B; TH=yes; }

@@ -1,3 +1,4 @@
+use super::runtime::MESH_SIGNAL_RETRY_INTERVAL;
 use super::types::{
     BootstrapError, PunchHint, TraversalAddressObservation, TraversalAnswer, TraversalOffer,
 };
@@ -218,6 +219,55 @@ pub(super) fn estimate_clock_skew(
     let t3 = answer.issued_at as i64;
     let t4 = answer_received_at as i64;
     Some(((t2 - t1) + (t3 - t4)) / 2)
+}
+
+/// An exchange that takes this long may include a resent offer or a cached
+/// answer. Those keep their first timestamps, so the wait would count as
+/// transit. A quicker one cannot: no offer is resent before the retry
+/// interval, and an answer is only reused for a resent offer.
+const RESEND_POSSIBLE_AFTER_MS: i64 = MESH_SIGNAL_RETRY_INTERVAL.as_millis() as i64;
+
+/// The `estimate_clock_skew` offset, only when the whole exchange was too
+/// quick to include a resend. It is off by half the difference between the
+/// two transit times, so by less than half of `RESEND_POSSIBLE_AFTER_MS`.
+pub(super) fn measured_clock_skew(
+    offer: &TraversalOffer,
+    answer: &TraversalAnswer,
+    answer_received_at: u64,
+) -> Option<i64> {
+    let skew = estimate_clock_skew(offer, answer, answer_received_at)?;
+    let elapsed = answer_received_at as i64 - offer.issued_at as i64;
+    let processing = answer.issued_at as i64 - answer.offer_received_at? as i64;
+    // A clock stepped during the exchange can make either of these negative.
+    let consistent = processing >= 0 && elapsed >= processing;
+    (consistent && elapsed < RESEND_POSSIBLE_AFTER_MS).then_some(skew)
+}
+
+/// Whether `skew`, measured in an earlier exchange, is still possible.
+/// Neither message can arrive before it is sent, so however slow this
+/// exchange was, the true offset lies between T3 - T4 and T2 - T1 (see
+/// `estimate_clock_skew`). Allows for the earlier estimate's own error. A
+/// clock that was stepped since can fall outside.
+pub(super) fn clock_skew_is_plausible(
+    skew: i64,
+    offer: &TraversalOffer,
+    answer: &TraversalAnswer,
+    answer_received_at: u64,
+) -> bool {
+    let Some(offer_received_at) = answer.offer_received_at else {
+        return false;
+    };
+    let error = RESEND_POSSIBLE_AFTER_MS / 2;
+    let lowest = answer.issued_at as i64 - answer_received_at as i64 - error;
+    let highest = offer_received_at as i64 - offer.issued_at as i64 + error;
+    (lowest..=highest).contains(&skew)
+}
+
+/// The responder's punch hint with its start time moved from the
+/// responder's clock onto ours, so both sides start at the same moment.
+pub(super) fn align_punch_start(mut hint: PunchHint, skew_ms: i64) -> PunchHint {
+    hint.start_at_ms = hint.start_at_ms.saturating_add_signed(-skew_ms);
+    hint
 }
 
 /// Returns Some(outcome) if the (issued_at, expires_at) pair is acceptable

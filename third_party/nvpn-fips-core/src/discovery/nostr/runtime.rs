@@ -18,7 +18,8 @@ use super::failure_state::{FailureDecision, FailureState, NostrPeerKey, PeerFail
 use super::offer_admission::OfferAdmission;
 use super::signal::{
     FRESHNESS_SKEW_TOLERANCE_MS, FreshnessOutcome, SignalEnvelope, TraversalSignalTiming,
-    create_traversal_answer, create_traversal_offer, estimate_clock_skew, validate_offer_freshness,
+    align_punch_start, clock_skew_is_plausible, create_traversal_answer, create_traversal_offer,
+    estimate_clock_skew, measured_clock_skew, validate_offer_freshness,
     validate_traversal_answer_for_offer,
 };
 use super::stun::{ADVERT_STUN_TIMEOUT, TRAVERSAL_STUN_TIMEOUT, observe_traversal_addresses};
@@ -234,7 +235,7 @@ const RELAY_STARTUP_OP_TIMEOUT: Duration = Duration::from_secs(5);
 const ADVERT_PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 const ADVERT_PUBLISH_RETRY_INITIAL: Duration = Duration::from_secs(2);
 const ADVERT_PUBLISH_RETRY_MAX: Duration = Duration::from_secs(30);
-const MESH_SIGNAL_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+pub(super) const MESH_SIGNAL_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 fn next_advert_publish_retry_delay(current: Duration) -> Duration {
     current.saturating_mul(2).min(ADVERT_PUBLISH_RETRY_MAX)

@@ -2,9 +2,9 @@ use nostr::prelude::{EventBuilder, Kind, Tag, TagKind, Timestamp};
 
 use super::runtime::{NostrDiscovery, VerifiedEvent, suppress_responder_for_own_initiator};
 use super::signal::{
-    FRESHNESS_SKEW_TOLERANCE_MS, FreshnessOutcome, TraversalSignalTiming, create_traversal_answer,
-    create_traversal_offer, estimate_clock_skew, validate_offer_freshness,
-    validate_traversal_answer_for_offer,
+    FRESHNESS_SKEW_TOLERANCE_MS, FreshnessOutcome, TraversalSignalTiming, align_punch_start,
+    clock_skew_is_plausible, create_traversal_answer, create_traversal_offer, estimate_clock_skew,
+    measured_clock_skew, validate_offer_freshness, validate_traversal_answer_for_offer,
 };
 use super::stun::{
     compatible_stun_targets, parse_stun_binding_success, parse_stun_url, perform_stun_any,
@@ -13,7 +13,7 @@ use super::traversal::{
     PunchStrategy, SourceRank, build_punch_packet, now_ms, parse_punch_packet, plan_punch_targets,
     planned_remote_endpoints, rank_punch_source, run_punch_attempt, session_hash,
 };
-use super::types::TraversalAddressObservation;
+use super::types::{TraversalAddressObservation, TraversalAnswer, TraversalOffer};
 use super::{
     ADVERT_IDENTIFIER, ADVERT_KIND, ADVERT_VERSION, OverlayAdvert, OverlayEndpointAdvert,
     OverlayTransportKind, PunchHint, PunchPacketKind, TraversalAddress,

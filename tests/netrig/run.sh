@@ -31,6 +31,7 @@ scenario() {
   # shellcheck disable=SC2086
   podman run --rm --privileged $keep \
     -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" -e FLAT="${FLAT:-}" -e PUB_DELAY_MS="${PUB_DELAY_MS:-}" \
+    -e A_CLOCK="${A_CLOCK:-}" -e B_CLOCK="${B_CLOCK:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
     -v noscat-netrig-target:/target:ro \
     -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'if [ "$1" = island ]; then shift; exec sh /rig/island.sh "$@"; fi; exec sh /rig/rig.sh "$@"' rig "$@"

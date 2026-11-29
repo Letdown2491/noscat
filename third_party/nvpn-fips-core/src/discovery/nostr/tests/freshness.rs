@@ -194,3 +194,105 @@ fn estimate_clock_skew_returns_none_without_responder_timestamp() {
     );
     assert!(estimate_clock_skew(&offer, &answer, 1_700_000_000_900).is_none());
 }
+
+/// An exchange with a responder whose clock is `skew_ms` ahead. Returns
+/// the offer, the answer, when it arrived, and when the responder really
+/// starts punching (the last two on the initiator's clock).
+fn punch_exchange(
+    skew_ms: i64,
+    offer_ms: u64,
+    answer_ms: u64,
+) -> (TraversalOffer, TraversalAnswer, u64, u64) {
+    let processing_ms = 15;
+    let t1 = 1_700_000_000_000u64;
+    let received = t1 + offer_ms;
+    let answered = received + processing_ms;
+    let starts = answered + 2_000;
+    let theirs = |ours: u64| ours.saturating_add_signed(skew_ms);
+    let offer = create_traversal_offer(
+        "sess-1".to_string(),
+        TraversalSignalTiming::new(t1, 60_000),
+        "offer-1".to_string(),
+        "npub1client".to_string(),
+        "npub1server".to_string(),
+        observed(None, vec![addr("192.168.1.10", 62000)], None),
+    );
+    let answer = create_traversal_answer(
+        &offer,
+        TraversalSignalTiming::new(theirs(answered), 60_000),
+        "answer-1".to_string(),
+        "npub1server".to_string(),
+        observed(Some(addr("198.51.100.20", 63000)), vec![], None),
+        Some(PunchHint {
+            start_at_ms: theirs(starts),
+            interval_ms: 200,
+            duration_ms: 10_000,
+        }),
+        Some(theirs(received)),
+    );
+    (offer, answer, answered + answer_ms, starts)
+}
+
+/// After a quick exchange the initiator starts when the responder does,
+/// whichever clock is ahead. Uneven transit costs half the difference.
+#[test]
+fn quick_exchange_aligns_punch_start_across_clock_skew() {
+    for skew in [-5_000, -1_100, 0, 1_100, 5_000] {
+        for (offer_ms, answer_ms) in [(40, 40), (400, 100), (100, 400), (310, 310)] {
+            let (offer, answer, t4, starts) = punch_exchange(skew, offer_ms, answer_ms);
+            let measured = measured_clock_skew(&offer, &answer, t4).expect("quick exchange");
+            let aligned = align_punch_start(answer.punch.clone().unwrap(), measured);
+            assert_eq!(
+                aligned.start_at_ms.abs_diff(starts),
+                offer_ms.abs_diff(answer_ms) / 2
+            );
+            assert_eq!((aligned.interval_ms, aligned.duration_ms), (200, 10_000));
+        }
+    }
+}
+
+/// The limit is the whole exchange against the resend interval, with the
+/// responder's 15 ms of processing included.
+#[test]
+fn clock_skew_is_measured_only_before_a_resend_is_possible() {
+    let (offer, answer, t4, _) = punch_exchange(1_100, 492, 492);
+    assert_eq!(t4 - offer.issued_at, 999);
+    assert_eq!(measured_clock_skew(&offer, &answer, t4), Some(1_100));
+    let (offer, answer, t4, _) = punch_exchange(1_100, 492, 493);
+    assert_eq!(t4 - offer.issued_at, 1_000);
+    assert_eq!(measured_clock_skew(&offer, &answer, t4), None);
+}
+
+/// A slow exchange measures nothing, but a skew from an earlier quick one
+/// still fits and aligns exactly, whichever message was slow.
+#[test]
+fn slow_exchange_accepts_remembered_skew() {
+    for skew in [-1_100, 0, 1_100] {
+        for (offer_ms, answer_ms) in [(7_000, 40), (40, 7_000), (600, 600)] {
+            let (offer, answer, t4, starts) = punch_exchange(skew, offer_ms, answer_ms);
+            assert_eq!(measured_clock_skew(&offer, &answer, t4), None);
+            assert!(clock_skew_is_plausible(skew, &offer, &answer, t4));
+            let aligned = align_punch_start(answer.punch.clone().unwrap(), skew);
+            assert_eq!(aligned.start_at_ms, starts);
+        }
+    }
+}
+
+/// A remembered skew that this exchange rules out (a clock was stepped
+/// since) is not used.
+#[test]
+fn slow_exchange_rejects_impossible_skew() {
+    let (offer, answer, t4, _) = punch_exchange(0, 600, 600);
+    assert!(!clock_skew_is_plausible(5_000, &offer, &answer, t4));
+    assert!(!clock_skew_is_plausible(-5_000, &offer, &answer, t4));
+}
+
+/// Older responders do not send `offer_received_at`: nothing can be
+/// measured or checked.
+#[test]
+fn punch_skew_needs_responder_timestamp() {
+    let (offer, mut answer, t4, _) = punch_exchange(0, 40, 40);
+    answer.offer_received_at = None;
+    assert_eq!(measured_clock_skew(&offer, &answer, t4), None);
+    assert!(!clock_skew_is_plausible(0, &offer, &answer, t4));
+}
