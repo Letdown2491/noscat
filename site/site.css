@@ -163,6 +163,11 @@ footer a { color: var(--muted); }
 .trio p, .edges li { color: var(--muted); font-size: 0.95rem; }
 .edges { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.6rem; }
 .guide { display: grid; grid-template-columns: 220px 1fr; gap: 3rem; align-items: start; }
+.guide-tabs { grid-column: 1 / -1; justify-self: start; max-width: 100%; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); padding: 0.35rem; }
+.guide-tabs button { font-size: 1rem; padding: 0.7rem 1.2rem; }
+.guide-body { display: grid; gap: 2.5rem; min-width: 0; }
+.toc-group { display: grid; gap: inherit; }
+.toc-group:not([hidden]) + .toc-group .toc-label { padding-top: 1rem; }
 .toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1.5rem); display: grid; gap: 0.2rem; font-size: 0.9rem; }
 .toc a { text-decoration: none; color: var(--muted); padding: 0.35rem 0.6rem; border-radius: 6px; border-left: 2px solid var(--line); }
 .toc a:hover { color: var(--fg); border-left-color: var(--accent); }
@@ -196,13 +201,18 @@ tr:last-child td { border-bottom: 0; }
   .verbs, .apps { grid-template-columns: 1fr 1fr; }
   .trio, .sub-steps { grid-template-columns: 1fr; }
   .proto .cta { justify-content: flex-start; }
-  .toc { position: static; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .toc { position: static; }
+  .toc-group { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .toc-label { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   .but, .verbs, .apps { grid-template-columns: 1fr; }
   .navlinks { gap: 1rem; font-size: 0.9rem; }
   .band > .wrap { padding-block: 2.5rem; }
+}
+@media print {
+  .guide-tabs { display: none; }
+  .guide-body > [hidden], .toc-group[hidden] { display: grid !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   .data-line, .cursor { animation: none; }

@@ -271,10 +271,19 @@ directly).
   until you allow a device: `noscat allow laptop control`. See the
   README's "Who may do what".
 - **Updating**: on the server, run the install line from step 2 again
-  and `noscat service install` with the same options as in step 5; for
-  the relay, run the first three lines of step 3 again, then
-  `systemctl --user restart noscat-relay`. The two can restart in either
-  order. The apps update like any app.
+  and `noscat service install` with the same options as in step 5. For
+  the relay, read its
+  [changelog](https://github.com/Letdown2491/noscat-relay/blob/main/CHANGELOG.md),
+  then run the lines below (a running program cannot be downloaded over,
+  so the new one replaces it). The two can restart in either order. The
+  apps update like any app.
+
+  ```bash
+  cd ~/noscat-relay
+  curl -fsSL -o noscat-relay.new https://github.com/Letdown2491/noscat-relay/releases/latest/download/noscat-relay-linux-amd64
+  chmod +x noscat-relay.new && mv noscat-relay.new noscat-relay
+  systemctl --user restart noscat-relay
+  ```
 
 ## If something is not working
 
@@ -327,7 +336,7 @@ its `.env` with their defaults, and in the relay's README.
 
 ## An ARM server
 
-In step 3, download `noscat-relay-linux-arm64` instead of
+In step 3, and when updating, download `noscat-relay-linux-arm64` instead of
 `noscat-relay-linux-amd64`. Everything else is the same: the install line
 in step 2 picks the right Noscat by itself.
 

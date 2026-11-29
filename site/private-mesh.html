@@ -126,7 +126,12 @@
 
 <section class="band">
   <div class="wrap guide">
+    <div class="tabs guide-tabs" role="tablist" aria-label="Guide" hidden>
+      <button type="button" role="tab" id="tab-simple" aria-selected="true" aria-controls="p-simple" data-hash="simple">Simple</button>
+      <button type="button" role="tab" id="tab-advanced" aria-selected="false" aria-controls="p-advanced" data-hash="advanced">Advanced</button>
+    </div>
     <aside class="toc" aria-label="Contents">
+      <div class="toc-group" data-panel="p-simple">
       <span class="toc-label">Simple setup</span>
       <a href="#need">What you need</a>
       <a href="#s1">1. Domain and ports</a>
@@ -138,6 +143,8 @@
       <a href="#s7">7. Check it works</a>
       <a href="#daily">Day to day</a>
       <a href="#trouble">Troubleshooting</a>
+      </div>
+      <div class="toc-group" data-panel="p-advanced">
       <span class="toc-label">Advanced</span>
       <a href="#settings">The settings, explained</a>
       <a href="#arm">An ARM server</a>
@@ -150,11 +157,12 @@
       <a href="#hide">What this does not hide</a>
       <a href="#replace">Replacing a lost server</a>
       <a href="#no-domain">Without a domain</a>
+      </div>
     </aside>
 
-    <div class="steps">
+    <div class="guide-body">
+      <div class="steps" role="tabpanel" id="p-simple" aria-labelledby="tab-simple">
       <div class="part" id="simple">
-        <span class="eyebrow">Part one</span>
         <h2>Simple setup</h2>
         <p>Seven steps, each ending with a check. Every command in steps 1 to 5 runs <strong>on the server</strong>, over SSH, as your normal user (not root); <code>sudo</code> is used only where needed.</p>
       </div>
@@ -281,9 +289,13 @@ noscat mesh stun add 203.0.113.10:3478</pre><button type="button">copy</button><
             <li><strong>Adding a device</strong>: step 6 again, with any member's pairing code (in the apps: <strong>Invite a device</strong>).</li>
             <li><strong>Removing a lost or sold device</strong>: <code>noscat mesh remove &lt;its npub&gt;</code> on any member with the command line; <code>noscat mesh members</code> lists the npubs. Its key no longer opens anything in the mesh, and the relay refuses it at once. (The apps cannot remove other devices yet; a phone or computer leaving on its own uses <strong>Forget mesh</strong> in its Settings.)</li>
             <li><strong>Terminals and access</strong>: each device decides what the others may do to it. The server has no app to ask you, so it refuses terminals until you allow a device: <code>noscat allow laptop control</code>.</li>
-            <li><strong>Updating</strong>: rerun the install line from step 2 and <code>noscat service install</code> with the same options as in step 5. For the relay: run the first three lines of step 3 again, then <code>systemctl --user restart noscat-relay</code>. The two can restart in either order.</li>
+            <li><strong>Updating</strong>: rerun the install line from step 2 and <code>noscat service install</code> with the same options as in step 5. For the relay: read its <a href="https://github.com/Letdown2491/noscat-relay/blob/main/CHANGELOG.md">changelog</a>, then run the lines below (a running program cannot be downloaded over, so the new one replaces it). The two can restart in either order. The apps update like any app.</li>
           </ul>
         </div>
+        <div class="snippet"><pre>cd ~/noscat-relay
+curl -fsSL -o noscat-relay.new https://github.com/Letdown2491/noscat-relay/releases/latest/download/noscat-relay-linux-amd64
+chmod +x noscat-relay.new &amp;&amp; mv noscat-relay.new noscat-relay
+systemctl --user restart noscat-relay</pre><button type="button">copy</button></div>
       </div>
 
       <div class="step" id="trouble">
@@ -300,10 +312,12 @@ noscat mesh stun add 203.0.113.10:3478</pre><button type="button">copy</button><
         </table></div>
         <div class="snippet"><pre>journalctl --user -u noscat -f           # the server's Noscat device
 journalctl --user -u noscat-relay -f     # the relay</pre><button type="button">copy</button></div>
+        <p class="more">Next, if you need it: <a href="#advanced">Advanced</a>.</p>
+      </div>
       </div>
 
+      <div class="steps" role="tabpanel" id="p-advanced" aria-labelledby="tab-advanced">
       <div class="part" id="advanced">
-        <span class="eyebrow">Part two</span>
         <h2>Advanced</h2>
         <p>Nothing here is needed for the simple setup. Each section stands on its own.</p>
       </div>
@@ -325,7 +339,7 @@ journalctl --user -u noscat-relay -f     # the relay</pre><button type="button">
 
       <div class="step" id="arm">
         <h2>An ARM server</h2>
-        <div class="prose"><p>In step 3, download <code>noscat-relay-linux-arm64</code> instead of <code>noscat-relay-linux-amd64</code>. Everything else is the same: the install line in step 2 picks the right Noscat by itself.</p></div>
+        <div class="prose"><p>In step 3, and when updating, download <code>noscat-relay-linux-arm64</code> instead of <code>noscat-relay-linux-amd64</code>. Everything else is the same: the install line in step 2 picks the right Noscat by itself.</p></div>
       </div>
 
       <div class="step" id="source">
@@ -436,6 +450,7 @@ noscat deny everyone services</pre><button type="button">copy</button></div>
         </div>
         <div class="callout">Messages stay end-to-end encrypted and signed, so nobody on the way can read or forge them, but anyone between your devices and the server (a café's Wi-Fi, an ISP) can see which device keys log in, when, and how much they send, which is the metadata this setup is meant to hide. Someone who can also change that traffic can reuse a device's login to the relay: they still cannot read or forge anything, but they can see the mesh's traffic pass and post junk that slows it down. Noscat 0.9.0 removes the need for the domain: devices reach the relay through the mesh itself, encrypted end to end and checked against the server's npub, so there is no domain, no DNS, no certificate, and the relay no longer faces the internet at all.</div>
         <p class="more">How it works: the protocol is in <a href="https://github.com/Letdown2491/noscat/blob/main/docs/nip-noscat.md">the NIP</a>.</p>
+      </div>
       </div>
     </div>
   </div>

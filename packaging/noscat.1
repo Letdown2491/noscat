@@ -224,7 +224,10 @@ is a member's npub, or the
 text of its QR.
 .SH MESHES
 A mesh is a Marmot (MLS) group. Every member is an admin: any member can
-invite and remove, and losing any one device loses nothing.
+invite and remove, and losing any one device loses nothing. Changing the
+mesh (its members, relays, STUN servers, or whether it is private) needs
+one of its relays: with none reachable, the change fails with "no relay
+reachable" and nothing changes. Connections between members go on.
 .TP
 .BI "mesh create " name
 Start a new mesh with this device as its only member.
@@ -330,8 +333,6 @@ services
 .SH SERVICES
 While
 .B noscat up
-or
-.B noscat expose
 runs, it serves members' web services to this machine's browsers on
 127.0.0.1:7080
 .RB ( \-\-proxy\-port

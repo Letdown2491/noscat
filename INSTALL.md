@@ -88,7 +88,7 @@ Or `main` straight from git:
 cargo install --locked --git https://github.com/Letdown2491/noscat
 ```
 
-On glibc Linux, 0.5 needs the libdbus and libclang development packages to
+On glibc Linux, Noscat needs the libdbus and libclang development packages to
 build (`libdbus-1-dev libclang-dev pkg-config` on Debian and Ubuntu,
 `dbus-devel clang-devel` on Fedora). macOS, Windows and musl need nothing
 extra.

@@ -12,8 +12,8 @@ Noscat joins a person's devices (or a small trusted group's) into a
 private mesh with no coordinator and no root privileges. Membership is a
 Marmot group (MLS, RFC 9420) carried by Nostr relays. Data travels
 device to device over FIPS, an end-to-end encrypted overlay keyed by
-Nostr identities, with QUIC streams on top for file transfer, text and
-TCP forwarding.
+Nostr identities, with QUIC streams on top for file transfer, text, TCP
+forwarding and terminals.
 
 Relays carry only Marmot traffic: key packages, gift-wrapped Welcomes
 and encrypted group messages. They never see who is in a mesh, device
@@ -63,7 +63,7 @@ between devices. Noscat is the profile that combines them, so that:
 | Presence and endpoints | advert, an app message inside the group | relays (encrypted) |
 | Transport | FIPS sessions between members | direct UDP, or relayed by a member |
 | Streams | QUIC over FIPS service datagrams | inside FIPS |
-| Apps | file, text, forward | QUIC streams |
+| Apps | file, text, forward, terminal | QUIC streams |
 
 ## Meshes
 
@@ -525,9 +525,11 @@ noscat:<npub>?relay=<url>&relay=<url>
 - Endpoints (IP addresses) are visible to other members only.
 - Noscat's services proxy listens on loopback, so other users of the same
   machine can reach members' web services through it, as they can a
-  forward. Web pages in the device's browsers cannot use it: it refuses
-  every request whose `Origin` or `Referer` is not a `*.localhost` URL,
-  checking each request on a connection, not only the first.
+  forward. Web pages cannot use it to reach another origin's service: it
+  refuses requests from another origin (by `Sec-Fetch-Site`, `Origin` and
+  `Referer`), another member's service included, except a link followed
+  from a `*.localhost` page (never in a frame), checking each request on
+  a connection, not only the first.
 - Each device keeps its group state in one file written atomically with
   owner-only permissions. Anyone who reads it can act as that device.
 - A member can do to a device only what that device's access rules
