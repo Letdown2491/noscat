@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Private mesh guide · Noscat</title>
+<title>Private mesh guide, Noscat</title>
 <meta name="description" content="Set up a Noscat mesh that runs entirely on infrastructure you control: your own relay, your own STUN server, and your devices.">
 <link rel="stylesheet" href="site.css">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
@@ -26,10 +26,9 @@
 <header class="guide-hero">
   <div class="wrap">
     <div class="hero-copy">
-      <span class="eyebrow">Guide · simple setup in 30 to 45 minutes</span>
       <h1>Set up a private mesh</h1>
       <p class="lede">From nothing to a Noscat mesh that runs entirely on infrastructure you control: your own relay, your own STUN server and your devices. No company or account is involved, and no third-party server learns which devices are in your mesh or where they are.</p>
-      <p class="lede">The <a href="#simple" style="color: var(--accent)">simple setup</a> is seven steps of commands to copy on a small server, with a check after each; no programming is needed. <a href="#advanced" style="color: var(--accent)">Advanced</a> explains each setting and covers the other ways to run it: ARM, building from source, Docker, nginx, a second server, moving an existing mesh, and locking the server down.</p>
+      <p class="lede">The <a href="#simple" style="color: var(--accent)">simple setup</a> takes 30 to 45 minutes: seven steps of commands to copy on a small server, with a check after each; no programming is needed. <a href="#advanced" style="color: var(--accent)">Advanced</a> explains each setting and covers the other ways to run it: ARM, building from source, Docker, nginx, a second server, moving an existing mesh, and locking the server down.</p>
     </div>
     <form class="yours" id="yours" autocomplete="off" onsubmit="return false">
       <h2>Your server</h2>
@@ -49,7 +48,6 @@
 <section class="band">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">What you end up with</span>
       <h2>One small server and your devices</h2>
     </div>
     <div class="planes">
@@ -62,19 +60,19 @@
               <text x="615" y="57" text-anchor="middle" class="ghost">public STUN</text>
               <text x="615" y="76" text-anchor="middle" class="sub">never contacted</text>
             </g>
-            <rect x="225" y="14" width="270" height="106" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
-            <text x="360" y="42" text-anchor="middle">your server (a small VPS)</text>
-            <text x="360" y="66" text-anchor="middle" class="sub">noscat-relay: members only</text>
-            <text x="360" y="84" text-anchor="middle" class="sub">STUN on UDP 3478</text>
+            <rect x="225" y="10" width="270" height="122" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
+            <text x="360" y="34" text-anchor="middle">your server (a small VPS)</text>
+            <text x="360" y="56" text-anchor="middle" class="sub">noscat-relay: members only</text>
+            <text x="360" y="75" text-anchor="middle" class="sub">STUN on UDP 3478</text>
             <g stroke="var(--accent-2)" stroke-width="1.5" stroke-dasharray="4 6" fill="none" stroke-opacity="0.85">
-              <path d="M110 250 L270 120"/><path d="M280 320 L320 120"/><path d="M460 320 L400 120"/><path d="M630 250 L450 120"/>
+              <path d="M110 250 L250 132"/><path d="M280 320 L300 132"/><path d="M460 320 L420 132"/><path d="M630 250 L470 132"/>
             </g>
             <g stroke="var(--accent)" stroke-width="3" fill="none">
               <path class="data-line" d="M110 250 L360 132"/><path class="data-line" d="M630 250 L360 132"/>
               <path class="data-line" d="M110 250 L280 320"/><path class="data-line" d="M280 320 L460 320"/><path class="data-line" d="M460 320 L630 250"/>
             </g>
             <circle cx="360" cy="132" r="17" fill="var(--accent)"/>
-            <text x="360" y="170" text-anchor="middle" class="sub">Noscat, --reachable</text>
+            <text x="360" y="94" text-anchor="middle" class="sub">Noscat, --reachable</text>
             <g>
               <circle cx="110" cy="250" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
               <text x="110" y="288" text-anchor="middle">laptop</text><text x="110" y="306" text-anchor="middle" class="sub">café Wi-Fi</text>
@@ -109,10 +107,9 @@
 </section>
 
 
-<section class="band">
+<section class="band raised">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">What private means here</span>
       <h2>Private, decentralized and trustless</h2>
     </div>
     <div class="trio">
@@ -459,8 +456,8 @@ noscat deny everyone services</pre><button type="button">copy</button></div>
 
 <footer>
   <div class="wrap">
-    <span>Noscat {{version}} · MIT licensed</span>
-    <span><a href="https://github.com/Letdown2491/noscat">Source</a> · <a href="https://github.com/Letdown2491/noscat/blob/main/docs/private-mesh.md">This guide on GitHub</a></span>
+    <span>Noscat {{version}}, MIT licensed</span>
+    <span class="footlinks"><a href="https://github.com/Letdown2491/noscat">Source</a><a href="https://github.com/Letdown2491/noscat/blob/main/docs/private-mesh.md">This guide on GitHub</a></span>
   </div>
 </footer>
 
