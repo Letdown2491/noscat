@@ -26,21 +26,20 @@
 <header class="hero" id="top">
   <div class="wrap">
     <div class="hero-copy">
-      <span class="eyebrow">v0.8.1 · MIT · written in Rust</span>
-      <h1>Like <span class="nc">netcat</span>, but over your own device mesh.</h1>
+      <h1>Like netcat, but over your own device mesh.</h1>
       <p class="lede">Noscat joins any computer you own into one private mesh: a laptop, a Raspberry Pi in a closet, a VPS, a desktop at work, an Android phone. Each device is addressed by its own Nostr key, every byte is end-to-end encrypted, and nothing needs root, an account or a company in the middle.</p>
       <div class="cta">
         <a class="btn primary" href="#install">Install Noscat</a>
         <a class="btn ghost" href="private-mesh.html">Set up a private mesh</a>
       </div>
       <div class="facts">
-        <span>Linux</span><span>macOS</span><span>Windows</span><span>FreeBSD</span><span>Android</span><span>x86_64 · ARM64</span>
+        <span>Linux</span><span>macOS</span><span>Windows</span><span>FreeBSD</span><span>Android</span><span>x86_64</span><span>ARM64</span>
       </div>
+      <p class="note">Version 0.8.1, MIT licensed, written in Rust.</p>
     </div>
 
     <div class="term" role="img" aria-label="A terminal: a Raspberry Pi creates a mesh, a laptop asks to join, the Pi invites it, and the laptop sends a file and opens a shell on the Pi.">
-      <div class="term-bar"><i></i><i></i><i></i><b>pi and laptop</b></div>
-<pre><span class="host b">pi $</span> noscat mesh create home
+      <pre><span class="host b">pi $</span> noscat mesh create home
 <span class="host b">pi $</span> noscat up --reachable
 <span class="sep"></span><span class="host">laptop $</span> noscat mesh join noscat:npub1x7k…q9m
 <span class="sep"></span><span class="out"># 🙋 laptop (npub1f3a…2vd) asks to join;</span>
@@ -55,8 +54,7 @@ invite npub1f3a…2vd
 <section class="band">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">Think Tailscale, but</span>
-      <h2>Your devices run the mesh themselves.</h2>
+      <h2>Think Tailscale, but your devices run the mesh themselves.</h2>
     </div>
     <div class="but">
       <div>
@@ -79,11 +77,10 @@ invite npub1f3a…2vd
   </div>
 </section>
 
-<section class="band" id="how">
+<section class="band raised" id="how">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">How it works</span>
-      <h2>Membership goes through a relay. Your data doesn't.</h2>
+      <h2>Membership goes through a relay. Your data doesn’t.</h2>
     </div>
     <div class="seg" role="group" aria-label="Which mesh to show">
       <button type="button" data-show="plane-private" aria-pressed="true">Private mesh</button>
@@ -142,19 +139,19 @@ invite npub1f3a…2vd
               <text x="615" y="57" text-anchor="middle" class="ghost">public STUN</text>
               <text x="615" y="76" text-anchor="middle" class="sub">never contacted</text>
             </g>
-            <rect x="225" y="14" width="270" height="106" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
-            <text x="360" y="42" text-anchor="middle">your server (a small VPS)</text>
-            <text x="360" y="66" text-anchor="middle" class="sub">noscat-relay: members only</text>
-            <text x="360" y="84" text-anchor="middle" class="sub">STUN on UDP 3478</text>
+            <rect x="225" y="10" width="270" height="122" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
+            <text x="360" y="34" text-anchor="middle">your server (a small VPS)</text>
+            <text x="360" y="56" text-anchor="middle" class="sub">noscat-relay: members only</text>
+            <text x="360" y="75" text-anchor="middle" class="sub">STUN on UDP 3478</text>
             <g stroke="var(--accent-2)" stroke-width="1.5" stroke-dasharray="4 6" fill="none" stroke-opacity="0.85">
-              <path d="M110 250 L270 120"/><path d="M280 320 L320 120"/><path d="M460 320 L400 120"/><path d="M630 250 L450 120"/>
+              <path d="M110 250 L250 132"/><path d="M280 320 L300 132"/><path d="M460 320 L420 132"/><path d="M630 250 L470 132"/>
             </g>
             <g stroke="var(--accent)" stroke-width="3" fill="none">
               <path class="data-line" d="M110 250 L360 132"/><path class="data-line" d="M630 250 L360 132"/>
               <path class="data-line" d="M110 250 L280 320"/><path class="data-line" d="M280 320 L460 320"/><path class="data-line" d="M460 320 L630 250"/>
             </g>
             <circle cx="360" cy="132" r="17" fill="var(--accent)"/>
-            <text x="360" y="170" text-anchor="middle" class="sub">Noscat, --reachable</text>
+            <text x="360" y="94" text-anchor="middle" class="sub">Noscat, --reachable</text>
             <g>
               <circle cx="110" cy="250" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
               <text x="110" y="288" text-anchor="middle">laptop</text><text x="110" y="306" text-anchor="middle" class="sub">café Wi-Fi</text>
@@ -178,7 +175,7 @@ invite npub1f3a…2vd
           <h3>The server is an ordinary member</h3>
           <p>It is reachable from the internet, so devices that cannot reach each other connect through it. It cannot read the traffic it passes on, because that traffic is encrypted between the two devices.</p>
         </div>
-        <p class="more"><a href="private-mesh.html">How to set up a private mesh →</a></p>
+        <p class="more"><a href="private-mesh.html">How to set up a private mesh</a></p>
       </div>
     </div>
   </div>
@@ -187,7 +184,6 @@ invite npub1f3a…2vd
 <section class="band">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">What you do with it</span>
       <h2>What members can do</h2>
       <p class="lede">Only members can connect to a device, and each device sets what every member may do to it: send it files and messages, use its forwarded services, or open a terminal on it.</p>
     </div>
@@ -205,7 +201,6 @@ invite npub1f3a…2vd
 <section class="band" id="install">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">Install</span>
       <h2>Install</h2>
       <p class="lede">The Linux packages are static builds with no dependencies, for x86_64 and ARM64 (including a Raspberry Pi running a 64-bit OS). Every package includes shell completions and a man page.</p>
     </div>
@@ -246,34 +241,30 @@ scoop install noscat</pre><button type="button">copy</button></div>
         <p>Any platform with a Rust toolchain. On FreeBSD use the release binary (the script above) until an upstream fix lands; INSTALL.md shows how to build there. OpenBSD and NetBSD do not build yet.</p>
       </div>
     </div>
-    <p class="more">Every option, with details: <a href="https://github.com/Letdown2491/noscat/blob/main/INSTALL.md">INSTALL.md</a> · <a href="https://github.com/Letdown2491/noscat/releases">all releases</a></p>
+    <p class="more">Every option, with details: <a href="https://github.com/Letdown2491/noscat/blob/main/INSTALL.md">INSTALL.md</a> and <a href="https://github.com/Letdown2491/noscat/releases">all releases</a></p>
   </div>
 </section>
 
-<section class="band" id="apps">
+<section class="band raised" id="apps">
   <div class="wrap">
     <div class="section-head">
-      <span class="eyebrow">Apps</span>
       <h2>Three clients for the same mesh</h2>
     </div>
     <div class="apps">
       <div class="app">
-        <span class="kind">Command line</span>
-        <h3>noscat</h3>
+        <h3>noscat, the command line</h3>
         <p>Creates meshes, runs on headless machines as a background service, and does everything described above. Runs on Linux, macOS, Windows and FreeBSD.</p>
-        <a href="https://github.com/Letdown2491/noscat">Letdown2491/noscat →</a>
+        <a href="https://github.com/Letdown2491/noscat">Letdown2491/noscat</a>
       </div>
       <div class="app">
-        <span class="kind">Desktop</span>
         <h3>Noscat for desktop</h3>
         <p>A native Linux app written in Rust, with chat, file transfer, members' services in the browser, port forwards, clipboard sharing and terminals, including hosting terminals for other members.</p>
-        <a href="https://github.com/Letdown2491/noscat-desktop/releases">Download from releases →</a>
+        <a href="https://github.com/Letdown2491/noscat-desktop/releases">Download from releases</a>
       </div>
       <div class="app">
-        <span class="kind">Android</span>
         <h3>Noscat for Android</h3>
         <p>A native Kotlin app. Join a mesh by scanning a member's QR code, then chat, send files, open members' services in the browser, forward ports and open terminals.</p>
-        <a href="https://github.com/Letdown2491/noscat-android/releases">Get the APK →</a>
+        <a href="https://github.com/Letdown2491/noscat-android/releases">Get the APK</a>
       </div>
     </div>
     <p class="note">The apps join existing meshes and approve new devices; a device running the CLI creates the mesh.</p>
@@ -283,7 +274,6 @@ scoop install noscat</pre><button type="button">copy</button></div>
 <section class="band">
   <div class="wrap proto">
     <div class="section-head">
-      <span class="eyebrow">Open protocol</span>
       <h2>The protocol is documented</h2>
       <p class="lede">Everything Noscat sends is specified in a draft NIP, so other clients can be written against it. A White Noise account can also be invited into a mesh.</p>
     </div>
@@ -296,8 +286,8 @@ scoop install noscat</pre><button type="button">copy</button></div>
 
 <footer>
   <div class="wrap">
-    <span>Noscat 0.8.1 · MIT licensed</span>
-    <span><a href="https://github.com/Letdown2491/noscat">Source</a> · <a href="https://github.com/Letdown2491/noscat/issues">Issues</a> · <a href="https://github.com/Letdown2491/noscat/releases">Releases</a></span>
+    <span>Noscat 0.8.1, MIT licensed</span>
+    <span class="footlinks"><a href="https://github.com/Letdown2491/noscat">Source</a><a href="https://github.com/Letdown2491/noscat/issues">Issues</a><a href="https://github.com/Letdown2491/noscat/releases">Releases</a></span>
   </div>
 </footer>
 
