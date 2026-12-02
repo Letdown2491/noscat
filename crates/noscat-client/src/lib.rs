@@ -941,11 +941,23 @@ impl Inner {
                 });
             }
             let reason = c.inner.close_reason();
-            {
+            let superseded = {
                 let mut m = me.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if m.get(&c.peer).is_some_and(|x| x.inner.stable_id() == c.inner.stable_id()) {
-                    m.remove(&c.peer);
+                match m.get(&c.peer) {
+                    Some(x) if x.inner.stable_id() == c.inner.stable_id() => {
+                        m.remove(&c.peer);
+                        false
+                    }
+                    Some(_) => true,
+                    None => false,
                 }
+            };
+            // An older connection ending (often by timing out) after a newer
+            // one to the same member opened: the member is still connected,
+            // so nothing failed and nothing closed.
+            if superseded {
+                tracing::debug!(%peer, ?reason, "an older connection ended; a newer one is open");
+                return;
             }
             let error = match reason {
                 Some(quinn::ConnectionError::LocallyClosed | quinn::ConnectionError::ApplicationClosed(_)) | None => None,

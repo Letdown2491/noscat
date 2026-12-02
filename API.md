@@ -240,7 +240,7 @@ Peers are bech32 npubs.
 |---|---|---|
 | `Listening` | `npub, addr` | Receiving is set up; the pairing QR banner belongs here. |
 | `TunnelUp` | `peer` | A connection with a member is up (dialed or accepted). |
-| `TunnelClosed` | `peer, error` | It ended; `error` set when not a clean close. |
+| `TunnelClosed` | `peer, error` | It ended; `error` set when not a clean close. From 0.9, not sent when a newer connection to the same member had already opened (the older one ending, often by timing out, closes nothing the app sees). |
 | `TransferStarted` | `id, peer, name, size, incoming, path` | A transfer began, either direction; `id` names it in every later transfer event. `path` is the source of a send, `None` on a receive. |
 | `TransferDone` | `id, peer, path` | Whole file verified (sha256) and in place. On send, `path` is the source; on receive, the final file, whose name may differ from the sent one when it was taken. |
 | `TransferPartial` | `id, peer, path` | Receive ended without a whole file; the `.noscat-part` resumes on resend. |
