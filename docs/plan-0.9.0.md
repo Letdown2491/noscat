@@ -28,7 +28,7 @@ first thing to do):
       working.
 - [ ] When an old connection times out after a new one to the same device
       has opened, the log does not say that connecting failed.
-- [ ] `noscat expose --to` goes away, as its notice has said it would in
+- [x] `noscat expose --to` goes away, as its notice has said it would in
       0.9.0; `noscat up --to` replaces it. README, the man page and
       `--help` change with it.
 - [ ] Check whether `noscat up --to <ip:port>` reaches a device on the LAN today, as this device's default service. Document it if it does, with the services access rule that applies, or say it does not.
