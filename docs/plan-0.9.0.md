@@ -59,7 +59,7 @@ Found 2026-12-01 by reading the code; both confirmed by tests and fixed the same
 
 ## Reachable setup
 
-Proposed 2026-12-01. In 0.9.0 if it fits; otherwise its own release, since nothing else depends on it.
+Proposed 2026-12-01. Decided 2026-12-02: not in 0.9.0; it gets its own release, since nothing else depends on it. The items stay here until that release has a plan.
 
 - [ ] Use a public IPv6 address where the device has one. Otherwise offer, opt in and with no root, to ask the router to forward the port (UPnP IGD, NAT-PMP or PCP), renewing the mapping; if that fails, show the manual steps or suggest a VPS, and say so when the provider's CGNAT makes it impossible.
 - [ ] A reachability check that cannot pass by mistake: a direct connection from an address this device has not contacted recently, never through another member. When that cannot be arranged, it says "Not confirmed".
