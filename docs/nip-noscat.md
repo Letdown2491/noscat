@@ -367,6 +367,7 @@ them.
 Admission: the endpoint only accepts peers that are current members.
 On every roster change the device replaces its peer list; a removed
 device loses its links and sessions before the change returns.
+A device relays traffic only between two of its current members, and answers probes (service port 4434) only from them (since Noscat 0.9.0). A member that has not yet applied a removal still links the removed device, and without these rules other members would carry its traffic and answer it.
 
 Reachability: every mesh needs at least one member reachable from the
 others (a forwarded port, a server, a public IPv6 address). Members
