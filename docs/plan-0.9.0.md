@@ -26,8 +26,8 @@ first thing to do):
       and traffic is forwarded only between current members. Netrig
       covers a removed device, and the relayed paths that must keep
       working.
-- [ ] When an old connection times out after a new one to the same device
-      has opened, the log does not say that connecting failed.
+- [x] When an old connection times out after a new one to the same device
+      has opened, the log does not say that connecting failed. (The client no longer sends `TunnelClosed` for it; covered by reading the code, as the race is hard to set up offline.)
 - [x] `noscat expose --to` goes away, as its notice has said it would in
       0.9.0; `noscat up --to` replaces it. README, the man page and
       `--help` change with it.
