@@ -782,7 +782,14 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
             std::thread::spawn(move || c.join(&inviter, T))
         };
         asked(&a, c.npub());
-        a.invite(c.npub()).unwrap();
+        // Added back, its request from the first join may still be listed
+        // while its fresh key package is on the way: invite again until
+        // it is there.
+        let deadline = Instant::now() + T;
+        while let Err(e) = a.invite(c.npub()) {
+            assert!(Instant::now() < deadline && e.to_string().contains("no key package"), "{e}");
+            std::thread::sleep(Duration::from_millis(300));
+        }
         joiner.join().unwrap().unwrap();
     };
     let b_lists = |npub: &str, present: bool| {
@@ -873,7 +880,15 @@ fn the_default_service_can_be_another_device_on_the_lan() {
     b.set_access(Some(a.npub()), AccessGroup::Services, Some(AccessRule::Deny)).unwrap();
     let local = SocketAddr::from(([127, 0, 0, 1], free_tcp_port()));
     a.forward(b.npub(), local);
-    let mut s = TcpStream::connect(local).unwrap();
+    // The forward listens once it is set up.
+    let deadline = Instant::now() + T;
+    let mut s = loop {
+        match TcpStream::connect(local) {
+            Ok(s) => break s,
+            Err(e) => assert!(Instant::now() < deadline, "the forward never listened: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     s.set_read_timeout(Some(T)).unwrap();
     let _ = s.write_all(b"denied");
     let mut buf = [0u8; 6];
