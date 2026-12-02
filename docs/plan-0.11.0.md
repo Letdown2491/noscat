@@ -24,6 +24,8 @@ Decided 2026-11-25:
 - **Permissions of their own** (decided 2026-12-01): viewing a screen and controlling it are each a permission, apart from the terminal and from each other, shown in 0.10.0's Access section. Each is off until turned on, then asked on first use (allow once, always, or deny), so a device can allow some members only. No existing rule grants them: a member always allowed a terminal is not allowed a screen.
 - **Control from every client**: built-in viewers in both apps; the CLI
   opens a small viewer noscat serves on localhost.
+- **Sound later** (decided 2026-12-02): the device's audio alongside its screen is wanted, but not in 0.11.0. Keep room for it in the protocol (another stream beside video and input) so it can come in a later release without a new session format.
+- **remote-phone as a reference** (decided 2026-12-02): [remote-phone](https://github.com/dpk404/remote-phone) (MIT) shares an Android screen without ADB using the same pieces as our Android column, and its browser viewer decodes with WebCodecs. It is not a basis for the feature (Android only, Python viewer, LAN-only WebSocket), but phase 3 and the CLI's browser viewer borrow from it where it helps, with attribution.
 
 ## Components
 
@@ -118,6 +120,7 @@ protocol and host below are built after it.
 - [ ] Host: MediaProjection capture, MediaCodec encode, input through an
       accessibility service (the user enables it once); a notification
       to approve each session.
+- [ ] Before starting, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
 - [ ] Viewer: native MediaCodec decode on a surface; tap and drag as
       mouse, long press as right click, pinch to zoom, on-screen keyboard
       with a key bar (Esc, Ctrl, Alt).
