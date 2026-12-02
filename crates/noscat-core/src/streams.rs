@@ -391,7 +391,10 @@ impl Streams {
                 while probe_rx.recv_batch(&mut batch, 64).await.is_some() {
                     for d in batch.drain(..) {
                         match d.data.first() {
-                            Some(&PROBE_REQ) => {
+                            // Members only: FIPS admits only members as
+                            // peers, but a member that still lists a removed
+                            // device relays its sessions to us.
+                            Some(&PROBE_REQ) if dp.is_member(&d.from) => {
                                 let _ = dp.send_now(&d.from, PROBE_PORT, vec![PROBE_ACK]);
                             }
                             Some(&PROBE_ACK) => {

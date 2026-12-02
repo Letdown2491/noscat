@@ -179,6 +179,8 @@ pub struct Dataplane {
     ep: Arc<FipsEndpoint>,
     device: PublicKey,
     members: RwLock<HashSet<PublicKey>>,
+    /// Relays only between members (kept in step with `members`).
+    relay_policy: Arc<MembersOnly>,
     /// Last advert content seen per member.
     advertised: std::sync::Mutex<std::collections::HashMap<PublicKey, String>>,
 }
@@ -193,6 +195,35 @@ impl std::fmt::Debug for Dataplane {
 
 fn to_device(p: &PeerIdentity) -> Option<PublicKey> {
     PublicKey::from_slice(&p.pubkey().serialize()).ok()
+}
+
+/// What this device relays for others: only traffic between two of its
+/// members. FIPS already links only members (`configured_only`), but a
+/// member that still lists a device this one removed could otherwise send
+/// that device's sessions through here. The source address is the sender's
+/// claim, not proven to a relay; the destination still checks who it talks
+/// to ([`crate::streams`]).
+#[derive(Debug, Default)]
+struct MembersOnly {
+    addrs: RwLock<HashSet<fips_core::NodeAddr>>,
+}
+
+impl MembersOnly {
+    fn set(&self, members: &HashSet<PublicKey>) {
+        let addrs = members.iter().filter_map(to_peer).map(|p| *p.node_addr()).collect();
+        if let Ok(mut a) = self.addrs.write() {
+            *a = addrs;
+        }
+    }
+}
+
+impl fips_core::node::ForwardingPolicy for MembersOnly {
+    fn admit(&self, r: &fips_core::node::ForwardingRequest<'_>) -> Option<u64> {
+        let a = self.addrs.read().ok()?;
+        (a.contains(&r.source) && a.contains(&r.destination)).then_some(0)
+    }
+
+    fn complete(&self, _token: u64, _outcome: fips_core::node::ForwardingOutcome) {}
 }
 
 fn to_peer(device: &PublicKey) -> Option<PeerIdentity> {
@@ -274,11 +305,13 @@ impl Dataplane {
             send_buf_size: UDP_SOCKET_BUFFER,
             ..UdpConfig::default()
         });
+        let relay_policy = Arc::new(MembersOnly::default());
         // The bind future is large (about 32 KB); box it off the caller's stack.
         let ep = Box::pin(
             FipsEndpoint::builder()
                 .config(config)
                 .without_system_tun()
+                .forwarding_policy(relay_policy.clone())
                 .bind(),
         )
         .await
@@ -287,6 +320,7 @@ impl Dataplane {
             ep: Arc::new(ep),
             device: identity.public_key(),
             members: RwLock::new(HashSet::new()),
+            relay_policy,
             advertised: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -320,15 +354,20 @@ impl Dataplane {
         }
         // Shrink the set first so adverts from removed members are refused
         // while FIPS applies the change.
-        self.members
-            .write()
-            .map_err(|_| DataplaneError::Fips("member lock poisoned".into()))?
-            .retain(|d| set.contains(d));
+        {
+            let mut m = self
+                .members
+                .write()
+                .map_err(|_| DataplaneError::Fips("member lock poisoned".into()))?;
+            m.retain(|d| set.contains(d));
+            self.relay_policy.set(&m);
+        }
         {
             let mut seen = self.advertised.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             seen.retain(|d, _| set.contains(d));
         }
         self.ep.update_peers(configs).await.map_err(fips_err)?;
+        self.relay_policy.set(&set);
         *self
             .members
             .write()
@@ -336,7 +375,8 @@ impl Dataplane {
         Ok(())
     }
 
-    fn is_member(&self, device: &PublicKey) -> bool {
+    /// Whether `device` is in the member set ([`Self::set_members`]).
+    pub fn is_member(&self, device: &PublicKey) -> bool {
         self.members.read().is_ok_and(|m| m.contains(device))
     }
 

@@ -22,10 +22,7 @@ first thing to do):
 - [ ] Netrig: the cone/cone, 3% loss, QUIC after a direct link scenario
       once in five runs never forms the direct link in 75 s (FIPS NAT
       traversal); reruns pass. Find out whether a punch retry is missing.
-- [ ] Probes answer current members only, as QUIC connections already do,
-      and traffic is forwarded only between current members. Netrig
-      covers a removed device, and the relayed paths that must keep
-      working.
+- [x] Probes answer current members only, as QUIC connections already do, and traffic is forwarded only between current members. Both were open: a device answered a probe from a non-member relayed through a member that still listed it, and a member relayed for a device it had removed. Probes now check the member list, and the data plane gives FIPS a forwarding policy that admits only traffic between two of this device's members. Tests in `crates/noscat-core/tests/dataplane_streams.rs` (each fails without its fix); the full netrig suite covers the relayed paths that must keep working.
 - [x] When an old connection times out after a new one to the same device
       has opened, the log does not say that connecting failed. (The client no longer sends `TunnelClosed` for it; covered by reading the code, as the race is hard to set up offline.)
 - [x] `noscat expose --to` goes away, as its notice has said it would in

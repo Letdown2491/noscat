@@ -147,6 +147,68 @@ async fn non_members_cannot_reach_each_other() {
     assert!(matches!(err, StreamsError::Unreachable(_)), "{err}");
 }
 
+/// A device that is not A's member cannot reach A through a member that
+/// still lists it (one that has not yet applied its removal): no probe
+/// answer and no QUIC connection, relayed or not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_member_gets_nothing_through_a_member_that_still_lists_it() {
+    watchdog("a_non_member_gets_nothing_through_a_member_that_still_lists_it", 120);
+    let (a, b, c) = (device().await, device().await, device().await);
+    a.dp.set_members(&[member(&b)]).await.unwrap();
+    b.dp.set_members(&[member(&a), member(&c)]).await.unwrap();
+    c.dp.set_members(&[member(&a), member(&b)]).await.unwrap();
+    a.streams.retain_members(&[b.id.public_key()]).await;
+    a.streams
+        .probe(b.id.public_key(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    c.streams
+        .probe(b.id.public_key(), Duration::from_secs(10))
+        .await
+        .unwrap();
+    let err = c
+        .streams
+        .probe(a.id.public_key(), Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StreamsError::Unreachable(_)), "{err}");
+    assert!(
+        c.streams
+            .connect(a.id.public_key(), Duration::from_secs(5))
+            .await
+            .is_err(),
+        "a non-member connected through a member"
+    );
+}
+
+/// A member relays only between its own members. Chain C, D, B, A, where
+/// B no longer lists C (B removed it; D has not caught up) and A still
+/// does: C's traffic to A has to cross B, and B drops it. A reaches B and
+/// D reaches B, so the chain itself works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_relays_only_between_its_members() {
+    watchdog("a_member_relays_only_between_its_members", 120);
+    let (a, b, c, d) = (device().await, device().await, device().await, device().await);
+    let bare = |x: &Device| Member::new(x.id.public_key());
+    a.dp.set_members(&[member(&b), bare(&c)]).await.unwrap();
+    b.dp.set_members(&[member(&a), member(&d)]).await.unwrap();
+    d.dp.set_members(&[member(&b), member(&c)]).await.unwrap();
+    c.dp.set_members(&[member(&d), bare(&a)]).await.unwrap();
+    for (x, y) in [(&a, &b), (&d, &b), (&c, &d)] {
+        x.streams.probe(y.id.public_key(), Duration::from_secs(10)).await.unwrap();
+    }
+    // D, a member of both B and A's side, is relayed: B lists D and A.
+    d.dp.set_members(&[member(&b), member(&c), bare(&a)]).await.unwrap();
+    a.dp.set_members(&[member(&b), bare(&c), bare(&d)]).await.unwrap();
+    d.streams.probe(a.id.public_key(), Duration::from_secs(15)).await.expect("B relays between two of its members");
+    let err = c
+        .streams
+        .probe(a.id.public_key(), Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StreamsError::Unreachable(_)), "B relayed for a device it removed: {err}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn removing_a_member_cuts_it_off() {
     watchdog("removing_a_member_cuts_it_off", 120);
