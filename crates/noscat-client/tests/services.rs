@@ -282,6 +282,18 @@ fn a_members_web_service_opens_through_the_proxy() {
     let dir = host.state_dir().to_path_buf();
     assert_eq!(noscat_core::services::load(&dir).into_iter().map(|s| s.name).collect::<Vec<_>>(), vec!["db".to_string()]);
 
+    // At most 32: the 33rd is refused and nothing is saved for it.
+    let max = noscat_core::services::MAX_SERVICES;
+    for i in 1..max {
+        host.add_service(Service { name: format!("s{i}"), port: 20_000 + i as u16, kind: ServiceKind::Tcp }).unwrap();
+    }
+    assert_eq!(host.services().len(), max);
+    let err = host.add_service(Service { name: "one-more".into(), port: 30_000, kind: ServiceKind::Tcp }).unwrap_err();
+    assert!(err.to_string().contains("at most"), "{err}");
+    assert_eq!(noscat_core::services::load(&dir).len(), max);
+    // Replacing one by name is still fine at the limit.
+    host.add_service(Service { name: "s1".into(), port: 29_999, kind: ServiceKind::Tcp }).unwrap();
+
     drop(viewer);
     drop(host);
     drop(relay);

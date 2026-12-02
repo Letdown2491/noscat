@@ -813,6 +813,53 @@ mod tests {
         assert_eq!(serde_json::to_string(&Reply::Done).unwrap(), r#"{"t":"done"}"#);
     }
 
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("noscat-control-{}-{tag}-{}", std::process::id(), rand::random::<u32>()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A fake device on a port: answers one request with `reply` lines.
+    async fn answering(reply: &'static str) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((c, _)) = l.accept().await {
+                let (r, mut w) = c.into_split();
+                let mut line = String::new();
+                let _ = BufReader::new(r).read_line(&mut line).await;
+                let _ = w.write_all(reply.as_bytes()).await;
+            }
+        });
+        port
+    }
+
+    fn write_file(dir: &Path, port: u16, service: bool) {
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&ControlFile { port, token: "t".into(), service }).unwrap()).unwrap();
+    }
+
+    /// Only a long-running device that answers counts: no file, a file
+    /// from a device run for one command, a stale port and an error reply
+    /// do not.
+    #[tokio::test]
+    async fn service_running_needs_an_answer() {
+        let dir = scratch("running");
+        assert!(!service_running(&dir).await, "no control file");
+        let ok = answering("{\"t\":\"done\"}\n").await;
+        write_file(&dir, ok, false);
+        assert!(!service_running(&dir).await, "a device run for one command");
+        write_file(&dir, ok, true);
+        assert!(service_running(&dir).await);
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        write_file(&dir, free, true);
+        assert!(!service_running(&dir).await, "nothing on the port");
+        write_file(&dir, answering("{\"t\":\"error\",\"error\":\"bad token\"}\n").await, true);
+        assert!(!service_running(&dir).await, "an error reply");
+        write_file(&dir, answering("HTTP/1.1 400 Bad Request\r\n\r\n").await, true);
+        assert!(!service_running(&dir).await, "something else on the port");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // A control file from before 0.6 has no `service` flag.
     #[test]
     fn old_control_files_read() {

@@ -638,7 +638,12 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
         Event::AccessRequest { id, .. } => Some(*id),
         _ => None,
     });
-    b.answer_access(id, AccessAnswer::Deny).unwrap();
+    let _ = id;
+    // Answered by device and group (`noscat deny <device> control`), not by
+    // id: only a waiting request of that group counts.
+    assert!(!b.answer_waiting(&an, AccessGroup::Send, false).unwrap(), "nothing waits in send");
+    assert!(b.answer_waiting(&an, AccessGroup::Control, false).unwrap());
+    assert!(!b.answer_waiting(&an, AccessGroup::Control, false).unwrap(), "answered already");
     let err = opener.join().unwrap().err().expect("a denied terminal opened");
     assert!(err.to_string().contains("not permitted"), "{err}");
 
