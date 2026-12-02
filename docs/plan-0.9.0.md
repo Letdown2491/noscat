@@ -64,10 +64,10 @@ Ideas, not decided:
 
 ## Access fixes
 
-Found 2026-12-01 by reading the code, not yet tested. Test each first, then fix what is confirmed.
+Found 2026-12-01 by reading the code; both confirmed by tests and fixed the same day (`blocking_a_member_ends_what_it_has_open` and `a_removed_member_loses_its_allows_and_keeps_its_blocks` in `crates/noscat-client/tests/client.rs`).
 
-- [ ] A rule that stops allowing something ends what is already open under it: blocking a member, changing a default, or resetting a member's rules closes its forwards, terminals and other streams. Today `set_access` saves the rule and refreshes the control offer, and nothing closes what is open (terminals can be ended separately).
-- [ ] A member removed from the mesh loses its allow rules and keeps its blocks, so a device added back with the same key starts from the defaults. Today its rules stay in `access.json`, so an old "always" for control would let it straight back into a terminal. A rejoin by readmission (ADR 0009) is not a removal, and this must work when this device missed both the removal and the add.
+- [x] A rule that stops allowing something ends what is already open under it: blocking a member, changing a default, or resetting a member's rules closes its forwards, terminals and other streams. Today `set_access` saves the rule and refreshes the control offer, and nothing closes what is open (terminals can be ended separately).
+- [x] A member removed from the mesh loses its allow rules and keeps its blocks, so a device added back with the same key starts from the defaults. Today its rules stay in `access.json`, so an old "always" for control would let it straight back into a terminal. A rejoin by readmission (ADR 0009) is not a removal, and this must work when this device missed both the removal and the add. As built: a readmission is one commit that never takes the member out of the roster, so it keeps its rules. A device that missed both the removal and the add cannot tell them apart from nothing happening, and keeps the rules; closing that needs the commits to say which leaf is new, and is left for later.
 
 ## Reachable setup
 

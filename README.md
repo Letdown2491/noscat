@@ -258,6 +258,8 @@ to answer (a server running `noscat up`) refuses it unless you allow it
 ahead of time. The rules stay on the device; other members never see
 them.
 
+A change applies at once to what is already open: denying a member ends its open forwards, incoming files or shell sessions in that group. A member removed from the mesh loses what you allowed it and keeps what you denied, so if it is added back it starts from the defaults.
+
 ```
 noscat access                      # the rules, and recent refused or asked requests
 noscat allow laptop control        # a member by name or npub

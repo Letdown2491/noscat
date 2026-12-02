@@ -174,6 +174,10 @@ first use, which on a device without an app to answer means refused.
 The rules stay on this device; no other member learns them.
 .B reset
 drops a member's own rules.
+A change applies at once to what is already open: denying a member ends
+its open forwards, incoming files or terminal sessions in that group.
+A member removed from the mesh loses its allow rules and keeps its
+denials, so if added back it starts from the defaults.
 .TP
 .B allow \fImember\fR|\fBeveryone\fR \fIgroup\fR [\fB\-\-once\fR]
 Allow a member a group, or with
