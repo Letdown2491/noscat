@@ -78,13 +78,13 @@ pairing work may replace:
       33rd service, `service_argv` with `--reachable=`. Done (the duplicate port already had one).
 - [x] Core cleanups: one `log_terminal`, one identity file mode check,
       `ADVERT_KIND` named for what it is (`FIPS_ADVERT_KIND` and `MEMBER_ADVERT_KIND`; the other two already had one copy each).
-- [ ] Desktop: `handle_event` as a pure function with tests (transfer id
+- [x] Desktop: `handle_event` as a pure function with tests (transfer id
       matching, chat acks, Stopped); a virtualized chat list (bubbles of
       varying height); one card and row helper for Settings, Services and
       Join; one helper for the spawn, generation check and update
       pattern.
-- [ ] Android: toast and clipboard helpers, one terminal event match,
-      one `startIfWanted` call path, roster merge tests.
+- [x] Android: toast and clipboard helpers, one terminal event match,
+      one `startIfWanted` call path, roster merge tests. Done in both apps (desktop: `apply_event` returning effects, a GPUI `list` for the conversation, `on_client`, `ui::card` and `ui::row`; Android: `Feedback.kt`, `toTerminal`, `ensureRunning`, `mergeRoster` with `RosterTest`).
 
 ## Release
 
