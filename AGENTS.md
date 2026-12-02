@@ -7,8 +7,8 @@ Guidance for AI agents working in this repo.
 noscat: a Nostr-native, userspace device mesh. Membership is a Marmot (MLS)
 group carried by Nostr relays; data goes device to device over FIPS with QUIC
 streams on top. Packaged as a Rust CLI (`crates/noscat`) and reusable client
-library (`crates/noscat-client`). Version 0.8.1; `docs/releasing.md` is the
-release checklist, `docs/plan-0.8.0.md` the plan 0.8 came from, and
+library (`crates/noscat-client`). Version 0.9.0; `docs/releasing.md` is the
+release checklist, `docs/plan-0.9.0.md` the plan 0.9 came from, and
 `docs/adr/` records why things are the way they are. Build/test in the
 podman container only; the host has no toolchain:
 
