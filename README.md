@@ -307,6 +307,8 @@ noscat forward <npub> --port 2222          # on another member; then: ssh -p 222
 A forward listens on 127.0.0.1. `--bind <ip>` picks another address;
 anyone who can reach it can use the forward.
 
+The default service can also be another device on this member's LAN, such as `noscat up --to 192.168.1.50:80` for a printer's page. Members who may use services (the `services` group) reach it, and the LAN device sees this member's address, not theirs, so Noscat's rules are the only check on who uses it. Reserve the device's address on the router, or it may later belong to another device.
+
 ### Services
 
 A member offers local ports by name; members' browsers open web services

@@ -221,7 +221,8 @@ struct UpArgs {
     /// Where received files go [default: ~/Downloads].
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Bridge members' default-service streams to this TCP service, e.g. 127.0.0.1:22.
+    /// Bridge members' default-service streams to this TCP service, e.g.
+    /// 127.0.0.1:22, or a device on the LAN (192.168.1.50:80).
     #[arg(long)]
     to: Option<SocketAddr>,
     /// Before 0.8.0: let members forward to this local port. Now a quick
