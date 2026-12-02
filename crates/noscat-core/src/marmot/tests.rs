@@ -95,7 +95,7 @@ fn create_invite_and_talk() {
     let got = apps(&got);
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].pubkey, b.pk());
-    assert_eq!(got[0].kind, ADVERT_KIND);
+    assert_eq!(got[0].kind, MEMBER_ADVERT_KIND);
     assert_eq!(got[0].tag("name"), Some("laptop"));
     assert_eq!(got[0].tag("reachable"), Some("1"));
     // Duplicates are dropped; our own echo is ignored.
@@ -114,7 +114,7 @@ fn third_device_and_removal() {
     assert_eq!(a.roster(), set(&[&a, &b, &c]));
     assert_eq!(c.roster(), set(&[&a, &b, &c]));
 
-    let ev = c.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let ev = c.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
     assert_eq!(apps(&b.g.process(&ev).unwrap()).len(), 1);
 
@@ -130,7 +130,7 @@ fn third_device_and_removal() {
     assert!(b.g.members().unwrap().iter().all(|m| m.admin));
 
     // C's later messages no longer reach anyone; B and A still talk.
-    let ev = b.g.send_app(ADVERT_KIND, Vec::new(), "hi".into()).unwrap();
+    let ev = b.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "hi".into()).unwrap();
     assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
 }
 
@@ -170,7 +170,7 @@ fn abandoned_commit_changes_nothing() {
     assert_eq!(a.g.epoch(), epoch);
     assert_eq!(a.roster(), set(&[&a, &b]));
     // The mesh still works.
-    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert_eq!(apps(&b.g.process(&ev).unwrap()).len(), 1);
 }
 
@@ -180,7 +180,7 @@ fn state_survives_restart() {
     a.reopen();
     b.reopen();
     assert_eq!(a.roster(), set(&[&a, &b]));
-    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), "after restart".into()).unwrap();
+    let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "after restart".into()).unwrap();
     let got = b.g.process(&ev).unwrap();
     assert_eq!(apps(&got)[0].content, "after restart");
     // And a membership change after restart.
@@ -225,7 +225,7 @@ fn state_with_history_inside_migrates() {
 fn an_older_snapshot_never_lands_over_a_newer_one() {
     let (mut a, b) = mesh_of_two();
     let old = a.g.snapshot().unwrap();
-    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), "x".into()).unwrap();
+    let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "x".into()).unwrap();
     drop(ev);
     let new = a.g.snapshot().unwrap();
     let new_bytes = new.state.1.clone();
@@ -271,7 +271,7 @@ fn messages_from_a_future_epoch_wait_for_the_commit() {
     let mut c = Dev::new("c");
     let commit = invite(&mut a, &mut c);
     // C speaks at the new epoch before B has seen the commit.
-    let ev = c.g.send_app(ADVERT_KIND, Vec::new(), "early".into()).unwrap();
+    let ev = c.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "early".into()).unwrap();
     assert!(b.g.process(&ev).unwrap().is_empty());
     let ch = b.g.process(&commit).unwrap();
     assert_eq!(apps(&ch).len(), 1, "the deferred message is delivered after the commit: {ch:?}");
@@ -300,15 +300,15 @@ fn concurrent_commits_converge() {
     assert_eq!(a.g.epoch(), b.g.epoch());
     assert_eq!(a.g.current_key().unwrap(), b.g.current_key().unwrap());
     // And they can talk on the converged branch.
-    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), "after race".into()).unwrap();
+    let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "after race".into()).unwrap();
     assert_eq!(apps(&b.g.process(&ev).unwrap()).len(), 1);
 }
 
 #[test]
 fn group_events_use_fresh_keys_and_one_h_tag() {
     let (mut a, _b) = mesh_of_two();
-    let e1 = a.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
-    let e2 = a.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let e1 = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let e2 = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert_ne!(e1.pubkey, e2.pubkey);
     assert_ne!(e1.pubkey, a.pk());
     assert_eq!(e1.tags.iter().filter(|t| t.as_slice()[0] == "h").count(), 1);
@@ -543,8 +543,8 @@ fn admins_committing_one_leave_converge_after_each_spoke() {
     let ob = b.g.commit_pending().unwrap().expect("b commits the leave");
     a.g.confirm().unwrap();
     b.g.confirm().unwrap();
-    let ea = a.g.send_app(ADVERT_KIND, Vec::new(), "a".into()).unwrap();
-    let eb = b.g.send_app(ADVERT_KIND, Vec::new(), "b".into()).unwrap();
+    let ea = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "a".into()).unwrap();
+    let eb = b.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "b".into()).unwrap();
 
     a.g.process(&ob.commit).unwrap();
     a.g.process(&eb).unwrap();
@@ -553,7 +553,7 @@ fn admins_committing_one_leave_converge_after_each_spoke() {
 
     assert_eq!(a.g.epoch(), b.g.epoch());
     assert_eq!(a.g.current_key().unwrap(), b.g.current_key().unwrap(), "a and b stayed on their own branches");
-    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), "after".into()).unwrap();
+    let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "after".into()).unwrap();
     assert_eq!(apps(&b.g.process(&ev).unwrap()).len(), 1);
 }
 
@@ -583,11 +583,11 @@ fn a_witness_arriving_after_the_race_moves_the_loser() {
     let ob = b.g.commit_pending().unwrap().expect("b commits the leave");
     a.g.confirm().unwrap();
     b.g.confirm().unwrap();
-    let ea = a.g.send_app(ADVERT_KIND, Vec::new(), "a".into()).unwrap();
-    let eb = b.g.send_app(ADVERT_KIND, Vec::new(), "b".into()).unwrap();
+    let ea = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "a".into()).unwrap();
+    let eb = b.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "b".into()).unwrap();
 
     d.g.process(&oa.commit).unwrap();
-    let ed = d.g.send_app(ADVERT_KIND, Vec::new(), "d".into()).unwrap();
+    let ed = d.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "d".into()).unwrap();
     for ev in [&ed, &ob.commit, &eb] {
         a.g.process(ev).unwrap();
     }
@@ -601,7 +601,7 @@ fn a_witness_arriving_after_the_race_moves_the_loser() {
     let key = a.g.current_key().unwrap();
     assert_eq!(b.g.current_key().unwrap(), key, "b is not on a's branch");
     assert_eq!(d.g.current_key().unwrap(), key, "d is not on a's branch");
-    let ev = b.g.send_app(ADVERT_KIND, Vec::new(), "after".into()).unwrap();
+    let ev = b.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "after".into()).unwrap();
     assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
     assert_eq!(apps(&d.g.process(&ev).unwrap()).len(), 1);
 }
@@ -654,7 +654,7 @@ fn a_device_that_fell_behind_is_readmitted() {
     b.g.process(&commit).unwrap();
     // b misses more commits than it could ever rewind.
     commit_away(&mut a, &mut [&mut c], MAX_REWIND as usize + 2);
-    let ev = a.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert!(b.g.process(&ev).unwrap().is_empty(), "b cannot open the current epoch");
     assert_eq!(b.g.meta.undecryptable.len(), 1);
 
@@ -684,10 +684,10 @@ fn a_device_that_fell_behind_is_readmitted() {
 
     // Everyone talks again, in both directions; and it survives a restart.
     b.reopen();
-    let ev = b.g.send_app(ADVERT_KIND, Vec::new(), "back".into()).unwrap();
+    let ev = b.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "back".into()).unwrap();
     assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
     assert_eq!(apps(&c.g.process(&ev).unwrap()).len(), 1);
-    let ev = c.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let ev = c.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert_eq!(apps(&b.g.process(&ev).unwrap()).len(), 1);
     assert_eq!(b.roster(), set(&[&a, &b, &c]));
 }
@@ -713,7 +713,7 @@ fn a_member_that_lost_its_state_is_readmitted() {
     let gw = a.g.wrap_welcome(&out.welcomes[0]).unwrap();
     b2.g.join(&gw, Some(a.pk())).unwrap().expect("joined");
     assert_eq!(b2.roster(), set(&[&a, &b]));
-    let ev = b2.g.send_app(ADVERT_KIND, Vec::new(), String::new()).unwrap();
+    let ev = b2.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert_eq!(apps(&a.g.process(&ev).unwrap()).len(), 1);
 }
 

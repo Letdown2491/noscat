@@ -19,9 +19,9 @@ first thing to do):
 
 ## Reliability
 
-- [ ] Netrig: the cone/cone, 3% loss, QUIC after a direct link scenario
+- [x] Netrig: the cone/cone, 3% loss, QUIC after a direct link scenario
       once in five runs never forms the direct link in 75 s (FIPS NAT
-      traversal); reruns pass. Find out whether a punch retry is missing.
+      traversal); reruns pass. Find out whether a punch retry is missing. On 2026-12-02 it passed 20 runs in a row (at one in five, 20 passes would happen about 1% of the time), so no retry is missing now; most likely the punch timing fix in `third_party/` or this release's quieter links ended it. If it comes back, `KEEP_LOGS` keeps the conntrack tables that show why.
 - [x] Probes answer current members only, as QUIC connections already do, and traffic is forwarded only between current members. Both were open: a device answered a probe from a non-member relayed through a member that still listed it, and a member relayed for a device it had removed. Probes now check the member list, and the data plane gives FIPS a forwarding policy that admits only traffic between two of this device's members. Tests in `crates/noscat-core/tests/dataplane_streams.rs` (each fails without its fix); the full netrig suite covers the relayed paths that must keep working.
 - [x] When an old connection times out after a new one to the same device
       has opened, the log does not say that connecting failed. (The client no longer sends `TunnelClosed` for it; covered by reading the code, as the race is hard to set up offline.)
@@ -76,8 +76,8 @@ pairing work may replace:
 - [ ] Tests: `renamed`/`note_names`, `answer_waiting`, a bad token and
       `service_running`, `add_service` refusing a duplicate port and a
       33rd service, `service_argv` with `--reachable=`.
-- [ ] Core cleanups: one `log_terminal`, one identity file mode check,
-      `ADVERT_KIND` named for what it is.
+- [x] Core cleanups: one `log_terminal`, one identity file mode check,
+      `ADVERT_KIND` named for what it is (`FIPS_ADVERT_KIND` and `MEMBER_ADVERT_KIND`; the other two already had one copy each).
 - [ ] Desktop: `handle_event` as a pure function with tests (transfer id
       matching, chat acks, Stopped); a virtualized chat list (bubbles of
       varying height); one card and row helper for Settings, Services and

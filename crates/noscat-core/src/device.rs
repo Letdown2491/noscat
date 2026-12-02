@@ -36,7 +36,7 @@ use crate::dataplane::{Dataplane, DataplaneConfig, DataplaneError, Member, PeerL
 use crate::identity::Identity;
 use crate::marmot::transport::AppEvent;
 use crate::marmot::{
-    self, ADVERT_KIND, Change, GROUP_KIND, INBOX_RELAYS_KIND, KEY_PACKAGE_KIND, MemberState, MeshError,
+    self, MEMBER_ADVERT_KIND, Change, GROUP_KIND, INBOX_RELAYS_KIND, KEY_PACKAGE_KIND, MemberState, MeshError,
     MeshGroup, Outgoing, RELAY_LIST_KIND,
 };
 use crate::relay::{self, Presence};
@@ -1868,7 +1868,7 @@ impl Device {
                     roster = true;
                     let _ = self.inner.events.send(DeviceEvent::Roster(r));
                 }
-                Change::App(ev) if ev.kind == ADVERT_KIND => self.on_advert(ev).await,
+                Change::App(ev) if ev.kind == MEMBER_ADVERT_KIND => self.on_advert(ev).await,
                 Change::App(ev) => {
                     let _ = self.inner.events.send(DeviceEvent::App(ev));
                 }
