@@ -534,6 +534,9 @@ noscat:<npub>?relay=<url>&relay=<url>
   `Referer`), another member's service included, except a link followed
   from a `*.localhost` page (never in a frame), checking each request on
   a connection, not only the first.
+  It also drops the `Domain` attribute from a service's `Set-Cookie`
+  (since 0.9.0), so a cookie stays with the service that set it rather
+  than reaching every `*.localhost` site its domain would cover.
 - Each device keeps its group state in one file written atomically with
   owner-only permissions. Anyone who reads it can act as that device.
 - A member can do to a device only what that device's access rules
