@@ -113,6 +113,7 @@ Only once the crates are on crates.io:
 2. Check README and AGENTS still match the build.
 3. Commit, push, `git tag v0.7.0 && git push origin v0.7.0`, and attach
    the APK with its notes, written as for noscat: `gh release create v0.7.0 app/build/outputs/apk/release/app-release.apk --notes-file notes.md`.
+4. Publish to Zapstore: `zsp publish` in the repo root takes that release's APK (`zapstore.yaml`, signed with `SIGN_WITH` from the gitignored `.env`). `zsp check` first shows what Zapstore will see without publishing anything.
 
 ## 4. After
 
