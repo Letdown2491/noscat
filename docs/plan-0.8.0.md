@@ -11,6 +11,8 @@ DNS are 0.9.0 (`docs/plan-0.9.0.md`); Bluetooth and relays through the
 mesh are 0.10.0 (`docs/plan-0.10.0.md`). macOS moved to 0.11.0 and the
 screen to 0.12.0.
 
+Re-cut again 2026-11-30, after 0.8.1, and on 2026-12-01. The numbers in this plan are from before that: pairing, a private mesh without DNS and the relay in Rust are now in `docs/plan-0.13.0.md`, Bluetooth and relays through the mesh in `docs/plan-0.14.0.md`, the screen in `docs/plan-0.11.0.md`, and macOS, without Bluetooth, in `docs/plan-0.12.0.md`. LAN targets and offering a dev server, left for later below, are in `docs/plan-0.10.0.md`.
+
 - **Services by name in a browser** (#21, decided 2026-11-27): a device
   lists the services it offers, and every member reaches them at
   `*.localhost` URLs.

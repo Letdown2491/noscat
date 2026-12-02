@@ -1,111 +1,54 @@
-# noscat 0.10.0 plan: Bluetooth
+# noscat 0.10.0 plan: services
 
-0.10.0 lets a device with no working network (no Wi-Fi, no mobile data)
-stay in the mesh through a nearby member over Bluetooth LE. It ships in
-lockstep in noscat (Linux CLI), noscat-desktop (Linux) and
-noscat-android. macOS follows in 0.11.0 (`docs/plan-0.11.0.md`). Windows
-is out: it has no Bluetooth LE L2CAP channels for apps, and the
-alternative needs upstream FIPS work we are not taking on.
+0.10.0 makes members' services easier to share and safer to offer: each service is opened by name and has its own access rule, the apps get an Access section of their own, a device can offer services on other devices on its LAN, the desktop app suggests services already running, and a service can have backup hosts. It ships in lockstep in noscat, noscat-desktop and noscat-android. Planned 2026-12-01, ahead of the screen (now 0.11.0), which uses the Access section built here. Nothing in it depends on two-way pairing (0.13.0).
 
-Decided 2026-11-25 (moved from 0.6.0 the same day, when 0.6.0 became
-access and privacy: `docs/plan-0.6.0.md`; moved from 0.8.0 to 0.10.0
-on 2026-11-27, after two-way pairing and a private mesh without DNS in
-0.9.0, which phase 4 builds on):
+Decided 2026-12-01:
 
-- **Opt-in**, per device: a toggle in Settings (desktop and Android) and
-  a saved CLI setting (`--bluetooth`). A device with it on advertises,
-  accepts and relays for members nearby.
-- **Every Linux build has it**, glibc and musl alike: one static binary,
-  no new package dependencies. See [ADR 0008](adr/0008-bluetooth-through-the-host-bridge.md).
-- **Relays through the mesh in the same release**: without it, a
-  Bluetooth-only device would miss membership changes, invites and names
-  until it was back online.
-- STUN for private meshes, once planned here, ships earlier in 0.6.0; the
-  BSD binaries in 0.7.0; services, rejoin and NIP-77 in 0.8.0; two-way
-  pairing and a private mesh without DNS in 0.9.0.
+- **Each device decides** who may do what to it, as since 0.6.0. There are no rules for the whole mesh, and no member can change another device's rules.
+- **Services are opened by name**, not only by port, and each has its own rule: everyone, chosen devices or nobody. An older device that asks by port gets the same rule; when its port cannot say which service it means, it is refused.
+- **Updating never gives anyone more access.** Saved services keep today's services rule, blocks included, until it is changed, and each new permission has its own default.
+- **Suggestions, never automatic sharing.** The list of running services stays on the device that found it; members see a service only once it is shared.
 
-## How it fits
+## Phase 1: services by name, with a rule each
 
-FIPS already routes through members: a device whose only link is
-Bluetooth to a laptop reaches every other member through that laptop,
-end to end encrypted (the laptop forwards what it cannot read). FIPS's
-Bluetooth transport uses LE L2CAP connection-oriented channels and a
-small advertised record naming the channel. Its host bridge
-(`host-ble-transport`) hands the platform calls to the application as
-commands (listen, advertise, scan, connect) and events (stream data,
-discoveries); noscat answers them per platform.
+- [ ] Wire (`docs/nip-noscat.md`): open a service by name. Adverts list services on other LAN devices in a way older devices ignore, so they never open a different service on the same port.
+- [ ] A rule per service in `access.json`, checked on every new connection. A blocked device gets nothing; otherwise the service's own rule applies, then the device's, then the default. A rule that stops allowing something ends what is open under it (0.9.0).
+- [ ] A rule stays with the service it was set on: a service that is deleted and its name reused starts with no rule of its own.
+- [ ] CLI: `noscat expose add <name> <port> --allow <device>` (repeatable; names to be settled) and a way to change it later. Without it, today's rules apply, so existing scripts keep working. README, man page and `--help` together.
+- [ ] `noscat-client`, `noscat-ffi` and API.md.
 
-```
-  noscat-core dataplane ── FIPS node ── UDP transport (as today)
-                               └─────── BLE transport (host bridge)
-                                            │ commands / events
-            ┌───────────────────────────────┼──────────────────────┐
-     Linux: zbus (BlueZ D-Bus)       Android: Kotlin via      macOS (0.9):
-     + kernel L2CAP sockets          noscat-ffi               CoreBluetooth
-     (CLI and desktop app)                                    (CLI and app)
-```
+## Phase 2: the Access section in the apps
 
-Admission is unchanged: links of any kind are members only (ADR 0005).
+The Access card becomes a section of its own, in four parts. Each app shows only what applies to it (on Android, sending).
 
-## Phase 1: spike (Linux)
+- [ ] **Devices:** everything one device may do, with a Block switch above the rest that overrides it without removing the device from the mesh.
+- [ ] **Services:** who may use each service, also reachable from the Services page; both edit the same rules.
+- [ ] **Activity:** waiting requests, recent refusals and open connections, each with a button to disconnect it. Kept on the device and limited in size.
+- [ ] **Defaults:** what devices without rules of their own may do, saying which existing devices a change affects. A change to everyone warns who it lets in.
+- [ ] Before allowing a terminal, say that a member with one can do what this user can, including change these rules.
 
-- [ ] Linux bridge: BlueZ over zbus (advertising via LEAdvertisingManager1,
-      the bootstrap record via GattManager1, scanning via Adapter1 and
-      ObjectManager signals) plus kernel L2CAP sockets (AF_BLUETOOTH,
-      SOCK_SEQPACKET) through libc. Builds static on musl.
-- [ ] Two Linux machines, one with networking off: chat and a file
-      reach a third member through the other, over Bluetooth.
-- [ ] Measure throughput and latency over one Bluetooth hop; check what
-      a user needs to advertise without root (group or polkit) on Fedora,
-      Debian, Arch and Alpine.
-- [ ] Check whether dropping FIPS's own glibc Bluetooth code (`bluer`)
-      also drops the libdbus build dependency.
+## Phase 3: services on other LAN devices
 
-## Phase 2: Linux CLI and desktop app
+- [ ] Offer one IP address and port on the LAN, fixed by this device (for example `noscat expose add printer 192.168.1.50:80`; the command is to be settled). No hostnames at first, so a DNS change cannot redirect it, and never a whole subnet. Nobody may use it until chosen.
+- [ ] HTTP and TCP first. HTTPS later: save the device's certificate and check it, never ignore certificate errors.
+- [ ] Docs: reserve the device's address on the router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it.
 
-- [ ] `Dataplane` config gains Bluetooth (off by default); the client
-      exposes it (`ClientConfig.bluetooth`, `set_bluetooth`).
-- [ ] CLI: `--bluetooth`, saved like the device name; `noscat status`
-      shows Bluetooth state (off, on, unavailable: no BlueZ, no adapter,
-      not permitted) and Bluetooth links.
-- [ ] Desktop: a Settings toggle with the same states and a hint when
-      advertising is not permitted.
-- [ ] Member list shows which links run over Bluetooth (CLI, desktop).
+## Phase 4: suggested services
 
-## Phase 3: Android
+- [ ] Desktop app and CLI (`noscat expose suggest`, name to be settled): list the ports this computer listens on, on Linux, Windows, macOS (desktop app in 0.12.0) and FreeBSD, without root. Name each by its program or a well-known port, otherwise "Unknown service on port N". **Share** opens the share dialog with its access choice, set to chosen devices; nothing is shared until then. **Not now** and **Don't ask again** stay on the device.
+- [ ] While the desktop app is open, offer a dev server when its port opens (the "later" of #21).
+- [ ] Never suggest Noscat's own ports, the Docker API or debugging ports. Warn about services that often have no login (databases, Redis, some AI model servers) and about services another user runs. Hide system services unless asked to show everything.
+- [ ] No Docker socket. No requests to an unknown port, except when the user asks to check one, on this computer, one port at a time.
+- [ ] The list stays out of logs and bug reports.
+- [ ] With phase 3: services other LAN devices announce (DNS-SD), as suggestions under the same rules.
 
-- [ ] noscat-ffi exposes the bridge (commands out, events in).
-- [ ] Kotlin side: L2CAP channels (Android 10+), advertising and
-      scanning, Bluetooth permissions, runs in the existing foreground
-      service.
-- [ ] Settings toggle; the member list marks Bluetooth links.
-- [ ] Test on the Pixel against a Linux desktop: phone in airplane mode
-      with Bluetooth on stays in the mesh through the desktop.
+## Phase 5: backup hosts
 
-## Phase 4: relays through the mesh
+- [ ] A service name not tied to one device (for example `<service>.shared.localhost:7080`; reserve the label, and handle a device already using it), served by members this device chooses, in order. The same name on another member never adds it.
+- [ ] Stay with one host until it cannot connect; then open connections drop and a new sign-in may be needed. Never resend a request the first host may have received. No data sync between hosts.
+- [ ] Docs: every chosen host can receive that site's login cookies, so choose only hosts trusted with that login.
 
-- [ ] A device with no route to its mesh relays reaches them through a
-      member that has one: the member proxies the relay connection over
-      a stream (members only, the relays the mesh lists only).
-- [ ] Private meshes: login (NIP-42) still uses the device's own key,
-      end to end through the proxy.
-- [ ] Relays through the mesh work in either direction: whichever member
-      regains a relay route serves the others (splits and
-      healing, 0.8.0).
-- [ ] Invites, removals, names and presence arrive on a Bluetooth-only
-      device; it catches up when its relay route comes back.
-- [ ] A private mesh's relay is already reached over FIPS (0.9.0), and
-      FIPS routes that through any member, Bluetooth included, which
-      forwards what it cannot read. The proxy is for relays outside the
-      mesh (public relays of a shared mesh): it carries the connection's
-      raw bytes (TCP, with TLS end to end), not WebSocket frames, so the
-      member that forwards sees neither queries nor events. (Marmot's
-      accumulation relay idea, marmot#431, lets its buffer see the
-      queries it serves; we have no need to.)
+## Release
 
-## Phase 5: release
-
-- [ ] Docs in all three repos (README, API, man page, nip-noscat for any
-      wire addition, CONTEXT terms), CI green, netns suite, a two-machine
-      Bluetooth test written down as a manual check.
-- [ ] Lockstep 0.10.0 per `docs/releasing.md`.
+- [ ] Netrig: a service by name, by port from an older device, a rule change that closes an open forward, a LAN target, and failover between backup hosts.
+- [ ] Docs in all three repos, CI green, the netns suite, `tests/mdk-interop`, and the lockstep 0.10.0 per `docs/releasing.md`.
