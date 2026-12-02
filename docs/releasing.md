@@ -70,6 +70,8 @@ attaches everything to the GitHub release, and updates the Homebrew tap,
 the Scoop bucket and the pacman repository. Wait for it to finish
 (`gh run watch`), and check `cargo search noscat-client` shows the version.
 
+The workflow's release has only the generated "Full Changelog" link: write its notes (`gh release edit v0.7.0 --notes-file notes.md`). A one-line summary, then the changes in plain words as bullets with a bold label (what users must do first), then that link. v0.8.1's notes in all three repos show the shape.
+
 Manual, from the release's assets:
 
 - **AUR**: unpack `noscat-aur-v0.7.0.tar.gz`, then push `PKGBUILD` and
@@ -98,7 +100,8 @@ Only once the crates are on crates.io:
 3. Check README and AGENTS still match the build.
 4. Commit, push, wait for CI, then `git tag v0.7.0 && git push origin
    v0.7.0`. The release workflow attaches `noscat-desktop` (Wayland) and
-   `noscat-desktop-x11`.
+   `noscat-desktop-x11`; then write the release's notes as for noscat
+   (the summary line says "Runs Noscat 0.7.0").
 
 ## 3. noscat-android
 
@@ -109,7 +112,7 @@ Only once the crates are on crates.io:
    first.
 2. Check README and AGENTS still match the build.
 3. Commit, push, `git tag v0.7.0 && git push origin v0.7.0`, and attach
-   the APK: `gh release create v0.7.0 app/build/outputs/apk/release/app-release.apk --generate-notes`.
+   the APK with its notes, written as for noscat: `gh release create v0.7.0 app/build/outputs/apk/release/app-release.apk --notes-file notes.md`.
 
 ## 4. After
 
