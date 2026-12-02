@@ -133,16 +133,16 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   retried until they arrive.
 - `docs/plan-0.8.0.md`: shipped: services by name at `*.localhost` URLs (#21),
   rejoin by readmission with splits and healing, NIP-77 catch-up.
-- `docs/plan-0.9.0.md`: two-way pairing and a private mesh without DNS
-  (no-dns phases 2 to 4).
-- `docs/plan-0.10.0.md`: Bluetooth on Linux and Android, relays through
-  the mesh.
-- `docs/plan-0.11.0.md`: macOS (desktop app and Bluetooth).
-- `docs/plan-0.12.0.md`: viewing and controlling a member's screen (our own
-  Rust implementation, royalty-free codecs).
+- `docs/plan-0.9.0.md`: less idle traffic, reliability and access fixes, cleanup.
+- `docs/plan-0.10.0.md`: services: opened by name with a rule each, the Access section in the apps, services on other local devices, suggested services, backup hosts.
+- `docs/plan-0.11.0.md`: viewing and controlling a member's screen on Linux and Android (our own Rust implementation, royalty-free codecs).
+- `docs/plan-0.12.0.md`: macOS (desktop app); the screen on macOS and Windows.
+- `docs/plan-0.13.0.md`: two-way pairing and a private mesh without DNS (no-dns phases 2 to 4).
+- `docs/plan-0.14.0.md`: Bluetooth on Linux, Android and macOS, relays through the mesh.
+- `docs/plan-0.15.0.md`: an internet proxy through a member you choose.
 - `docs/plan-no-dns.md`: private meshes with no DNS, no certificates and
   no URLs (QR carries npubs and addresses, relay over FIPS); phases 2 to 4
-  are 0.9.0.
+  are 0.13.0.
 - `docs/releasing.md`: the release checklist across the repos, from the
   tag on (crates.io first, then the desktop drops its git patch, then the
   Android release APK).

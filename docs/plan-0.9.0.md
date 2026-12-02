@@ -1,83 +1,11 @@
-# noscat 0.9.0 plan: two-way pairing, and a private mesh without DNS
+# noscat 0.9.0 plan: less traffic, more reliable
 
-0.9.0 ships in lockstep in noscat, noscat-desktop, noscat-android and
-noscat-relay. It was phase 0 of 0.8.0 until the roadmap was re-cut on
-2026-11-27 (`docs/plan-0.8.0.md` says why); Bluetooth follows in 0.10.0
-(`docs/plan-0.10.0.md`).
+0.9.0 ships in lockstep in noscat, noscat-desktop and noscat-android.
 
-Decided 2026-11-26. Joining becomes a two-way exchange of pairing codes,
-on every mesh, and a private mesh needs no DNS, no certificate and no
-plain socket: phases 2 to 4 of `docs/plan-no-dns.md`, in place of the
-certificate pins once planned for 0.7.0. See
-[ADR 0010](adr/0010-two-way-pairing.md). The relay over FIPS is also what
-Bluetooth's relays through the mesh build on (0.10.0, phase 4), so this
-comes first.
+Re-cut 2026-11-30: two-way pairing and a private mesh without DNS, planned for 0.9.0 until then, moved later so fixes that do not need them ship first. Re-cut again 2026-12-01: services are 0.10.0, the screen 0.11.0, macOS 0.12.0, two-way pairing and a private mesh without DNS 0.13.0 (`docs/plan-0.13.0.md`), Bluetooth 0.14.0 and an internet proxy 0.15.0.
 
-Pairing (every mesh, private or on public relays):
-
-- [ ] The joiner scans or pastes any member's pairing code; that member's
-      npub is the joiner's trust anchor. A member scans or pastes the
-      joiner's code (its npub and name), and that act is the approval.
-      Any member may approve, not only the one whose code was scanned
-      (every device is an admin, ADR 0007).
-- [ ] A pasted code (remote, or a headless machine over SSH) shows a short
-      check code derived from the joiner's npub on both screens, to
-      compare before approving; a scanned code skips it.
-- [ ] The approving member records the approval in the group (the joiner's
-      npub, an expiry of 15 minutes, single use). Any online member then
-      commits the Add once the joiner's key package is in hand, so a phone
-      that goes to sleep does not stall the join.
-- [ ] `join` accepts a Welcome for a mesh in which the scanned member is a
-      member (checked after staging), not only a Welcome from that exact
-      device.
-- [ ] Members see who added whom (an event in the client, a line in the
-      CLI, a notice in both apps).
-- [ ] Join requests go: no gift-wrapped request, no prompt anyone who
-      knows your npub can trigger, no `mesh requests`. The CLI's
-      `noscat join` prints this device's pairing code (and a terminal QR)
-      and waits; `noscat mesh add <code>` approves.
-- [ ] On a mesh on public relays, the approving member fetches the
-      joiner's key package from the relays as `invite` does today.
-
-A private mesh without DNS:
-
-- [ ] Pairing codes carry the meeting point (`<host npub>@<ip:port>`)
-      instead of a relay URL, and the group state keeps it current
-      (no-dns phase 2).
-- [ ] Members reach the mesh relay over FIPS at its host's npub, through a
-      loopback forward; no hostname, no certificate (no-dns phase 3).
-      noscat-relay listens on loopback only: nothing of it faces the
-      internet.
-- [ ] An approval tells the relay host to admit the joiner's npub in FIPS
-      as a pending joiner: confined to the relay's service port (no
-      streams, no access rules, no other service), dropped after one join
-      or 15 minutes, a few at a time at most. Today FIPS admission means
-      membership (`dataplane.rs`, `streams.rs`, ADR 0005); the pending
-      joiner is the one exception and must stay that narrow. The joiner
-      publishes its key package and gets its Welcome over that session.
-- [ ] Netrig: a private mesh joined and used with DNS blocked and no relay
-      port reachable from outside.
-
-Not taken (ADR 0010): plain `ws://` for the join, a one-time guest key in
-the QR, a key the inviter makes for the joiner, pinned certificates.
-
-A relay in Rust (decided 2026-11-28; in 0.9.0 or 0.10.0, whichever the
-relay over FIPS lands in):
-
-- [ ] Replace noscat-relay (Go, khatru) with a relay in Rust, built on
-      nostr-relay-builder, that any member can run: the relay over FIPS
-      above and Bluetooth's relays through the mesh (0.10.0) both want
-      it inside noscat. It carries over everything noscat-relay does
-      today: members only (read from the mesh's members), NIP-42 login,
-      only the kinds noscat uses, a joiner's narrow window, key package
-      deletion by its author, rate limits keyed by /64, pruning of
-      strangers' events, NIP-77, STUN. Why: noscat-relay now carries a
-      vendored khatru (a data race fixed in `third_party/khatru`) and
-      go-nostr's `NEG-ERROR` label (the spec says `NEG-ERR`), and both
-      are left as they are until this replaces them.
-
-Less traffic when idle (found 2026-11-29, on a phone running 0.8.0; look
-at it early in 0.9.0):
+Less traffic when idle (found 2026-11-29, on a phone running 0.8.0; the
+first thing to do):
 
 - [ ] Find out what sends it. With the screen off, on Wi-Fi and with two
       other members connected, the Android app sent and received about 10
@@ -97,6 +25,22 @@ at it early in 0.9.0):
       using Wi-Fi too, so Noscat's share is not known). Android estimated
       60 mAh in 11 hours for Noscat, which may leave out part of what the
       wakeups cost.
+
+## Reliability
+
+- [ ] Netrig: the cone/cone, 3% loss, QUIC after a direct link scenario
+      once in five runs never forms the direct link in 75 s (FIPS NAT
+      traversal); reruns pass. Find out whether a punch retry is missing.
+- [ ] Probes answer current members only, as QUIC connections already do,
+      and traffic is forwarded only between current members. Netrig
+      covers a removed device, and the relayed paths that must keep
+      working.
+- [ ] When an old connection times out after a new one to the same device
+      has opened, the log does not say that connecting failed.
+- [ ] `noscat expose --to` goes away, as its notice has said it would in
+      0.9.0; `noscat up --to` replaces it. README, the man page and
+      `--help` change with it.
+- [ ] Check whether `noscat up --to <ip:port>` reaches a device on the LAN today, as this device's default service. Document it if it does, with the services access rule that applies, or say it does not.
 
 Ideas, not decided:
 
@@ -118,10 +62,25 @@ Ideas, not decided:
       both apps, and an answer for the wire (the clipboard stream would
       be authorized against the new group).
 
+## Access fixes
+
+Found 2026-12-01 by reading the code, not yet tested. Test each first, then fix what is confirmed.
+
+- [ ] A rule that stops allowing something ends what is already open under it: blocking a member, changing a default, or resetting a member's rules closes its forwards, terminals and other streams. Today `set_access` saves the rule and refreshes the control offer, and nothing closes what is open (terminals can be ended separately).
+- [ ] A member removed from the mesh loses its allow rules and keeps its blocks, so a device added back with the same key starts from the defaults. Today its rules stay in `access.json`, so an old "always" for control would let it straight back into a terminal. A rejoin by readmission (ADR 0009) is not a removal, and this must work when this device missed both the removal and the add.
+
+## Reachable setup
+
+Proposed 2026-12-01. In 0.9.0 if it fits; otherwise its own release, since nothing else depends on it.
+
+- [ ] Use a public IPv6 address where the device has one. Otherwise offer, opt in and with no root, to ask the router to forward the port (UPnP IGD, NAT-PMP or PCP), renewing the mapping; if that fails, show the manual steps or suggest a VPS, and say so when the provider's CGNAT makes it impossible.
+- [ ] A reachability check that cannot pass by mistake: a direct connection from an address this device has not contacted recently, never through another member. When that cannot be arranged, it says "Not confirmed".
+
 ## Left over from the 0.8.0 review
 
-Refactors and tests the review asked for that change no behavior, moved
-here so the release is not held up by them:
+Moved here so that release was not held up by them. Apart from the cookie
+fix, they change no behavior. Leave out cleanups in code that 0.13.0's
+pairing work may replace:
 
 - [ ] Proxy: drop a `Domain` attribute from a service's `Set-Cookie`
       (today the response is copied raw, keep-alive framing and all;
@@ -138,16 +97,9 @@ here so the release is not held up by them:
       pattern.
 - [ ] Android: toast and clipboard helpers, one terminal event match,
       one `startIfWanted` call path, roster merge tests.
-- [ ] Netrig: the cone/cone, 3% loss, QUIC after a direct link scenario
-      once in five runs never forms the direct link in 75 s (FIPS NAT
-      traversal); reruns pass. Find out whether a punch retry is missing.
 
 ## Release
 
-- [ ] Docs in all three repos (README, API, man page for `join` and
-      `mesh add`, nip-noscat for pairing codes, approvals and the pending
-      joiner, CONTEXT terms), CI green, netns suite, `tests/mdk-interop`.
-- [ ] `docs/private-mesh.md` and `site/private-mesh.html` switch to the
-      setup without a domain.
-- [ ] noscat-relay listening on loopback only, in the same lockstep.
+- [ ] Docs in all three repos, CI green, the netns suite,
+      `tests/mdk-interop`.
 - [ ] Lockstep 0.9.0 per `docs/releasing.md`.
