@@ -7,17 +7,8 @@ Re-cut 2026-11-30: two-way pairing and a private mesh without DNS, planned for 0
 Less traffic when idle (found 2026-11-29, on a phone running 0.8.0; the
 first thing to do):
 
-- [ ] Find out what sends it. With the screen off, on Wi-Fi and with two
-      other members connected, the Android app sent and received about 10
-      packets and 2 KB a second: 175 to 190 MB a day, at about the same
-      rate since 2026-11-27, so 0.8.0's final build did not start it.
-      Count packets by type. To check first, from reading the settings
-      only: FIPS link reports (every 1 to 5 s), its 5 s refresh and 10 s
-      heartbeat timers, and QUIC's 10 s keepalive.
-- [ ] Send less while nothing is happening, without dropping connections
-      (NAT mappings have to stay open) or making reconnecting slower.
-      Netrig covers both. A change inside FIPS goes in `third_party/` and
-      its README's list.
+- [x] Find out what sends it. Netrig's new `island idle` scenario reproduces the phone: three idle members each sent and received 9.4 packets and 1.9 KB a second. Nearly all of it was FIPS between members (the relay connection: 45 TCP packets in 5 minutes). By type: link quality reports (MMP) 45% of messages, session reports and path MTU checks 20%, unchanged bloom filters (about 1 KB each) and tree announcements repeated every 5 s 18% of messages and 69% of bytes, QUIC's 10 s keepalive 13%, heartbeats 4%. Each non-report message earns a report pair, so the repeats also drove most of the reports.
+- [x] Send less while nothing is happening. Unchanged bloom filters and tree announcements now repeat every 60 s (changes still go at once), and QUIC's keepalive is 25 s with a 75 s idle timeout (FIPS's 10 s heartbeat keeps NAT mappings open). With quieter links, FIPS refreshed an idle link reached by NAT traversal whenever one heartbeat interval passed without traffic, which an on-time heartbeat already allows; `third_party/` now waits for a missed heartbeat on an idle link (two intervals) and still refreshes after one when sent traffic goes unanswered. Result: about 3.9 packets and 0.5 KB a second per device. `island idle` checks it (at most 6 packets and 1000 bytes a second, no refreshes, links kept), and the full netrig suite passes. A member that vanishes now shows as connected for up to 75 s rather than about 30 s.
 - [ ] Measure it again on a phone overnight, with wireless debugging off:
       traffic on Wi-Fi and on mobile data, battery use, and how long the
       processor stays awake with the screen off (about 84% of that time

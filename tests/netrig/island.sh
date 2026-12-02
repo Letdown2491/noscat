@@ -5,7 +5,7 @@
 # inside a --privileged rootless container; run.sh is the entry point
 # (`run.sh island linear`).
 #
-# Usage: island.sh linear | fork | services
+# Usage: island.sh linear | fork | services | idle
 #   linear: one relay. C and D are cut off from it and from A and B: an
 #           island with no relay. It keeps its data plane (C stays
 #           connected to D). Meanwhile A adds E and removes D. On heal C
@@ -17,6 +17,9 @@
 #           branch (A's STUN list, all four members) by readmission
 #           (ADR 0009). That takes about 6 minutes: they first have to
 #           notice they fell behind.
+#   idle:   no split. A, B and C idle for IDLE_SECS (180): each must stay
+#           under IDLE_MAX_PPS packets (6) and IDLE_MAX_BPS bytes (1000) a
+#           second, keep its links, and refresh none of them.
 #   services: no split. A offers a named web service and a quick expose;
 #           B's browser side (svc.py, through B's proxy on 7080) must get
 #           the service by name, the quick expose by its port, an upgraded
@@ -62,6 +65,7 @@ done
 DEVICES="a b c d"
 [ "$MODE" = linear ] && DEVICES="a b c d e"
 [ "$MODE" = services ] && DEVICES="a b"
+[ "$MODE" = idle ] && DEVICES="a b c"
 
 cli() { _c=$1; shift; asme "$_c" "$NOSCAT" --dir "/tmp/dev-$_c" $RELAY_ARGS "$@"; }
 npub() { cat "/tmp/npub-$1"; }
@@ -126,11 +130,46 @@ sleep 3
 for d in $JOINERS; do cli a mesh invite "$(npub "$d")" > /dev/null || fail "invite $d"; done
 if [ "$MODE" = services ]; then
   for d in a b; do until_ok 90 "$d lists two members" members_are "$d" a b; done
+elif [ "$MODE" = idle ]; then
+  for d in a b c; do until_ok 90 "$d lists three members" members_are "$d" a b c; done
 else
   for d in a b c d; do until_ok 90 "$d lists four members" members_are "$d" a b c d; done
 fi
 
 case $MODE in
+idle)
+  # What each device sends and receives while nothing happens, against
+  # limits: 0.8.0 measured 9.4 packets and 1.9 KB a second per device here
+  # (and the same on a phone), 0.9.0 about 3.9 packets and 0.5 KB.
+  until_ok 120 "a reaches b" connected_to a b
+  until_ok 120 "a reaches c" connected_to a c
+  until_ok 120 "b reaches c" connected_to b c
+  secs=${IDLE_SECS:-180}
+  sleep "${IDLE_WARMUP:-30}"
+  for d in $DEVICES; do
+    ns "$d" nft add table inet idle
+    ns "$d" nft add chain inet idle out '{ type filter hook output priority 0 ; }'
+    ns "$d" nft add chain inet idle in '{ type filter hook input priority 0 ; }'
+    for dir in out in; do ns "$d" nft add rule inet idle "$dir" counter; done
+    grep -c "traversal upgrade failed" "/logs/$d.log" > "/tmp/idle-upgrades-$d" || true
+  done
+  echo "=== idle for $secs s"
+  sleep "$secs"
+  for d in $DEVICES; do
+    set -- $(ns "$d" nft list table inet idle | grep -o "packets [0-9]* bytes [0-9]*" | awk '{p+=$2; b+=$4} END {print p, b}')
+    pps=$(($1 / secs)); bps=$(($2 / secs))
+    echo "$d: $pps packets and $bps bytes a second, both ways"
+    [ "$pps" -le "${IDLE_MAX_PPS:-6}" ] || fail "$d sends and receives $pps packets a second while idle"
+    [ "$bps" -le "${IDLE_MAX_BPS:-1000}" ] || fail "$d sends and receives $bps bytes a second while idle"
+    # FIPS refreshes a quiet link reached by NAT traversal in the
+    # background; on an idle link that only means a heartbeat was missed.
+    before=$(cat "/tmp/idle-upgrades-$d")
+    after=$(grep -c "traversal upgrade failed" "/logs/$d.log" || true)
+    [ "$after" = "$before" ] || fail "$d refreshed an idle link $((after - before)) time(s)"
+  done
+  connected_to a b && connected_to a c && connected_to b c || fail "a link dropped while idle"
+  echo "ok: idle traffic within limits, links kept"
+  ;;
 services)
   echo "=== services: A offers site (named) and 8001 (quick); B opens them through its proxy"
   svc() { _s=$1; shift; asme "$_s" python3 /rig/svc.py "$@"; }
@@ -198,5 +237,6 @@ fork)
   ;;
 *) fail "unknown mode $MODE" ;;
 esac
+[ -d /keep ] && cp /logs/* /keep/ 2>/dev/null
 dump
 echo PASS

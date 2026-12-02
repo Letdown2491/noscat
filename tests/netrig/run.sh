@@ -9,7 +9,7 @@
 #   QUIC_WAIT_DIRECT=yes tests/netrig/run.sh cone cone yes connect 60 3 16
 #   QUIC_FIRST=yes tests/netrig/run.sh symmetric symmetric yes connect 75 0 1
 #   TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
-#   tests/netrig/run.sh island linear        # or: island fork, island services
+#   tests/netrig/run.sh island linear        # or: island fork, services, idle
 #   KEEP_LOGS=/some/dir tests/netrig/run.sh ...  # copy every node's full log there
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -34,6 +34,7 @@ scenario() {
     -e DUMP="${DUMP:-}" -e RUST_LOG="${RUST_LOG:-}" -e QUIC_WAIT_DIRECT="${QUIC_WAIT_DIRECT:-}" -e QUIC_FIRST="${QUIC_FIRST:-}" -e QUIC_FIRST_MS="${QUIC_FIRST_MS:-}" -e FLAT="${FLAT:-}" -e PUB_DELAY_MS="${PUB_DELAY_MS:-}" \
     -e A_CLOCK="${A_CLOCK:-}" -e B_CLOCK="${B_CLOCK:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
+    -e IDLE_SECS="${IDLE_SECS:-}" -e IDLE_WARMUP="${IDLE_WARMUP:-}" -e IDLE_MAX_PPS="${IDLE_MAX_PPS:-}" -e IDLE_MAX_BPS="${IDLE_MAX_BPS:-}" \
     -v noscat-netrig-target:/target:ro \
     -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'if [ "$1" = island ]; then shift; exec sh /rig/island.sh "$@"; fi; exec sh /rig/rig.sh "$@"' rig "$@"
 }
@@ -63,5 +64,8 @@ scenario island linear || failed=1
 scenario island fork || failed=1
 # Services by name through the proxy, across namespaces
 scenario island services || failed=1
+# Idle traffic: three members doing nothing stay under a packet and byte
+# budget (0.8.0 sent 9.4 packets and 1.9 KB a second each)
+scenario island idle || failed=1
 [ "$failed" = 0 ] && echo "netrig: all scenarios passed" || echo "netrig: FAILURES"
 exit "$failed"

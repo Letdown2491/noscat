@@ -63,7 +63,7 @@ and probes.
 
 ## Islands (splits and healing)
 
-`run.sh island linear|fork|services` (`island.sh`) run the real
+`run.sh island linear|fork|services|idle` (`island.sh`) run the real
 `noscat up` in each namespace, with in-memory relays (`node`'s
 `netrig-relay` binary) on the same bridge, and split the mesh with
 nftables (TCP to a cut-off address gets a reset, everything else is
@@ -73,8 +73,8 @@ dropped):
 |---|---|---|
 | linear | C and D cut off from the only relay and from A, B | C cannot remove anyone ("no relay reachable"), C still reaches D, A adds E and removes D; on heal C lists A, B, C, E and D knows it is out |
 | fork | A, B reach only relay 1; C, D only relay 2 | A commits 8 times, C 6 times; on heal A's deeper branch wins, and C and D, which would have to roll back 6 commits (one past the 5 a member can rewind), end on it with all four members by readmission (ADR 0009) |
-
 | services | none (A and B on one bridge) | B gets A's named web service through its proxy (`site.a.localhost:7080`), A's quick expose by its port number (`8001.a.localhost:7080`), an upgraded connection echoing, a 404 page for an unknown name, a 403 for another site's Origin; after A's rename the new name works and the old one redirects |
+| idle | none (A, B and C on one bridge) | for 180 s of nothing happening, each device sends and receives at most 6 packets and 1000 bytes a second (`IDLE_MAX_PPS`, `IDLE_MAX_BPS`), keeps its links, and refreshes none of them in the background. 0.8.0 measured 9.4 packets and 1.9 KB a second here, as on a phone; 0.9.0 about 3.9 and 0.5 KB |
 
 (`svc.py` is the services scenario's HTTP server and client.)
 
