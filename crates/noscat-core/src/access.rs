@@ -189,6 +189,30 @@ impl Access {
         self.save(next)
     }
 
+    /// Drop the allow rules of `devices` (members that were removed from
+    /// the mesh) and save. Their blocks and asks stay: dropping those could
+    /// let the device back in through a looser default. A device added
+    /// back with the same key so starts from the defaults, never from an
+    /// old allow. Returns the devices that lost a rule.
+    pub fn forget_allows(&mut self, devices: &[PublicKey]) -> Result<Vec<PublicKey>, AccessError> {
+        let mut next = self.settings.clone();
+        let mut dropped = Vec::new();
+        for d in devices {
+            let key = d.to_hex();
+            let Some(rules) = next.devices.get_mut(&key) else { continue };
+            let before = rules.0.len();
+            rules.0.retain(|_, r| *r != Rule::Allow);
+            if rules.0.len() != before {
+                dropped.push(*d);
+            }
+            if rules.0.is_empty() {
+                next.devices.remove(&key);
+            }
+        }
+        self.save(next)?;
+        Ok(dropped)
+    }
+
     fn save(&mut self, next: Settings) -> Result<(), AccessError> {
         if next == self.settings {
             return Ok(());
@@ -231,6 +255,26 @@ mod tests {
         a.set(Some(&d), Group::Send, None).unwrap();
         assert_eq!(a.rule(&d, Group::Send), Rule::Deny);
         assert!(a.devices().is_empty(), "a member with no rules left is dropped");
+    }
+
+    #[test]
+    fn a_departed_member_loses_its_allows_and_keeps_its_blocks_and_asks() {
+        let mut a = Access::in_memory();
+        let (stays, gone, blocked, unknown) = (pk(), pk(), pk(), pk());
+        a.set(None, Group::Control, Some(Rule::Allow)).unwrap();
+        a.set(Some(&stays), Group::Control, Some(Rule::Allow)).unwrap();
+        a.set(Some(&gone), Group::Control, Some(Rule::Allow)).unwrap();
+        a.set(Some(&gone), Group::Send, Some(Rule::Deny)).unwrap();
+        a.set(Some(&blocked), Group::Control, Some(Rule::Ask)).unwrap();
+        a.set(Some(&blocked), Group::Services, Some(Rule::Allow)).unwrap();
+        let dropped = a.forget_allows(&[gone, blocked, unknown]).unwrap();
+        assert_eq!(dropped, vec![gone, blocked]);
+        assert_eq!(a.own_rule(&stays, Group::Control), Some(Rule::Allow), "a member keeps its rules");
+        assert_eq!(a.own_rule(&gone, Group::Control), None, "an allow goes");
+        assert_eq!(a.rule(&gone, Group::Send), Rule::Deny, "a block stays");
+        assert_eq!(a.own_rule(&blocked, Group::Services), None);
+        assert_eq!(a.rule(&blocked, Group::Control), Rule::Ask, "an ask stays, though the default allows");
+        assert!(a.forget_allows(&[gone, blocked]).unwrap().is_empty(), "nothing left to drop");
     }
 
     #[test]

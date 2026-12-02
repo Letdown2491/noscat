@@ -361,6 +361,38 @@ struct TerminalEntry {
     peer: PublicKey,
     started: Instant,
     end: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Let in by an allow rule, not by an answer or a one-time pass.
+    by_rule: bool,
+}
+
+/// A stream a member has open here (a file arriving, a forward), so a
+/// rule that comes to deny it can end it. Terminals have their own
+/// [`TerminalEntry`], which ends the shell properly.
+struct Admitted {
+    peer: PublicKey,
+    group: AccessGroup,
+    by_rule: bool,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// Whether a stream let in earlier must end under the rule now in force:
+/// a block ends everything, and a rule that no longer allows ends what
+/// only the old allow let in. Something allowed once or by an answer
+/// stays until a block.
+fn revoked(rule: AccessRule, by_rule: bool) -> bool {
+    rule == AccessRule::Deny || (by_rule && rule != AccessRule::Allow)
+}
+
+/// Takes an [`Admitted`] stream off the list when its handling ends.
+struct AdmittedGuard {
+    inner: Arc<Inner>,
+    id: u64,
+}
+
+impl Drop for AdmittedGuard {
+    fn drop(&mut self) {
+        self.inner.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.id);
+    }
 }
 
 /// How an access request ended, or that it still waits.
@@ -604,6 +636,11 @@ struct Inner {
     /// Terminal sessions members have open here.
     terminals: Mutex<HashMap<u64, TerminalEntry>>,
     next_terminal_id: AtomicU64,
+    /// Other streams members have open here, by an id of their own.
+    admitted: Mutex<HashMap<u64, Admitted>>,
+    next_admitted_id: AtomicU64,
+    /// The members at the last roster change, to tell who was removed.
+    roster: Mutex<Option<std::collections::HashSet<PublicKey>>>,
     /// Ids for terminals this device views ([`Client::start_terminal`]).
     next_viewer_id: AtomicU64,
     /// The state directory (the terminal session log).
@@ -941,6 +978,17 @@ impl Inner {
             incoming.not_permitted().await;
             return;
         }
+        let by_rule = self.access.lock().is_ok_and(|a| a.rule(&pk, group) == AccessRule::Allow);
+        // A rule that comes to deny this member ends what it has open
+        // ([`Inner::enforce_access`]): files and forwards through this
+        // list, terminals through their own entry.
+        let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
+        let _admitted = matches!(incoming, Incoming::File(_) | Incoming::Forward(_)).then(|| {
+            let id = self.next_admitted_id.fetch_add(1, Ordering::Relaxed);
+            let entry = Admitted { peer: pk, group, by_rule, stop: Some(stop_tx) };
+            self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry);
+            AdmittedGuard { inner: self.clone(), id }
+        });
         match incoming {
             Incoming::Text(t) => match t.ack().await {
                 (TextKind::Chat, text) => self.emit(Event::ChatMessage { peer, text }),
@@ -980,13 +1028,21 @@ impl Inner {
                         self.emit(Event::TransferProgress { id, peer: peer.clone(), path: part.clone(), sent: got, total });
                     }
                 };
-                match f.receive(&dir, progress).await {
+                let received = tokio::select! {
+                    r = f.receive(&dir, progress) => r,
+                    Ok(()) = &mut stop => {
+                        let error = "stopped: this device no longer accepts files from it".to_string();
+                        self.emit(Event::TransferFailed { id, peer: peer.clone(), path: None, error });
+                        return;
+                    }
+                };
+                match received {
                     Ok(Received::Done(path)) => self.emit(Event::TransferDone { id, peer, path }),
                     Ok(Received::Partial(path)) => self.emit(Event::TransferPartial { id, peer, path }),
                     Err(e) => self.emit(Event::TransferFailed { id, peer, path: None, error: e.to_string() }),
                 }
             }
-            Incoming::Terminal(t) => self.host_terminal(pk, peer, t).await,
+            Incoming::Terminal(t) => self.host_terminal(pk, peer, t, by_rule).await,
             Incoming::Forward(fw) => {
                 let (stdio, to, local) = {
                     let Ok(mut s) = self.serving.lock() else { return };
@@ -1008,13 +1064,19 @@ impl Inner {
                         let _ = tx.send((peer, s, r));
                     }
                 } else if let Some(to) = to {
-                    if let Err(e) = fw.accept(to).await {
-                        tracing::debug!(%peer, "forward to {to} ended: {e}");
+                    tokio::select! {
+                        r = fw.accept(to) => if let Err(e) = r {
+                            tracing::debug!(%peer, "forward to {to} ended: {e}");
+                        },
+                        Ok(()) = &mut stop => tracing::info!(%peer, "forward to {to} ended: no longer allowed"),
                     }
                 } else if local {
                     let port = fw.port;
-                    if let Err(e) = fw.accept_loopback().await {
-                        tracing::debug!(%peer, "forward to local port {port} ended: {e}");
+                    tokio::select! {
+                        r = fw.accept_loopback() => if let Err(e) = r {
+                            tracing::debug!(%peer, "forward to local port {port} ended: {e}");
+                        },
+                        Ok(()) = &mut stop => tracing::info!(%peer, "forward to local port {port} ended: no longer allowed"),
                     }
                 } else {
                     fw.refuse().await;
@@ -1023,12 +1085,12 @@ impl Inner {
         }
     }
 
-    async fn host_terminal(self: &Arc<Self>, pk: PublicKey, peer: String, t: apps::IncomingTerminal) {
+    async fn host_terminal(self: &Arc<Self>, pk: PublicKey, peer: String, t: apps::IncomingTerminal, by_rule: bool) {
         let id = self.next_terminal_id.fetch_add(1, Ordering::Relaxed);
         let (end_tx, end_rx) = tokio::sync::oneshot::channel();
         {
             let mut m = self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            m.insert(id, TerminalEntry { peer: pk, started: Instant::now(), end: Some(end_tx) });
+            m.insert(id, TerminalEntry { peer: pk, started: Instant::now(), end: Some(end_tx), by_rule });
         }
         self.log_terminal(&format!("{peer} opened session {id}"));
         self.emit(Event::TerminalOpened { id, peer: peer.clone() });
@@ -1054,6 +1116,68 @@ impl Inner {
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         if let Ok(mut f) = opts.open(path) {
             let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    /// End what members have open here that the rules no longer allow
+    /// (after a rule, a default or a member's reset changed, or a member
+    /// was removed). Returns how many streams it ended.
+    fn enforce_access(&self) -> usize {
+        let Ok(access) = self.access.lock() else { return 0 };
+        let mut ended = 0;
+        {
+            let mut m = self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (id, e) in m.iter_mut() {
+                if revoked(access.rule(&e.peer, AccessGroup::Control), e.by_rule) {
+                    if let Some(tx) = e.end.take() {
+                        tracing::info!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
+                        let _ = tx.send(());
+                        ended += 1;
+                    }
+                }
+            }
+        }
+        let mut m = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for a in m.values_mut() {
+            if revoked(access.rule(&a.peer, a.group), a.by_rule) {
+                if let Some(tx) = a.stop.take() {
+                    let _ = tx.send(());
+                    ended += 1;
+                }
+            }
+        }
+        ended
+    }
+
+    /// After a roster change: members that are gone lose their allow rules
+    /// (they keep their blocks), and what they still have open ends. A
+    /// readmitted member never leaves the roster (one commit removes its
+    /// old leaf and adds the new), so it keeps its rules.
+    async fn roster_changed(&self, now: &[PublicKey]) {
+        let now: std::collections::HashSet<PublicKey> = now.iter().copied().collect();
+        let gone: Vec<PublicKey> = {
+            let mut last = self.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let gone = last.as_ref().map(|l| l.difference(&now).copied().collect()).unwrap_or_default();
+            *last = Some(now);
+            gone
+        };
+        if gone.is_empty() {
+            return;
+        }
+        let dropped = match self.access.lock() {
+            Ok(mut a) => a.forget_allows(&gone),
+            Err(_) => return,
+        };
+        match dropped {
+            Ok(d) if !d.is_empty() => {
+                for pk in &d {
+                    tracing::info!(peer = %noscat_core::npub(pk), "removed from the mesh: its allow rules are dropped");
+                }
+                self.enforce_access();
+                self.refresh_control_offer().await;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("dropping a removed member's rules: {e}"),
         }
     }
 
@@ -1231,6 +1355,13 @@ impl Inner {
         let me = self.clone();
         let mut rx = self.device.subscribe();
         self.rt().spawn(async move {
+            {
+                let members = me.device.members().await;
+                if !members.is_empty() {
+                    let set = members.into_iter().map(|m| m.device).collect();
+                    *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(set);
+                }
+            }
             loop {
                 let ev = match rx.recv().await {
                     Ok(ev) => ev,
@@ -1239,10 +1370,13 @@ impl Inner {
                 };
                 match ev {
                     DeviceEvent::Joined => {
+                        // A new mesh: its roster is the start, nobody left.
+                        *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         let name = me.device.mesh_name().await.unwrap_or_default();
                         me.emit(Event::MeshJoined { name });
                     }
-                    DeviceEvent::Roster(_) => {
+                    DeviceEvent::Roster(r) => {
+                        me.roster_changed(&r).await;
                         let members = me.members().await;
                         me.emit(Event::Roster { members });
                         me.refresh_proxy().await;
@@ -1254,7 +1388,11 @@ impl Inner {
                     }
                     DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen { peer: noscat_core::npub(&device), name }),
                     DeviceEvent::Superseded => me.emit(Event::MeshChangeUndone),
-                    DeviceEvent::Removed => me.emit(Event::MeshLeft),
+                    DeviceEvent::Removed => {
+                        // This device left: the others were not removed.
+                        *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                        me.emit(Event::MeshLeft);
+                    }
                     DeviceEvent::JoinRequest { device, name } => {
                         me.emit(Event::JoinRequest { peer: noscat_core::npub(&device), name });
                     }
@@ -1374,6 +1512,9 @@ impl Client {
             prompts: AtomicBool::new(false),
             terminals: Mutex::new(HashMap::new()),
             next_terminal_id: AtomicU64::new(1),
+            admitted: Mutex::new(HashMap::new()),
+            next_admitted_id: AtomicU64::new(1),
+            roster: Mutex::new(None),
             next_viewer_id: AtomicU64::new(1),
             dir: dir.clone(),
             services: Mutex::new(noscat_core::services::load(&dir)),
@@ -1609,6 +1750,7 @@ impl Client {
     pub fn set_access(&self, device: Option<&str>, group: AccessGroup, rule: Option<AccessRule>) -> Result<(), ClientError> {
         let pk = device.map(parse_target).transpose()?;
         self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.set(pk.as_ref(), group, rule)?;
+        self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.refresh_control_offer());
         Ok(())
     }
@@ -1617,6 +1759,7 @@ impl Client {
     pub fn reset_access(&self, device: &str) -> Result<(), ClientError> {
         let pk = parse_target(device)?;
         self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.reset(&pk)?;
+        self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.refresh_control_offer());
         Ok(())
     }

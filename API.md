@@ -147,13 +147,15 @@ the state directory (`access.json`, sealed under a storage key) and never
 leave the device. A refused opener gets `ClientError::Stream` with "not
 permitted" (chat: `ChatFailed`, files: `TransferFailed`).
 
+From 0.9, rules apply to what is already open too. A change that blocks a member (its own rule, a default, or a reset to a blocking default) ends its open forwards, incoming files and terminal sessions in that group at once; a change from allow to ask ends what the allow let in, while a session allowed once or by an answer stays until a block. The member sees its stream end; the host gets `TerminalClosed` for a session and `TransferFailed` for a file. A member removed from the mesh loses its allow rules and keeps its blocks and asks, so a device added back with the same key starts from the defaults. A member readmitted after falling behind (ADR 0009) is never removed, so it keeps its rules. A device that was itself behind while a member was removed and added back cannot tell, and keeps that member's rules.
+
 | Method | Returns | Contract |
 |---|---|---|
 | `access_defaults()` | `AccessRules` | `send, services, control`: the rules for members without their own. |
 | `access_of(device)` | `AccessRules` | The rules that apply to `device` (its own, else the defaults). |
 | `access_devices()` | `Vec<(String, Vec<(AccessGroup, AccessRule)>)>` | Members with rules of their own (npub) and those rules. |
-| `set_access(device?, group, rule?)` | `()` | Set a member's rule (`None` device: the default; `None` rule: back to the default). `Ask` outside Control is an error. Saved at once. |
-| `reset_access(device)` | `()` | Drop a member's own rules. |
+| `set_access(device?, group, rule?)` | `()` | Set a member's rule (`None` device: the default; `None` rule: back to the default). `Ask` outside Control is an error. Saved at once, and ends open streams it no longer allows (above). |
+| `reset_access(device)` | `()` | Drop a member's own rules. Like `set_access`, ends what the defaults no longer allow. |
 | `set_access_prompts(on)` | `()` | An app is here to answer prompts. Off (the default: a headless host), a group set to ask refuses at once and logs `NoOneToAsk`. |
 | `answer_access(id, answer)` | `()` | Answer an `AccessRequest`: `AccessAnswer::Once`, `Always` (also saves an allow rule) or `Deny`. Errors once it no longer waits. |
 | `answer_waiting(device, group, allow)` | `bool` | Answer a member's waiting request without its id (the CLI's `allow`/`deny`); whether one waited. |

@@ -692,3 +692,125 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
     drop(b);
     drop(relay);
 }
+
+/// Blocking a member ends what it already has open, not only what it
+/// opens next: a forward's live connection and a terminal session.
+#[test]
+#[cfg(unix)]
+fn blocking_a_member_ends_what_it_has_open() {
+    use noscat_client::{AccessGroup, AccessRule};
+    watchdog("blocking_a_member_ends_what_it_has_open", 240);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let (a, b, _ea, eb) = mesh_pair(&url);
+    let (an, bn) = (a.npub().to_string(), b.npub().to_string());
+
+    // A live connection through a forward to a served port.
+    let svc = echo();
+    b.serve_port(svc.port(), true);
+    let local = SocketAddr::from(([127, 0, 0, 1], free_tcp_port()));
+    a.forward_port(&bn, local, svc.port());
+    assert_eq!(roundtrip(local, b"warm"), b"warm");
+    let mut conn = TcpStream::connect(local).unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    conn.write_all(b"open").unwrap();
+    let mut got = [0u8; 4];
+    conn.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"open");
+
+    // A terminal session, allowed.
+    b.set_access(Some(an.as_str()), AccessGroup::Control, Some(AccessRule::Allow)).unwrap();
+    let mut s = a.open_terminal(&bn, 80, 24, "xterm").unwrap();
+    wait(&eb, "session opened", |e| matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(()));
+    type_in(&rt, &mut s, "echo ready\n");
+    std::thread::sleep(Duration::from_millis(500));
+
+    // Block both: the session ends and the connection closes.
+    b.set_access(Some(an.as_str()), AccessGroup::Services, Some(AccessRule::Deny)).unwrap();
+    b.set_access(Some(an.as_str()), AccessGroup::Control, Some(AccessRule::Deny)).unwrap();
+    wait(&eb, "blocked session closed", |e| matches!(e, Event::TerminalClosed { .. }).then_some(()));
+    let _ = conn.write_all(b"after");
+    let mut buf = [0u8; 5];
+    match conn.read(&mut buf) {
+        Ok(0) => {}
+        Ok(_) => panic!("a blocked member's open forward still works"),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+            panic!("a blocked member's open forward was never closed")
+        }
+        Err(_) => {}
+    }
+    drop(a);
+    drop(b);
+    drop(relay);
+}
+
+/// A member removed from the mesh loses its allow rules and keeps its
+/// blocks, so a device added back with the same key starts from the
+/// defaults, not from an old "always" for control.
+#[test]
+fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
+    use noscat_client::{AccessGroup, AccessRule};
+    watchdog("a_removed_member_loses_its_allows_and_keeps_its_blocks", 300);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let (a, b, _ea, _eb) = mesh_pair(&url);
+    let idc = noscat_core::Identity::generate();
+    let start_c = |tag: &str| {
+        Client::start(ClientConfig {
+            identity: IdentitySource::Secret(idc.secret_hex()),
+            relays: Some(vec![url.clone()]),
+            listen: Some(free_udp()),
+            mesh_dir: Some(tmp(tag)),
+            device_name: Some("third".into()),
+            lan_discovery: false,
+            stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+            proxy_port: Some(0),
+            ..ClientConfig::default()
+        })
+        .unwrap()
+    };
+    let join_c = |c: &Client| {
+        let joiner = {
+            let (c, inviter) = (c.clone(), a.npub().to_string());
+            std::thread::spawn(move || c.join(&inviter, T))
+        };
+        asked(&a, c.npub());
+        a.invite(c.npub()).unwrap();
+        joiner.join().unwrap().unwrap();
+    };
+    let b_lists = |npub: &str, present: bool| {
+        let deadline = Instant::now() + T;
+        while b.members().iter().any(|m| m.npub == npub) != present {
+            assert!(Instant::now() < deadline, "bravo never saw {npub} {}", if present { "join" } else { "leave" });
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+
+    let c = start_c("third");
+    let cn = c.npub().to_string();
+    join_c(&c);
+    b_lists(&cn, true);
+    b.set_access(Some(cn.as_str()), AccessGroup::Control, Some(AccessRule::Allow)).unwrap();
+    b.set_access(Some(cn.as_str()), AccessGroup::Send, Some(AccessRule::Deny)).unwrap();
+
+    a.remove(&cn).unwrap();
+    b_lists(&cn, false);
+    let rules = b.access_of(&cn).unwrap();
+    assert_eq!(rules.control, AccessRule::Ask, "a removed member keeps an allow");
+    assert_eq!(rules.send, AccessRule::Deny, "a removed member loses a block");
+
+    // Added back with the same key: still the defaults, and still blocked.
+    drop(c);
+    let c = start_c("third-again");
+    join_c(&c);
+    b_lists(&cn, true);
+    let rules = b.access_of(&cn).unwrap();
+    assert_eq!(rules.control, AccessRule::Ask, "an old allow came back");
+    assert_eq!(rules.send, AccessRule::Deny, "the block was lost");
+    drop(c);
+    drop(a);
+    drop(b);
+    drop(relay);
+}
