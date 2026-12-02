@@ -814,3 +814,66 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
     drop(b);
     drop(relay);
 }
+
+/// This machine's address on its network (not loopback), if it has one:
+/// the address a UDP socket would send from. Connecting a UDP socket sends
+/// nothing.
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// `up --to` may name a device on the LAN, not only this one: members'
+/// default-service streams reach it, under the services rule.
+#[test]
+fn the_default_service_can_be_another_device_on_the_lan() {
+    use noscat_client::{AccessGroup, AccessRule};
+    watchdog("the_default_service_can_be_another_device_on_the_lan", 240);
+    let Some(ip) = lan_ip() else {
+        eprintln!("no network address besides loopback: skipped");
+        return;
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let (a, b, ea, _eb) = mesh_pair(&url);
+    let svc = {
+        let l = TcpListener::bind((ip, 0)).unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf) {
+                        if n == 0 || s.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    };
+    b.up(tmp("inbox-lan"), Some(svc)).unwrap();
+    let local = SocketAddr::from(([127, 0, 0, 1], free_tcp_port()));
+    let id = a.forward(b.npub(), local);
+    assert_eq!(roundtrip(local, b"lan"), b"lan", "the default service on {svc} answered");
+    assert!(a.cancel_forward(id));
+    wait(&ea, "forward stopped", |e| matches!(e, Event::ForwardStopped { id: i, .. } if *i == id).then_some(()));
+
+    // The services rule applies to it like any forward.
+    b.set_access(Some(a.npub()), AccessGroup::Services, Some(AccessRule::Deny)).unwrap();
+    let local = SocketAddr::from(([127, 0, 0, 1], free_tcp_port()));
+    a.forward(b.npub(), local);
+    let mut s = TcpStream::connect(local).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    let _ = s.write_all(b"denied");
+    let mut buf = [0u8; 6];
+    assert!(!matches!(s.read(&mut buf), Ok(n) if n > 0), "a denied member reached the LAN service");
+    drop(a);
+    drop(b);
+    drop(relay);
+}

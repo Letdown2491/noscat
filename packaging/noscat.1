@@ -70,7 +70,9 @@ Where received files go (default
 .B \-\-to <addr>
 Bridge members' default-service streams (see
 .BR PORTS )
-to this TCP service, e.g. 127.0.0.1:22.
+to this TCP service, e.g. 127.0.0.1:22. It may be another device on
+the LAN (192.168.1.50:80): members the services group allows reach it,
+and it sees this device's address, not theirs.
 .TP
 .B \-\-accept\-joins
 Invite every device that sends a join request, without asking. A join

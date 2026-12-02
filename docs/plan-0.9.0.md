@@ -31,7 +31,7 @@ first thing to do):
 - [x] `noscat expose --to` goes away, as its notice has said it would in
       0.9.0; `noscat up --to` replaces it. README, the man page and
       `--help` change with it.
-- [ ] Check whether `noscat up --to <ip:port>` reaches a device on the LAN today, as this device's default service. Document it if it does, with the services access rule that applies, or say it does not.
+- [x] Check whether `noscat up --to <ip:port>` reaches a device on the LAN today (it does: `the_default_service_can_be_another_device_on_the_lan` in `crates/noscat-client/tests/client.rs`, under the services rule; documented in README, the man page and `--help`), as this device's default service. Document it if it does, with the services access rule that applies, or say it does not.
 
 Ideas, not decided:
 
