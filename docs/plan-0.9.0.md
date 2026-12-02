@@ -70,9 +70,9 @@ Moved here so that release was not held up by them. Apart from the cookie
 fix, they change no behavior. Leave out cleanups in code that 0.13.0's
 pairing work may replace:
 
-- [ ] Proxy: drop a `Domain` attribute from a service's `Set-Cookie`
+- [x] Proxy: drop a `Domain` attribute from a service's `Set-Cookie`
       (today the response is copied raw, keep-alive framing and all;
-      stripping needs response parsing).
+      stripping needs response parsing). Done: the proxy parses each response head (lengths, chunks, no body after HEAD, 204 or 304, interim 1xx, raw after 101) and response bodies have no idle limit, so long polling still works.
 - [ ] Tests: `renamed`/`note_names`, `answer_waiting`, a bad token and
       `service_running`, `add_service` refusing a duplicate port and a
       33rd service, `service_argv` with `--reachable=`.

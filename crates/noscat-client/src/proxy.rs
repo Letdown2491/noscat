@@ -52,6 +52,9 @@ const RENAME_REDIRECT_SECS: u64 = 30 * 24 * 3600;
 const NAMES_FILE: &str = "url-names.json";
 /// A request head longer than this is refused.
 const MAX_HEAD: usize = 32 * 1024;
+/// A response head longer than this ends the connection (many cookies are
+/// fine; this only bounds memory).
+const MAX_RESPONSE_HEAD: usize = 256 * 1024;
 /// A connection that sends no complete request head in this long (the
 /// first, or the next on a kept-alive connection) is closed.
 const HEAD_WAIT: Duration = Duration::from_secs(30);
@@ -319,24 +322,24 @@ enum Body {
     Chunked,
 }
 
-/// Read one request head (through the blank line). `None` on a clean end
-/// before any byte.
-async fn read_head<R: AsyncBufRead + Unpin>(r: &mut R) -> io::Result<Option<Vec<u8>>> {
+/// Read one message head (through the blank line), at most `max` bytes.
+/// `None` on a clean end before any byte.
+async fn read_head<R: AsyncBufRead + Unpin>(r: &mut R, max: usize) -> io::Result<Option<Vec<u8>>> {
     let mut head = Vec::new();
     loop {
         let start = head.len();
-        let n = (&mut *r).take((MAX_HEAD + 1 - head.len().min(MAX_HEAD)) as u64).read_until(b'\n', &mut head).await?;
+        let n = (&mut *r).take((max + 1 - head.len().min(max)) as u64).read_until(b'\n', &mut head).await?;
         if n == 0 {
             if head.is_empty() {
                 return Ok(None);
             }
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection ended inside a request head"));
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection ended inside a message head"));
         }
-        if head.len() > MAX_HEAD {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "request head too long"));
+        if head.len() > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "message head too long"));
         }
         let line = &head[start..];
-        // Blank lines before a request line are allowed (RFC 9112, 2.2).
+        // Blank lines before a start line are allowed (RFC 9112, 2.2).
         if line == b"\r\n" || line == b"\n" {
             if start == 0 {
                 head.clear();
@@ -469,18 +472,22 @@ fn host_only(host: &str) -> &str {
     }
 }
 
-/// Copy at most `n` bytes from `r` to `w`, giving up after [`BODY_IDLE`]
-/// without a byte. Returns how many were copied (fewer at end of input).
-async fn copy_idle<R, W>(r: &mut R, w: &mut W, n: u64) -> io::Result<u64>
+/// Copy at most `n` bytes from `r` to `w`, giving up after `idle` without
+/// a byte (`None`: never; a response may wait as long as its service
+/// likes). Returns how many were copied (fewer at end of input).
+async fn copy_idle<R, W>(r: &mut R, w: &mut W, n: u64, idle: Option<Duration>) -> io::Result<u64>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let mut left = n;
     while left > 0 {
-        let buf = match tokio::time::timeout(BODY_IDLE, r.fill_buf()).await {
-            Ok(b) => b?,
-            Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+        let buf = match idle {
+            Some(idle) => match tokio::time::timeout(idle, r.fill_buf()).await {
+                Ok(b) => b?,
+                Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+            },
+            None => r.fill_buf().await?,
         };
         if buf.is_empty() {
             break;
@@ -493,16 +500,21 @@ where
     Ok(n - left)
 }
 
-/// Read a line of at most `max` bytes, giving up after [`BODY_IDLE`].
-async fn line_idle<R: AsyncBufRead + Unpin>(r: &mut R, max: u64, line: &mut Vec<u8>) -> io::Result<()> {
-    match tokio::time::timeout(BODY_IDLE, (&mut *r).take(max).read_until(b'\n', line)).await {
-        Ok(n) => n.map(|_| ()),
-        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+/// Read a line of at most `max` bytes, giving up after `idle`.
+async fn line_idle<R: AsyncBufRead + Unpin>(r: &mut R, max: u64, line: &mut Vec<u8>, idle: Option<Duration>) -> io::Result<()> {
+    let mut limited = (&mut *r).take(max);
+    let read = limited.read_until(b'\n', line);
+    match idle {
+        Some(idle) => match tokio::time::timeout(idle, read).await {
+            Ok(n) => n.map(|_| ()),
+            Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+        },
+        None => read.await.map(|_| ()),
     }
 }
 
-/// Copy one request's body.
-async fn copy_body<R, W>(r: &mut R, w: &mut W, body: Body) -> io::Result<()>
+/// Copy one message's body (`idle`: see [`copy_idle`]).
+async fn copy_body<R, W>(r: &mut R, w: &mut W, body: Body, idle: Option<Duration>) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -510,12 +522,12 @@ where
     match body {
         Body::None => Ok(()),
         Body::Length(n) => {
-            let copied = copy_idle(r, w, n).await?;
+            let copied = copy_idle(r, w, n, idle).await?;
             if copied == n { Ok(()) } else { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request body cut short")) }
         }
         Body::Chunked => loop {
             let mut line = Vec::new();
-            line_idle(r, 1024, &mut line).await?;
+            line_idle(r, 1024, &mut line, idle).await?;
             if !line.ends_with(b"\n") {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk size line"));
             }
@@ -528,7 +540,7 @@ where
                 // Trailers, through the blank line.
                 loop {
                     let mut t = Vec::new();
-                    line_idle(r, MAX_HEAD as u64, &mut t).await?;
+                    line_idle(r, MAX_HEAD as u64, &mut t, idle).await?;
                     if t.is_empty() {
                         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunked body cut short"));
                     }
@@ -540,7 +552,7 @@ where
             }
             // The chunk and its CRLF.
             let n = size.checked_add(2).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
-            if copy_idle(r, w, n).await? != n {
+            if copy_idle(r, w, n, idle).await? != n {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk cut short"));
             }
         },
@@ -550,7 +562,13 @@ where
 /// Requests from the browser to the service, each one checked, until the
 /// browser closes (or upgrades the connection, after which bytes pass
 /// raw). The first head is already read and checked.
-async fn requests<R, W>(r: &mut R, w: &mut W, first: Vec<u8>, head: Head) -> io::Result<()>
+async fn requests<R, W>(
+    r: &mut R,
+    w: &mut W,
+    first: Vec<u8>,
+    head: Head,
+    methods: tokio::sync::mpsc::UnboundedSender<String>,
+) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -558,14 +576,17 @@ where
     let host = head.host.clone();
     let (mut raw, mut head) = (first, head);
     loop {
+        // The response side needs each request's method (a reply to HEAD
+        // has no body, whatever its headers say).
+        let _ = methods.send(head.method.clone());
         w.write_all(&raw).await?;
-        copy_body(r, w, head.body).await?;
+        copy_body(r, w, head.body, Some(BODY_IDLE)).await?;
         if head.upgrade {
             tokio::io::copy(r, w).await?;
             break;
         }
         // An idle kept-alive connection holds a stream to the member.
-        let Ok(next) = tokio::time::timeout(HEAD_WAIT, read_head(r)).await else { break };
+        let Ok(next) = tokio::time::timeout(HEAD_WAIT, read_head(r, MAX_HEAD)).await else { break };
         let Some(next) = next? else { break };
         let parsed = parse_head(&next).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if parsed.host != host || !allowed(&parsed) {
@@ -576,12 +597,98 @@ where
     w.shutdown().await
 }
 
+/// A response head, as the proxy passes it on.
+#[derive(Debug, PartialEq, Eq)]
+struct ResponseHead {
+    /// The head to send: as received, except that a service's cookies lose
+    /// their `Domain` attribute.
+    raw: Vec<u8>,
+    status: u16,
+    /// `None` here means no framing header: the body runs to the close.
+    body: Option<Body>,
+}
+
+/// Parse a response head and drop `Domain` from its `Set-Cookie` headers.
+/// A cookie with a domain would go to every `*.localhost` site the domain
+/// covers, other services and other members' included; without one it
+/// stays with the service that set it.
+fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
+    let text = std::str::from_utf8(raw).map_err(|_| "response head is not UTF-8")?;
+    let mut lines = text.split_inclusive('\n');
+    let status_line = lines.next().ok_or("empty response")?;
+    let status = status_line
+        .strip_prefix("HTTP/1.")
+        .and_then(|r| r.get(2..5))
+        .and_then(|c| c.parse::<u16>().ok())
+        .ok_or("bad status line")?;
+    let mut out = String::with_capacity(text.len());
+    out.push_str(status_line);
+    let (mut length, mut chunked) = (None, false);
+    for line in lines {
+        let Some((name, value)) = line.trim_end_matches(['\r', '\n']).split_once(':') else {
+            out.push_str(line);
+            continue;
+        };
+        match name.trim().to_ascii_lowercase().as_str() {
+            "set-cookie" => {
+                let kept: Vec<&str> = value
+                    .split(';')
+                    .filter(|part| !part.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case("domain"))
+                    .collect();
+                out.push_str(name);
+                out.push(':');
+                out.push_str(&kept.join(";"));
+                out.push_str("\r\n");
+                continue;
+            }
+            "transfer-encoding" => chunked = value.to_ascii_lowercase().split(',').last().is_some_and(|e| e.trim() == "chunked"),
+            "content-length" => length = Some(value.trim().parse::<u64>().map_err(|_| "bad Content-Length")?),
+            _ => {}
+        }
+        out.push_str(line);
+    }
+    let body = if chunked { Some(Body::Chunked) } else { length.map(Body::Length) };
+    Ok(ResponseHead { raw: out.into_bytes(), status, body })
+}
+
+/// Responses from the service to the browser, head by head, until the
+/// service closes (or switches protocols, after which bytes pass raw).
+/// `methods` names each request in order.
+async fn responses<R, W>(r: &mut R, w: &mut W, mut methods: tokio::sync::mpsc::UnboundedReceiver<String>) -> io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    loop {
+        let Some(raw) = read_head(r, MAX_RESPONSE_HEAD).await? else { return Ok(()) };
+        let head = response_head(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        w.write_all(&head.raw).await?;
+        if head.status == 101 {
+            tokio::io::copy(r, w).await?;
+            return Ok(());
+        }
+        if (100..200).contains(&head.status) {
+            continue; // an interim response; the final one follows
+        }
+        let method = methods.recv().await.unwrap_or_default();
+        let body = if method == "HEAD" || head.status == 204 || head.status == 304 {
+            Body::None
+        } else if let Some(body) = head.body {
+            body
+        } else {
+            tokio::io::copy(r, w).await?;
+            return Ok(());
+        };
+        copy_body(r, w, body, None).await?;
+    }
+}
+
 // ---- routing and pages ----------------------------------------------------
 
 async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::Result<()> {
     let (rd, mut wr) = tcp.into_split();
     let mut rd = BufReader::new(rd);
-    let Ok(raw) = tokio::time::timeout(HEAD_WAIT, read_head(&mut rd)).await else { return Ok(()) };
+    let Ok(raw) = tokio::time::timeout(HEAD_WAIT, read_head(&mut rd, MAX_HEAD)).await else { return Ok(()) };
     let Some(raw) = raw? else { return Ok(()) };
     let head = match parse_head(&raw) {
         Ok(h) => h,
@@ -659,10 +766,11 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
     }
     if entry.this_device {
         let up = apps::connect_loopback(service.port).await?;
-        let (mut up_rd, mut up_wr) = up.into_split();
-        let to_service = requests(&mut rd, &mut up_wr, raw, head);
+        let (up_rd, mut up_wr) = up.into_split();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let to_service = requests(&mut rd, &mut up_wr, raw, head, tx);
         let to_browser = async {
-            tokio::io::copy(&mut up_rd, &mut wr).await?;
+            responses(&mut BufReader::new(up_rd), &mut wr, rx).await?;
             wr.shutdown().await
         };
         let (a, b) = tokio::join!(to_service, to_browser);
@@ -681,9 +789,10 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
             .await;
         }
     };
-    let to_service = requests(&mut rd, &mut send, raw, head);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let to_service = requests(&mut rd, &mut send, raw, head, tx);
     let to_browser = async {
-        tokio::io::copy(&mut recv, &mut wr).await?;
+        responses(&mut BufReader::new(&mut recv), &mut wr, rx).await?;
         wr.shutdown().await
     };
     let (a, b) = tokio::join!(to_service, to_browser);
@@ -762,7 +871,7 @@ mod tests {
     async fn body(raw: &[u8], body: Body) -> io::Result<Vec<u8>> {
         let mut r = tokio::io::BufReader::new(raw);
         let mut out = Vec::new();
-        copy_body(&mut r, &mut out, body).await.map(|()| out)
+        copy_body(&mut r, &mut out, body, Some(BODY_IDLE)).await.map(|()| out)
     }
 
     #[tokio::test]
@@ -806,19 +915,19 @@ mod tests {
     async fn heads_stop_at_32_kib() {
         // Blank lines before the request line are skipped.
         let mut r = BufReader::new(&b"\r\n\r\nGET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n"[..]);
-        assert_eq!(read_head(&mut r).await.unwrap().unwrap(), b"GET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n");
+        assert_eq!(read_head(&mut r, MAX_HEAD).await.unwrap().unwrap(), b"GET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n");
         let mut big = b"GET / HTTP/1.1\r\n".to_vec();
         while big.len() <= MAX_HEAD {
             big.extend_from_slice(b"X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n");
         }
         big.extend_from_slice(b"\r\n");
-        assert_eq!(read_head(&mut BufReader::new(&big[..])).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(read_head(&mut BufReader::new(&big[..]), MAX_HEAD).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
         // One line with no end, longer than the limit.
         let line = vec![b'a'; MAX_HEAD + 10];
-        assert!(read_head(&mut BufReader::new(&line[..])).await.is_err());
+        assert!(read_head(&mut BufReader::new(&line[..]), MAX_HEAD).await.is_err());
         // A clean end before any byte, and one inside a head.
-        assert!(read_head(&mut BufReader::new(&b""[..])).await.unwrap().is_none());
-        assert!(read_head(&mut BufReader::new(&b"GET / HTTP/1.1\r\n"[..])).await.is_err());
+        assert!(read_head(&mut BufReader::new(&b""[..]), MAX_HEAD).await.unwrap().is_none());
+        assert!(read_head(&mut BufReader::new(&b"GET / HTTP/1.1\r\n"[..]), MAX_HEAD).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]
@@ -828,7 +937,7 @@ mod tests {
         let mut r = BufReader::new(proxy_side);
         let mut out = Vec::new();
         // Content-Length 10, three bytes sent, then nothing.
-        let err = copy_body(&mut r, &mut out, Body::Length(10)).await.unwrap_err();
+        let err = copy_body(&mut r, &mut out, Body::Length(10), Some(BODY_IDLE)).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert_eq!(out, b"abc");
         drop(browser);
@@ -838,7 +947,7 @@ mod tests {
     async fn a_huge_chunk_size_is_refused() {
         let mut r = BufReader::new(&b"ffffffffffffffff\r\nx"[..]);
         let mut out = Vec::new();
-        assert!(copy_body(&mut r, &mut out, Body::Chunked).await.is_err());
+        assert!(copy_body(&mut r, &mut out, Body::Chunked, Some(BODY_IDLE)).await.is_err());
     }
 
     #[test]
@@ -949,16 +1058,54 @@ mod tests {
         let rest = "3\r\nabc\r\n0\r\n\r\nGET /b HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nContent-Length: 2\r\n\r\nhi";
         let mut r = BufReader::new(rest.as_bytes());
         let mut out = Vec::new();
-        requests(&mut r, &mut out, first.as_bytes().to_vec(), head(first)).await.unwrap();
+        requests(&mut r, &mut out, first.as_bytes().to_vec(), head(first), tokio::sync::mpsc::unbounded_channel().0).await.unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{first}{rest}"));
 
         let evil = "GET /c HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nOrigin: https://evil.example\r\n\r\n";
         let mut r = BufReader::new(evil.as_bytes());
         let mut out = Vec::new();
-        let err = requests(&mut r, &mut out, first.replace("Transfer-Encoding: chunked\r\n", "").into_bytes(), head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"))
+        let err = requests(&mut r, &mut out, first.replace("Transfer-Encoding: chunked\r\n", "").into_bytes(), head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"), tokio::sync::mpsc::unbounded_channel().0)
             .await
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(!String::from_utf8(out).unwrap().contains("evil"));
+    }
+
+    #[test]
+    fn a_response_keeps_everything_but_cookie_domains() {
+        let h = response_head(
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Domain=localhost; Path=/; HttpOnly\r\nset-cookie: b=2;domain=.a.localhost\r\nX-Domain: kept\r\nContent-Length: 5\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(h.status, 200);
+        assert_eq!(h.body, Some(Body::Length(5)));
+        assert_eq!(
+            String::from_utf8(h.raw).unwrap(),
+            "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Path=/; HttpOnly\r\nset-cookie: b=2\r\nX-Domain: kept\r\nContent-Length: 5\r\n\r\n"
+        );
+        let h = response_head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n").unwrap();
+        assert_eq!(h.body, Some(Body::Chunked));
+        assert_eq!(response_head(b"HTTP/1.0 200 OK\r\n\r\n").unwrap().body, None);
+        assert!(response_head(b"SSH-2.0-x\r\n\r\n").is_err());
+        assert!(response_head(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n").is_err());
+    }
+
+    /// Several responses on one connection: framing by length and chunks,
+    /// no body after HEAD or 304, an interim 100, then an upgrade.
+    #[tokio::test]
+    async fn responses_are_framed_and_rewritten_one_by_one() {
+        let from_service: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nSet-Cookie: a=1; Domain=x.localhost\r\n\r\nabc\
+HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n\
+HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n\
+HTTP/1.1 304 Not Modified\r\n\r\n\
+HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nraw bytes";
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        for m in ["GET", "HEAD", "POST", "GET", "GET"] {
+            tx.send(m.to_string()).unwrap();
+        }
+        let mut out = Vec::new();
+        responses(&mut BufReader::new(from_service), &mut out, rx).await.unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out, String::from_utf8(from_service.to_vec()).unwrap().replace("; Domain=x.localhost", ""));
     }
 }
