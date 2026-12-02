@@ -115,10 +115,6 @@ enum Command {
         /// Quick expose: a local port (a dev server), named by its number,
         /// until Ctrl-C.
         port: Option<u16>,
-        /// Before 0.8.0: run this device with every member stream going to
-        /// this TCP service. Use `up --to` instead.
-        #[arg(long, hide = true)]
-        to: Option<SocketAddr>,
     },
     /// Netcat listen: bridge the first member stream to stdio.
     Serve,
@@ -924,14 +920,6 @@ fn main() -> Result<()> {
                 Ok(())
             })?;
         }
-        Command::Expose { cmd: _, port: _, to: Some(to) } => {
-            eprintln!("# note: `expose --to` is deprecated and goes away in 0.9.0; use `noscat up --to {to}`");
-            run_device(&dir, d, false, |c| {
-                c.expose(to)?;
-                eprintln!("# 🔗 exposing tcp/{to} to members");
-                Ok(())
-            })?;
-        }
         Command::Expose { cmd: Some(cmd), .. } => {
             let op = match cmd {
                 ExposeCommand::Add { name, port, tcp } => Op::ServiceAdd { name, port, tcp },
@@ -940,10 +928,10 @@ fn main() -> Result<()> {
             };
             run_op(&dir, d, op)?;
         }
-        Command::Expose { cmd: None, port: Some(port), to: None } => {
+        Command::Expose { cmd: None, port: Some(port) } => {
             run_op(&dir, d, Op::ExposePort { port })?;
         }
-        Command::Expose { cmd: None, port: None, to: None } => run_op(&dir, d, Op::Services)?,
+        Command::Expose { cmd: None, port: None } => run_op(&dir, d, Op::Services)?,
         Command::Serve => {
             let rt = tokio::runtime::Runtime::new()?;
             let ctx = start_service(&dir, d, &rt)?;
