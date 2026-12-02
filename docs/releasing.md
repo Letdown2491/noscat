@@ -115,3 +115,11 @@ Only once the crates are on crates.io:
 
 - Redeploy any server running noscat from the release binaries.
 - Close `docs/plan-<version>.md`: tick its release phase.
+- Check the size of the build folders (`du -sh target` in noscat and
+  noscat-desktop, `app/build` in noscat-android) and of the podman volumes
+  (`podman system df -v`). Once the release's files are checked and no
+  build is running, the build folders can be deleted: they are rebuilt
+  when needed (noscat's `target` had reached 104 GB by 0.8.1, mostly debug
+  builds). Delete leftover test volumes by name, after checking that
+  nothing uses them. Never run `podman system prune --volumes`: it can
+  delete other projects' data.
