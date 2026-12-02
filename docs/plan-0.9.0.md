@@ -73,9 +73,9 @@ pairing work may replace:
 - [x] Proxy: drop a `Domain` attribute from a service's `Set-Cookie`
       (today the response is copied raw, keep-alive framing and all;
       stripping needs response parsing). Done: the proxy parses each response head (lengths, chunks, no body after HEAD, 204 or 304, interim 1xx, raw after 101) and response bodies have no idle limit, so long polling still works.
-- [ ] Tests: `renamed`/`note_names`, `answer_waiting`, a bad token and
+- [x] Tests: `renamed`/`note_names`, `answer_waiting`, a bad token and
       `service_running`, `add_service` refusing a duplicate port and a
-      33rd service, `service_argv` with `--reachable=`.
+      33rd service, `service_argv` with `--reachable=`. Done (the duplicate port already had one).
 - [x] Core cleanups: one `log_terminal`, one identity file mode check,
       `ADVERT_KIND` named for what it is (`FIPS_ADVERT_KIND` and `MEMBER_ADVERT_KIND`; the other two already had one copy each).
 - [ ] Desktop: `handle_event` as a pure function with tests (transfer id

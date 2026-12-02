@@ -1042,6 +1042,44 @@ mod tests {
         assert_eq!(dir[0].label, "pi");
     }
 
+    /// A renamed member's old URL name points at it for 30 days, across
+    /// restarts, and never at anyone else.
+    #[test]
+    fn an_old_url_name_finds_the_renamed_member() {
+        let dir = std::env::temp_dir().join(format!("noscat-names-{}-{}", std::process::id(), rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let proxy = |dir: &PathBuf| Proxy { port: 1, names: Mutex::new(Names::default()), dir: Some(dir.clone()) };
+        let p = proxy(&dir);
+        let before = directory(vec![member(2, Some("pi"), false), member(3, Some("laptop"), false)], &HashMap::new());
+        p.note_names(&before);
+        let after = directory(vec![member(2, Some("pie"), false), member(3, Some("laptop"), false)], &HashMap::new());
+        p.note_names(&after);
+        assert_eq!(p.renamed("pi", &after).map(|e| e.label.as_str()), Some("pie"));
+        assert!(p.renamed("laptop", &after).is_none(), "a current name is no redirect");
+        assert!(p.renamed("nobody", &after).is_none());
+
+        // Remembered across a restart.
+        let p = proxy(&dir);
+        assert_eq!(p.renamed("pi", &after).map(|e| e.label.as_str()), Some("pie"));
+        // Not once the member is gone.
+        let gone = directory(vec![member(3, Some("laptop"), false)], &HashMap::new());
+        assert!(p.renamed("pi", &gone).is_none());
+
+        // Forgotten after 30 days.
+        let npub = noscat_core::npub(&member(2, None, false).device);
+        let old = unix_now() - RENAME_REDIRECT_SECS - 1;
+        let map = HashMap::from([("pi".to_string(), (npub, old))]);
+        noscat_core::fsutil::write_secret(&dir.join(NAMES_FILE), &serde_json::to_vec(&map).unwrap()).unwrap();
+        let p = proxy(&dir);
+        assert!(p.renamed("pi", &after).is_none());
+        // And a note drops it from the file.
+        p.note_names(&after);
+        let saved: HashMap<String, (String, u64)> =
+            serde_json::from_slice(&noscat_core::fsutil::read_secret(&dir.join(NAMES_FILE)).unwrap()).unwrap();
+        assert!(!saved.contains_key("pi") && saved.contains_key("pie"), "{saved:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_name_cannot_pose_as_a_key() {
         let victim = member(2, None, false);

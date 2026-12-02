@@ -274,6 +274,18 @@ fn up_accept_joins() {
     let members = rig.ok(&a, &["mesh", "members"]);
     assert!(members.contains("2 member(s)"), "{members}");
 
+    // The control channel refuses a request without the right token, and
+    // stays up for the next one.
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(a.dir.join("control.json")).unwrap()).unwrap();
+    let port = u16::try_from(file["port"].as_u64().unwrap()).unwrap();
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    c.write_all(b"{\"token\":\"not-it\",\"op\":{\"op\":\"members\"}}\n").unwrap();
+    let mut reply = String::new();
+    BufReader::new(&c).read_line(&mut reply).unwrap();
+    assert!(reply.contains("bad token"), "{reply}");
+    assert!(rig.ok(&a, &["mesh", "members"]).contains("2 member(s)"));
+
     let _ = up.kill();
     let _ = up.wait();
     drop(relay);

@@ -1048,6 +1048,19 @@ mod tests {
         assert_eq!(back.device.relays, vec!["wss://r.example".to_string()]);
     }
 
+    /// `--reachable=<addr>` survives as one argument (a separate value
+    /// would read as a subcommand).
+    #[test]
+    fn service_argv_keeps_a_reachable_address() {
+        let cli = Cli::try_parse_from(["noscat", "--reachable=203.0.113.7:4433", "service", "install"]).unwrap();
+        let Command::Service(ServiceCommand::Install { up }) = &cli.command else { panic!("not service install") };
+        let argv = service_argv(None, false, &cli.device, up).unwrap();
+        assert_eq!(argv.last().map(String::as_str), Some("--reachable=203.0.113.7:4433"));
+        let back = Cli::try_parse_from(&argv).unwrap();
+        assert!(matches!(back.command, Command::Up(_)));
+        assert_eq!(back.device.reachable.as_deref(), Some("203.0.113.7:4433"));
+    }
+
     /// Commands taking a name of their own still take the global
     /// `--name` (once both had clap id "name", and `--name` was refused).
     #[test]
