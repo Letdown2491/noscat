@@ -195,7 +195,11 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
     t.stream_receive_window((16u32 << 20).into());
     t.receive_window((32u32 << 20).into());
     t.send_window(32 << 20);
-    t.keep_alive_interval(Some(Duration::from_secs(10)));
+    // FIPS's own 10 s link heartbeat keeps NAT mappings open, so QUIC's
+    // keepalive only has to beat its idle timeout, with room for two lost
+    // keepalives.
+    t.keep_alive_interval(Some(Duration::from_secs(25)));
+    t.max_idle_timeout(Some(quinn::VarInt::from_u32(75_000).into()));
     // BBR: Cubic on 1200-byte packets is bounded by random loss (ADR 0003).
     t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
     Arc::new(t)

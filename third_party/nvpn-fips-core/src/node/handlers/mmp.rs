@@ -675,14 +675,25 @@ impl Node {
                 {
                     return None;
                 }
-                let refresh_timeout = self.traversal_path_quiet_refresh_timeout(
+                let effective_dead_timeout = effective_dead_timeouts
+                    .get(node_addr)
+                    .copied()
+                    .unwrap_or(dead_timeout);
+                let mut refresh_timeout = self.traversal_path_quiet_refresh_timeout(
                     node_addr,
-                    effective_dead_timeouts
-                        .get(node_addr)
-                        .copied()
-                        .unwrap_or(dead_timeout),
+                    effective_dead_timeout,
                     fast_dead_timeout,
                 )?;
+                // An idle link (nothing sent goes unanswered) refreshes only
+                // after a heartbeat is actually missed: one that arrives on
+                // time already leaves one interval of quiet.
+                if !self.session_direct_path_exclusive_trust_expired(node_addr, now_ms) {
+                    refresh_timeout = traversal_path_idle_refresh_timeout(
+                        self.config.node.heartbeat_interval_secs,
+                        fast_dead_timeout,
+                        effective_dead_timeout,
+                    );
+                }
                 let quiet_for = direct_path_quiet_for
                     .get(node_addr)
                     .copied()
@@ -901,6 +912,26 @@ pub(in crate::node) fn traversal_path_quiet_refresh_timeout(
         .saturating_sub(Duration::from_secs(1))
         .max(Duration::from_secs(1));
     refresh_timeout.min(before_dead)
+}
+
+/// The quiet refresh for a traversal path with nothing unanswered: two
+/// heartbeat intervals (one missed heartbeat), still before link-dead.
+pub(in crate::node) fn traversal_path_idle_refresh_timeout(
+    heartbeat_interval_secs: u64,
+    fast_dead_timeout: Duration,
+    dead_timeout: Duration,
+) -> Duration {
+    let quiet = traversal_path_quiet_refresh_timeout(
+        heartbeat_interval_secs,
+        fast_dead_timeout,
+        dead_timeout,
+    );
+    let liveness =
+        traversal_path_liveness_timeout(heartbeat_interval_secs, dead_timeout, fast_dead_timeout);
+    let before_dead = liveness
+        .saturating_sub(Duration::from_secs(1))
+        .max(Duration::from_secs(1));
+    quiet.saturating_mul(2).min(before_dead).max(quiet)
 }
 
 #[cfg(test)]

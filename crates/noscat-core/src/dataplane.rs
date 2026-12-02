@@ -205,6 +205,9 @@ fn npub(device: &PublicKey) -> String {
     device.to_bech32().unwrap_or_default()
 }
 
+/// How often FIPS repeats an unchanged bloom filter or tree announcement.
+const IDLE_REFRESH_SECS: u64 = 60;
+
 impl Dataplane {
     /// Start the endpoint. No member can connect until [`Self::set_members`].
     pub async fn start(identity: &Identity, cfg: DataplaneConfig) -> Result<Self, DataplaneError> {
@@ -227,6 +230,13 @@ impl Dataplane {
         // took 8 to 24 s or failed. Without them, a relaying device that
         // needs coordinates asks, and gets them in a packet of their own.
         config.node.session.coords_warmup_packets = 0;
+        // Idle traffic (netrig `island idle`, 0.9.0): FIPS repeats unchanged
+        // bloom filters (about 1 KB each) and tree announcements to every
+        // peer every 5 s, to repair a lost one. That was most of an idle
+        // phone's bytes. Changes are still sent at once; only the repeat
+        // of an unchanged one waits a minute.
+        config.node.bloom.announce_refresh_interval_secs = IDLE_REFRESH_SECS;
+        config.node.tree.announce_refresh_interval_secs = IDLE_REFRESH_SECS;
         config.node.peer_admission.configured_only = true;
         config.node.discovery.lan.enabled = cfg.lan_discovery;
         config.node.discovery.local.enabled = false;

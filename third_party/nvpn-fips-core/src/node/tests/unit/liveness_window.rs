@@ -171,6 +171,23 @@ fn traversal_path_quiet_refresh_uses_heartbeat_and_fast_dead_floor() {
     );
 }
 
+#[test]
+fn an_idle_traversal_path_refreshes_after_a_missed_heartbeat() {
+    use std::time::Duration;
+    let idle = crate::node::handlers::traversal_path_idle_refresh_timeout;
+    assert_eq!(
+        idle(10, Duration::from_secs(5), Duration::from_secs(30)),
+        Duration::from_secs(20),
+        "a heartbeat on time leaves 10 s of quiet: refresh only after one is missed"
+    );
+    assert_eq!(
+        idle(10, Duration::from_secs(5), Duration::from_secs(8)),
+        Duration::from_secs(7),
+        "still before the effective link-dead timeout"
+    );
+    assert_eq!(idle(2, Duration::from_secs(5), Duration::from_secs(30)), Duration::from_secs(10));
+}
+
 #[tokio::test]
 async fn authenticated_fmp_heartbeat_on_observed_tuple_keeps_idle_direct_link_fresh() {
     let local_identity = Identity::generate();
@@ -307,10 +324,11 @@ async fn quiet_recent_endpoint_path_refresh_keeps_direct_payload_without_demotin
         },
     );
     node.peers.insert(peer_addr, active);
+    // Idle (nothing unanswered): a missed heartbeat is two intervals of quiet.
     super::super::seed_dataplane_fmp_rx_for_test(
         &mut node,
         peer_addr,
-        std::time::Duration::from_secs(11),
+        std::time::Duration::from_secs(21),
     );
     node.peers.insert(
         transit_addr,

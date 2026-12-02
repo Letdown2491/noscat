@@ -12,12 +12,13 @@ until upstream releases the fix.
 
 The published crate (MIT licensed, by the FIPS authors:
 <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/fips>)
-with two patches:
+with three patches:
 
 | Patch | Files | Why |
 |---|---|---|
 | The NAT traversal initiator punches at the start time in the responder's answer, corrected for the difference between their clocks | Under `src/discovery/nostr/`: `failure_state.rs`, `runtime.rs`, `runtime/traversal.rs`, `signal.rs`, `tests.rs`, `tests/freshness.rs` | Two devices behind Linux NATs (most home routers) mostly failed to punch a direct link when signaling went through a distant member (`PUB_DELAY_MS=40` in `tests/netrig` shows it; add `B_CLOCK=+1.1` for clocks that differ) |
 | An underlay fallback for the other unixes | `src/transport/udp/mod.rs`, `src/transport/udp/underlay.rs` | FreeBSD does not build without it (changes nothing on Linux, macOS, Android, iOS or Windows) |
+| An idle link reached by NAT traversal is refreshed after one missed heartbeat (two intervals of quiet, 20 s by default), not after one interval; a link whose sent traffic goes unanswered still refreshes after one | `src/node/handlers/mmp.rs`, `src/node/handlers/mod.rs`, `src/node/tests/unit/liveness_window.rs` | A heartbeat that arrives on time already leaves one interval of quiet, so idle links were refreshed in the background every few minutes for nothing. 0.9.0 repeats routing announcements less often to save idle traffic, which made links quiet enough to show it (`tests/netrig/run.sh island idle`) |
 
 The clock difference is measured when the whole offer and answer exchange
 takes under 1 s (before FIPS resends an offer), and remembered per peer
@@ -31,7 +32,7 @@ Everything else is the published 0.4.124 as is (`.cargo-ok`,
 download `https://static.crates.io/crates/nvpn-fips-core/nvpn-fips-core-0.4.124.crate`,
 unpack it and `diff -r` it against this directory.
 
-**When it goes:** once a FIPS release carries both fixes, delete this
+**When it goes:** once a FIPS release carries these fixes, delete this
 directory and the `[patch.crates-io]` entries (root `Cargo.toml`,
 `tests/netrig/node`, `tests/mdk-interop`, and the apps' release
 builds), and bump `nvpn-fips-core`. When bumping FIPS before then, redo
