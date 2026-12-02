@@ -49,7 +49,7 @@ const UDP_SOCKET_BUFFER: Option<usize> = None;
 pub const MAX_DATAGRAM: usize = FIPS_UDP_MTU as usize - 110;
 
 /// Nostr kind of a FIPS overlay advert.
-pub const ADVERT_KIND: u16 = 37195;
+pub const FIPS_ADVERT_KIND: u16 = 37195;
 
 /// Errors from the data plane.
 #[derive(Debug, thiserror::Error)]
@@ -402,7 +402,7 @@ impl Dataplane {
         use fips_nostr::JsonUtil;
         let event = fips_nostr::Event::from_json(json)
             .map_err(|e| DataplaneError::Advert(e.to_string()))?;
-        if event.kind.as_u16() != ADVERT_KIND {
+        if event.kind.as_u16() != FIPS_ADVERT_KIND {
             return Err(DataplaneError::Advert(format!(
                 "kind {} is not an advert",
                 event.kind.as_u16()

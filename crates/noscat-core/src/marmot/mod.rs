@@ -14,7 +14,7 @@
 //!   lifecycle; it carries the non-required `noscat.mesh.v1` component
 //!   with the mesh name, which other Marmot clients keep as unknown data.
 //! - Endpoint adverts and device names travel as app events of kind
-//!   [`ADVERT_KIND`], never on public relays (ADR 0006).
+//!   [`MEMBER_ADVERT_KIND`], never on public relays (ADR 0006).
 //!
 //! Convergence (ADR 0007): commits are applied as they arrive, and the last
 //! [`MAX_REWIND`] parent states are kept. When a valid commit arrives for an
@@ -58,7 +58,7 @@ pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_
 /// Inner app event kind for a device's advert: content is the FIPS advert
 /// JSON (or empty when the device has none yet), a `name` tag carries the
 /// device name.
-pub const ADVERT_KIND: u16 = 21195;
+pub const MEMBER_ADVERT_KIND: u16 = 21195;
 /// Marmot convergence policy v1: how many commits a branch may rewind.
 pub const MAX_REWIND: u64 = 5;
 /// Key package lifetime (30 days; OpenMLS adds an hour of skew margin).
@@ -2278,7 +2278,7 @@ impl MeshGroup {
         Ok(transport::seal_group_event(&key, &rid, &bytes)?)
     }
 
-    /// This device's advert as an app event (see [`ADVERT_KIND`]).
+    /// This device's advert as an app event (see [`MEMBER_ADVERT_KIND`]).
     pub fn send_advert(
         &mut self,
         fips_advert_json: Option<&str>,
@@ -2303,7 +2303,7 @@ impl MeshGroup {
             tags.push(vec!["control".to_string(), "1".to_string()]);
         }
         tags.extend(services.iter().take(crate::services::MAX_SERVICES).map(crate::services::Service::tag));
-        self.send_app(ADVERT_KIND, tags, fips_advert_json.unwrap_or_default().to_string())
+        self.send_app(MEMBER_ADVERT_KIND, tags, fips_advert_json.unwrap_or_default().to_string())
     }
 }
 
