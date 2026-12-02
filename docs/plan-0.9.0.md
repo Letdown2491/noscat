@@ -88,6 +88,6 @@ pairing work may replace:
 
 ## Release
 
-- [ ] Docs in all three repos, CI green, the netns suite,
+- [x] Docs in all three repos, CI green, the netns suite,
       `tests/mdk-interop`.
-- [ ] Lockstep 0.9.0 per `docs/releasing.md`.
+- [x] Lockstep 0.9.0 per `docs/releasing.md`. Released 2026-12-02. The overnight phone measurement above is still to do on the released build.

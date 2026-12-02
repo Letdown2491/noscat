@@ -133,7 +133,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   retried until they arrive.
 - `docs/plan-0.8.0.md`: shipped: services by name at `*.localhost` URLs (#21),
   rejoin by readmission with splits and healing, NIP-77 catch-up.
-- `docs/plan-0.9.0.md`: less idle traffic, reliability and access fixes, cleanup.
+- `docs/plan-0.9.0.md`: shipped: less idle traffic, access rules that apply to what is open, members-only relaying, cleanup.
 - `docs/plan-0.10.0.md`: services: opened by name with a rule each, the Access section in the apps, services on other local devices, suggested services, backup hosts.
 - `docs/plan-0.11.0.md`: viewing and controlling a member's screen on Linux and Android (our own Rust implementation, royalty-free codecs).
 - `docs/plan-0.12.0.md`: macOS (desktop app); the screen on macOS and Windows.
