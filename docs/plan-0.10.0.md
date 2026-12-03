@@ -12,7 +12,7 @@ Decided 2026-12-01:
 ## Phase 1: services by name, with a rule each
 
 - [ ] Wire (`docs/nip-noscat.md`): open a service by name. Adverts list services on other LAN devices in a way older devices ignore, so they never open a different service on the same port.
-- [ ] A rule per service in `access.json`, checked on every new connection. A blocked device gets nothing; otherwise the service's own rule applies, then the device's, then the default. A rule that stops allowing something ends what is open under it (0.9.0).
+- [ ] A rule per service in `access.json`, checked on every new connection. A blocked device gets nothing; otherwise the service's own rule decides (every service has one, see phase 2's decisions). A rule that stops allowing something ends what is open under it (0.9.0).
 - [ ] A rule stays with the service it was set on: a service that is deleted and its name reused starts with no rule of its own.
 - [ ] CLI: `noscat expose add <name> <port> --allow <device>` (repeatable; names to be settled) and a way to change it later. Without it, today's rules apply, so existing scripts keep working. README, man page and `--help` together.
 - [ ] `noscat-client`, `noscat-ffi` and API.md.
@@ -20,6 +20,20 @@ Decided 2026-12-01:
 ## Phase 2: the Access section in the apps
 
 The Access card becomes a section of its own, in four parts. Each app shows only what applies to it (on Android, sending).
+
+Decided 2026-12-03:
+
+- **Where it lives:** on the desktop, a sidebar page between Services and Settings, with a badge counting waiting requests (Ctrl+1..6). On Android, no new tab: a page opened from a row in Settings, and from a device's row menu straight to that device. Revisit the tab in 0.11.0 if screen requests make it a place people visit often.
+- **Devices:** a list with a one-line summary per device ("Sends, terminal: ask", "Blocked"); choosing one opens its permissions, grouped by kind, each Allow, Ask or Block. No grid of devices against permissions: it outgrows the window by 0.15.0 and does not fit a phone.
+- **Block:** at the top of a device's permissions; while it is on, the rest are greyed but keep their values, so unblocking restores them. Also in the device's More menu on the Devices page, with a confirmation.
+- **Activity:** waiting requests (Allow, Deny), then open connections (Disconnect), then recent refusals grouped by device and permission ("Laptop, terminal, refused 4 times, last 10 min ago"). Kept 7 days or 200 entries, whichever is reached first, on the device only and out of logs and bug reports.
+- **Defaults:** a change that affects anyone confirms first, naming the devices it changes; devices with their own rules are unchanged. Loosening to Allow uses the warning wording; tightening only confirms.
+- **Services:** each of this device's services with its rule (everyone, chosen devices, nobody). The Services page's share dialog uses the same control.
+- **Terminal warning:** shown once, when Allow is chosen for the terminal, not on every visit.
+- **The old Settings card:** on the desktop, one summary line ("3 devices with their own rules, 1 waiting request") and Open Access. On Android the Settings row stays, as the way in, with the same summary under it.
+- **A device's services are read from the service's rule:** on a device's page, a service set to chosen devices has a checkbox; one set to everyone or nobody is shown greyed with its rule and a link to Services. A device's page never changes a service's rule.
+- **Every service has its own rule; Defaults has no services row.** Updating gives each saved service the rule it effectively has today: everyone, if the services default allows and no device blocks services; otherwise chosen devices, listing the devices allowed now (devices that join later are not added, so nothing opens wider). A new service gets its rule in the share dialog. Defaults then covers only what devices may do: sending, the terminal, later the screen and the proxy.
+- **Tabs inside Access:** Devices, Services, Activity and Defaults are tabs in the page header, Activity with the waiting count. Android has Devices and Defaults in 0.10.0 and gains Activity in 0.11.0, when the phone has screen requests to answer.
 
 - [ ] **Devices:** everything one device may do, with a Block switch above the rest that overrides it without removing the device from the mesh.
 - [ ] **Services:** who may use each service, also reachable from the Services page; both edit the same rules.
