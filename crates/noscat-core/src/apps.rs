@@ -16,6 +16,10 @@
 //! - Text: `[2][u8 kind][u32 len][utf8]`, answered `0` once received.
 //! - Forward: `[3][u16 port]`, answered `0` (bridged) or `1` (refused),
 //!   then raw bytes both ways.
+//! - Open: `[5][u8 len][service name]`, a forward to a service by name,
+//!   answered and then carried as a forward. Only for members whose
+//!   adverts say they understand it (`["open", "1"]`): an older member
+//!   ends a stream with a tag it does not know instead of refusing it.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,6 +34,7 @@ const TAG_FILE: u8 = 1;
 const TAG_TEXT: u8 = 2;
 const TAG_FORWARD: u8 = 3;
 const TAG_TERMINAL: u8 = 4;
+const TAG_OPEN: u8 = 5;
 const OK: u8 = 0;
 const FAIL: u8 = 1;
 /// The receiver's access rules do not let this sender do this (text and
@@ -220,6 +225,24 @@ pub async fn open_forward(conn: &Connection, port: u16) -> Result<(SendStream, R
     let (mut s, mut r) = conn.inner.open_bi().await.map_err(stream_err)?;
     let mut head = vec![TAG_FORWARD];
     head.extend_from_slice(&port.to_be_bytes());
+    write(&mut s, &head).await?;
+    match read_u8(&mut r).await? {
+        OK => Ok((s, r)),
+        NOT_PERMITTED => Err(AppError::NotPermitted),
+        _ => Err(AppError::Refused),
+    }
+}
+
+/// Open the member's service called `name` (a forward by name, Open, tag
+/// 5): the member applies that service's rule. Only for members that
+/// advertise it; others take [`open_forward`] by port.
+pub async fn open_service(conn: &Connection, name: &str) -> Result<(SendStream, RecvStream), AppError> {
+    if !crate::services::valid_label(name) {
+        return Err(AppError::Protocol("service name"));
+    }
+    let (mut s, mut r) = conn.inner.open_bi().await.map_err(stream_err)?;
+    let mut head = vec![TAG_OPEN, u8::try_from(name.len()).unwrap_or(u8::MAX)];
+    head.extend_from_slice(name.as_bytes());
     write(&mut s, &head).await?;
     match read_u8(&mut r).await? {
         OK => Ok((s, r)),
@@ -448,11 +471,15 @@ pub struct IncomingFile {
     r: RecvStream,
 }
 
-/// A forward request. Call [`IncomingForward::accept`] or
-/// [`IncomingForward::refuse`].
+/// A forward request, by port (Forward) or by service name (Open). Call
+/// [`IncomingForward::accept`] or [`IncomingForward::refuse`].
 #[derive(Debug)]
 pub struct IncomingForward {
+    /// The port asked for; 0 for the default service, and for a request
+    /// by name.
     pub port: u16,
+    /// The service asked for by name (Open), a valid DNS label.
+    pub name: Option<String>,
     s: SendStream,
     r: RecvStream,
 }
@@ -524,7 +551,14 @@ async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppEr
         }
         TAG_FORWARD => {
             let port = read_u16(&mut r).await?;
-            Ok(Incoming::Forward(IncomingForward { port, s, r }))
+            Ok(Incoming::Forward(IncomingForward { port, name: None, s, r }))
+        }
+        TAG_OPEN => {
+            let mut b = vec![0u8; usize::from(read_u8(&mut r).await?)];
+            r.read_exact(&mut b).await.map_err(stream_err)?;
+            let name = String::from_utf8(b).ok().filter(|n| crate::services::valid_label(n));
+            let name = name.ok_or(AppError::Protocol("service name"))?;
+            Ok(Incoming::Forward(IncomingForward { port: 0, name: Some(name), s, r }))
         }
         TAG_TERMINAL => {
             let cols = read_u16(&mut r).await?;
@@ -765,10 +799,11 @@ impl IncomingForward {
         self.accept_connected(tcp).await
     }
 
-    /// Accept and bridge to the service on this device's loopback at the
-    /// forward's port ([`connect_loopback`]).
-    pub async fn accept_loopback(self) -> Result<(), AppError> {
-        let tcp = connect_loopback(self.port).await;
+    /// Accept and bridge to the service on this device's loopback at
+    /// `port` ([`connect_loopback`]): the forward's own port, or the port
+    /// of the service it named.
+    pub async fn accept_loopback(self, port: u16) -> Result<(), AppError> {
+        let tcp = connect_loopback(port).await;
         self.accept_connected(tcp).await
     }
 

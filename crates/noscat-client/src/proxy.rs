@@ -776,7 +776,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         let (a, b) = tokio::join!(to_service, to_browser);
         return a.and(b);
     }
-    let (_, mut send, mut recv) = match inner.open_forward(&entry.npub, service.port).await {
+    let (_, mut send, mut recv) = match inner.open_service(&entry.npub, &service).await {
         Ok(s) => s,
         Err(e) => {
             let why = if entry.online { e.to_string() } else { format!("it is offline ({e})") };
@@ -1000,6 +1000,7 @@ mod tests {
             last_seen_secs: None,
             reachable: false,
             control: false,
+            opens: true,
             services: Vec::new(),
             state: noscat_core::marmot::MemberState::default(),
         }

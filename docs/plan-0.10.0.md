@@ -11,11 +11,11 @@ Decided 2026-12-01:
 
 ## Phase 1: services by name, with a rule each
 
-- [ ] Wire (`docs/nip-noscat.md`): open a service by name. Adverts list services on other LAN devices in a way older devices ignore, so they never open a different service on the same port.
-- [ ] A rule per service in `access.json`, checked on every new connection. A blocked device gets nothing; otherwise the service's own rule decides (every service has one, see phase 2's decisions). A rule that stops allowing something ends what is open under it (0.9.0).
-- [ ] A rule stays with the service it was set on: a service that is deleted and its name reused starts with no rule of its own.
-- [ ] CLI: `noscat expose add <name> <port> --allow <device>` (repeatable; names to be settled) and a way to change it later. Without it, today's rules apply, so existing scripts keep working. README, man page and `--help` together.
-- [ ] `noscat-client`, `noscat-ffi` and API.md.
+- [x] Wire (`docs/nip-noscat.md`): open a service by name, a new stream tag 5 (`[5][u8 len][name]`, answered with Forward's status byte), used only with devices whose adverts carry `["open", "1"]`, since an older device ends a stream with an unknown tag rather than refusing it; others get Forward by port as today. Services on other LAN devices are advertised as `["lan-service", "<name>", "<kind>"]`, with no port, so older devices ignore them and never open a different service on the same port. (Decided 2026-12-04.) Open and `["open", "1"]` are in the spec; the `lan-service` tag goes in with phase 3.
+- [x] A rule per service in `access.json`, checked on every new connection. A blocked device gets nothing; then the device's "use services" permission (today's services rule, allow or block); then the service's own rule (every service has one, see phase 2's decisions). A rule that stops allowing something ends what is open under it (0.9.0).
+- [x] A rule stays with the service it was set on: a service that is deleted and its name reused starts with no rule of its own.
+- [x] CLI (decided 2026-12-04): `noscat expose add <name> <port> [--allow <device>]... [--everyone | --nobody]`, then `noscat expose allow|deny <name> <device>` and `noscat expose rule <name> everyone|nobody|chosen`; `noscat access block|unblock <device>`. With no flag a service is for everyone behind the "use services" permission, which is today's behaviour, so existing scripts keep working; quick exposes and the default service too. The apps' share dialog starts at chosen devices. README, man page and `--help` together.
+- [x] `noscat-client`, `noscat-ffi` and API.md.
 
 ## Phase 2: the Access section in the apps
 
@@ -32,7 +32,7 @@ Decided 2026-12-03:
 - **Terminal warning:** shown once, when Allow is chosen for the terminal, not on every visit.
 - **The old Settings card:** on the desktop, one summary line ("3 devices with their own rules, 1 waiting request") and Open Access. On Android the Settings row stays, as the way in, with the same summary under it.
 - **A device's services are read from the service's rule:** on a device's page, a service set to chosen devices has a checkbox; one set to everyone or nobody is shown greyed with its rule and a link to Services. A device's page never changes a service's rule.
-- **Every service has its own rule; Defaults has no services row.** Updating gives each saved service the rule it effectively has today: everyone, if the services default allows and no device blocks services; otherwise chosen devices, listing the devices allowed now (devices that join later are not added, so nothing opens wider). A new service gets its rule in the share dialog. Defaults then covers only what devices may do: sending, the terminal, later the screen and the proxy.
+- **Every service has its own rule, behind a "use services" permission per device** (revised 2026-12-04). The permission is today's services rule, allow or block, kept as it is; a device it blocks uses no service, whatever the service's rule. Updating gives every saved service "everyone", so each device keeps exactly the access it had, and devices that join later are treated as today. A new service gets its rule in the share dialog. A device's page shows "Use services" above its list of services; Defaults has a "Use services" row for devices without rules of their own, beside sending and the terminal (later the screen and the proxy).
 - **Tabs inside Access:** Devices, Services, Activity and Defaults are tabs in the page header, Activity with the waiting count. Android has Devices and Defaults in 0.10.0 and gains Activity in 0.11.0, when the phone has screen requests to answer.
 
 - [ ] **Devices:** everything one device may do, with a Block switch above the rest that overrides it without removing the device from the mesh.

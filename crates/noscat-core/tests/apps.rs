@@ -151,6 +151,30 @@ async fn text_file_resume_and_forward() {
     r.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"hello");
 
+    // Open names the service instead of its port.
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut s, _) = echo.accept().await.unwrap();
+        let mut buf = vec![0u8; 5];
+        s.read_exact(&mut buf).await.unwrap();
+        s.write_all(&buf).await.unwrap();
+    });
+    tokio::spawn({
+        let cb = cb.clone();
+        async move {
+            let Incoming::Forward(f) = apps::accept(&cb).await.unwrap().unwrap() else { panic!("not a forward") };
+            assert_eq!((f.port, f.name.as_deref()), (0, Some("echo")));
+            f.accept_loopback(echo_port).await.unwrap();
+        }
+    });
+    let (mut s, mut r) = apps::open_service(&ca, "echo").await.unwrap();
+    s.write_all(b"named").await.unwrap();
+    let mut buf = [0u8; 5];
+    r.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"named");
+    assert!(apps::open_service(&ca, "Not A Label").await.is_err(), "a bad name never goes on the wire");
+
     for d in [src, out, out2] {
         std::fs::remove_dir_all(d).ok();
     }

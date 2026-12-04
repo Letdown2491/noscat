@@ -371,8 +371,30 @@ struct TerminalEntry {
 struct Admitted {
     peer: PublicKey,
     group: AccessGroup,
+    /// The saved service a forward reached, whose own rule applies too.
+    service: Option<String>,
     by_rule: bool,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// What a forward reaches on this device.
+enum ForwardTarget {
+    /// Port 0: the default service (stdio or the bridge).
+    Default,
+    /// A port on this device's loopback, and the saved service it is.
+    Local { port: u16, service: Option<String> },
+    /// Nothing this device serves.
+    Missing,
+}
+
+/// The rule for `peer` in `group`; for services, with the service's own
+/// rule on top when the stream reached a saved service.
+fn rule_for(a: &noscat_core::access::Access, peer: &PublicKey, group: AccessGroup, service: Option<&str>) -> AccessRule {
+    if group == AccessGroup::Services {
+        a.service_access(peer, service)
+    } else {
+        a.rule(peer, group)
+    }
 }
 
 /// Whether a stream let in earlier must end under the rule now in force:
@@ -443,6 +465,41 @@ pub struct AccessRules {
 impl AccessRules {
     fn from_fn(f: impl Fn(AccessGroup) -> AccessRule) -> Self {
         Self { send: f(AccessGroup::Send), services: f(AccessGroup::Services), control: f(AccessGroup::Control) }
+    }
+}
+
+/// Who may use one saved service, among the members allowed to use
+/// services at all (the services group) and not blocked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceAccess {
+    /// Every member: how services behaved before they had rules, and a
+    /// service's rule until one is set.
+    Everyone,
+    /// These members (npubs) and no other.
+    Chosen(Vec<String>),
+    Nobody,
+}
+
+impl ServiceAccess {
+    fn from_core(r: &noscat_core::access::ServiceRule) -> Self {
+        use noscat_core::access::ServiceRule;
+        match r {
+            ServiceRule::Everyone => Self::Everyone,
+            ServiceRule::Chosen { .. } => Self::Chosen(r.devices().iter().map(noscat_core::npub).collect()),
+            ServiceRule::Nobody => Self::Nobody,
+        }
+    }
+
+    fn to_core(&self) -> Result<noscat_core::access::ServiceRule, ClientError> {
+        use noscat_core::access::ServiceRule;
+        Ok(match self {
+            Self::Everyone => ServiceRule::Everyone,
+            Self::Chosen(devices) => {
+                let keys = devices.iter().map(|d| parse_target(d)).collect::<Result<Vec<_>, _>>()?;
+                ServiceRule::chosen(keys.iter())
+            }
+            Self::Nobody => ServiceRule::Nobody,
+        })
     }
 }
 
@@ -982,22 +1039,32 @@ impl Inner {
             }
         }
         let group = incoming.group();
+        // A forward is matched to its service first: a saved service's own
+        // rule applies on top of the services group.
+        let target = match &incoming {
+            Incoming::Forward(fw) => self.forward_target(fw.port, fw.name.as_deref()),
+            _ => ForwardTarget::Missing,
+        };
+        let service = match &target {
+            ForwardTarget::Local { service, .. } => service.clone(),
+            _ => None,
+        };
         let allowed = match &mut incoming {
-            Incoming::Terminal(t) => self.authorize(pk, group, t.waiting()).await,
-            _ => self.authorize(pk, group, std::future::ready(())).await,
+            Incoming::Terminal(t) => self.authorize(pk, group, None, t.waiting()).await,
+            _ => self.authorize(pk, group, service.as_deref(), std::future::ready(())).await,
         };
         if !allowed {
             incoming.not_permitted().await;
             return;
         }
-        let by_rule = self.access.lock().is_ok_and(|a| a.rule(&pk, group) == AccessRule::Allow);
+        let by_rule = self.access.lock().is_ok_and(|a| rule_for(&a, &pk, group, service.as_deref()) == AccessRule::Allow);
         // A rule that comes to deny this member ends what it has open
         // ([`Inner::enforce_access`]): files and forwards through this
         // list, terminals through their own entry.
         let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let _admitted = matches!(incoming, Incoming::File(_) | Incoming::Forward(_)).then(|| {
             let id = self.next_admitted_id.fetch_add(1, Ordering::Relaxed);
-            let entry = Admitted { peer: pk, group, by_rule, stop: Some(stop_tx) };
+            let entry = Admitted { peer: pk, group, service: service.clone(), by_rule, stop: Some(stop_tx) };
             self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry);
             AdmittedGuard { inner: self.clone(), id }
         });
@@ -1056,20 +1123,16 @@ impl Inner {
             }
             Incoming::Terminal(t) => self.host_terminal(pk, peer, t, by_rule).await,
             Incoming::Forward(fw) => {
-                let (stdio, to, local) = {
-                    let Ok(mut s) = self.serving.lock() else { return };
-                    if fw.port == 0 {
+                let (stdio, to, local) = match target {
+                    ForwardTarget::Default => {
+                        let Ok(mut s) = self.serving.lock() else { return };
                         match s.stdio.take() {
-                            Some(tx) => (Some(tx), None, false),
-                            None => (None, s.bridge, false),
+                            Some(tx) => (Some(tx), None, None),
+                            None => (None, s.bridge, None),
                         }
-                    } else if s.ports.contains(&fw.port)
-                        || self.services.lock().is_ok_and(|v| v.iter().any(|x| x.port == fw.port))
-                    {
-                        (None, None, true)
-                    } else {
-                        (None, None, false)
                     }
+                    ForwardTarget::Local { port, .. } => (None, None, Some(port)),
+                    ForwardTarget::Missing => (None, None, None),
                 };
                 if let Some(tx) = stdio {
                     if let Ok((s, r)) = fw.accept_raw().await {
@@ -1082,10 +1145,9 @@ impl Inner {
                         },
                         Ok(()) = &mut stop => tracing::info!(%peer, "forward to {to} ended: no longer allowed"),
                     }
-                } else if local {
-                    let port = fw.port;
+                } else if let Some(port) = local {
                     tokio::select! {
-                        r = fw.accept_loopback() => if let Err(e) = r {
+                        r = fw.accept_loopback(port) => if let Err(e) = r {
                             tracing::debug!(%peer, "forward to local port {port} ended: {e}");
                         },
                         Ok(()) = &mut stop => tracing::info!(%peer, "forward to local port {port} ended: no longer allowed"),
@@ -1094,6 +1156,36 @@ impl Inner {
                     fw.refuse().await;
                 }
             }
+        }
+    }
+
+    /// What a forward asks for: the default service (port 0), a port this
+    /// device serves (a saved service, or a quick expose without a rule of
+    /// its own), or a service by name. A port that is both a saved service
+    /// and a quick expose takes the saved service's rule.
+    fn forward_target(&self, port: u16, name: Option<&str>) -> ForwardTarget {
+        let saved = self.services.lock().map(|v| v.clone()).unwrap_or_default();
+        let quick = self.serving.lock().map(|s| s.ports.clone()).unwrap_or_default();
+        match name {
+            Some(name) => {
+                if let Some(s) = saved.iter().find(|s| s.name == name) {
+                    return ForwardTarget::Local { port: s.port, service: Some(s.name.clone()) };
+                }
+                // A quick expose goes by its port number.
+                match name.parse::<u16>() {
+                    Ok(p) if p != 0 && quick.contains(&p) => match saved.iter().find(|s| s.port == p) {
+                        Some(s) => ForwardTarget::Local { port: p, service: Some(s.name.clone()) },
+                        None => ForwardTarget::Local { port: p, service: None },
+                    },
+                    _ => ForwardTarget::Missing,
+                }
+            }
+            None if port == 0 => ForwardTarget::Default,
+            None => match saved.iter().find(|s| s.port == port) {
+                Some(s) => ForwardTarget::Local { port, service: Some(s.name.clone()) },
+                None if quick.contains(&port) => ForwardTarget::Local { port, service: None },
+                None => ForwardTarget::Missing,
+            },
         }
     }
 
@@ -1151,7 +1243,7 @@ impl Inner {
         }
         let mut m = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for a in m.values_mut() {
-            if revoked(access.rule(&a.peer, a.group), a.by_rule) {
+            if revoked(rule_for(&access, &a.peer, a.group, a.service.as_deref()), a.by_rule) {
                 if let Some(tx) = a.stop.take() {
                     let _ = tx.send(());
                     ended += 1;
@@ -1277,10 +1369,11 @@ impl Inner {
         self: &Arc<Self>,
         peer: PublicKey,
         group: AccessGroup,
+        service: Option<&str>,
         waiting: impl std::future::Future<Output = ()>,
     ) -> bool {
         // A poisoned lock refuses: never allow what the rules might deny.
-        let rule = self.access.lock().map_or(AccessRule::Deny, |a| a.rule(&peer, group));
+        let rule = self.access.lock().map_or(AccessRule::Deny, |a| rule_for(&a, &peer, group, service));
         let record = |outcome| {
             let mut a = self.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             a.record(None, peer, group, outcome);
@@ -1354,6 +1447,22 @@ impl Inner {
             Ok(peer) => self.emit(Event::ChatDelivered { peer }),
             Err(e) => self.emit(Event::ChatFailed { peer: target, error: e.to_string() }),
         }
+    }
+
+    /// Open the member's service: by name where it understands that, so
+    /// its rule for that service applies; by port to older members.
+    async fn open_service(
+        self: &Arc<Self>,
+        target: &str,
+        service: &Service,
+    ) -> Result<(String, SendStream, RecvStream), ClientError> {
+        let pk = parse_target(target)?;
+        if !self.device.opens_by_name(&pk) {
+            return self.open_forward(target, service.port).await;
+        }
+        let c = self.conn(pk).await?;
+        let (s, r) = apps::open_service(&c, &service.name).await?;
+        Ok((noscat_core::npub(&pk), s, r))
     }
 
     async fn open_forward(self: &Arc<Self>, target: &str, port: u16) -> Result<(String, SendStream, RecvStream), ClientError> {
@@ -1776,6 +1885,56 @@ impl Client {
         Ok(())
     }
 
+    /// Whether `device` is blocked: it gets nothing from this device,
+    /// whatever its rules say ([`Client::access_of`] then reads deny for
+    /// every group), and its rules are kept for when it is unblocked.
+    pub fn is_blocked(&self, device: &str) -> Result<bool, ClientError> {
+        let pk = parse_target(device)?;
+        let a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+        Ok(a.is_blocked(&pk))
+    }
+
+    /// The blocked members (npubs).
+    #[must_use]
+    pub fn blocked(&self) -> Vec<String> {
+        self.inner.access.lock().map(|a| a.blocked().iter().map(noscat_core::npub).collect()).unwrap_or_default()
+    }
+
+    /// Block or unblock `device`. Blocking ends what it has open here.
+    /// Saved at once.
+    pub fn set_blocked(&self, device: &str, blocked: bool) -> Result<(), ClientError> {
+        let pk = parse_target(device)?;
+        self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.set_blocked(&pk, blocked)?;
+        self.inner.enforce_access();
+        self.inner.rt().block_on(self.inner.refresh_control_offer());
+        Ok(())
+    }
+
+    /// Who may use the saved service `name` (everyone until a rule is set).
+    pub fn service_access(&self, name: &str) -> Result<ServiceAccess, ClientError> {
+        self.saved_service(name)?;
+        let a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+        Ok(ServiceAccess::from_core(&a.service_rule(name)))
+    }
+
+    /// Set who may use the saved service `name`. A rule that no longer
+    /// lets a member in ends what it has open on that service. Saved at
+    /// once.
+    pub fn set_service_access(&self, name: &str, access: &ServiceAccess) -> Result<(), ClientError> {
+        self.saved_service(name)?;
+        let rule = access.to_core()?;
+        self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.set_service_rule(name, rule)?;
+        self.inner.enforce_access();
+        Ok(())
+    }
+
+    fn saved_service(&self, name: &str) -> Result<Service, ClientError> {
+        self.services()
+            .into_iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| ClientError::Invalid(format!("no service called {name}")))
+    }
+
     /// Whether an app is here to answer [`Event::AccessRequest`]. Off (the
     /// default, a headless host), a group set to ask refuses at once.
     pub fn set_access_prompts(&self, on: bool) {
@@ -2032,7 +2191,21 @@ impl Client {
     /// service already on that port, more than
     /// [`noscat_core::services::MAX_SERVICES`], or the file not written.
     pub fn add_service(&self, service: Service) -> Result<(), ClientError> {
+        self.add_service_with(service, None)
+    }
+
+    /// [`Client::add_service`], with who may use it. `None` keeps a saved
+    /// service's rule, and gives a new one none (everyone). The rule is
+    /// in place before the service is announced, so it is never open
+    /// wider than asked.
+    ///
+    /// # Errors
+    /// As [`Client::add_service`], or a bad device in the rule.
+    pub fn add_service_with(&self, service: Service, access: Option<&ServiceAccess>) -> Result<(), ClientError> {
         noscat_core::services::check_name(&service.name).map_err(ClientError::Invalid)?;
+        let rule = access.map(ServiceAccess::to_core).transpose()?;
+        let existed = self.services().iter().any(|s| s.name == service.name);
+        let name = service.name.clone();
         if service.port == 0 {
             return Err(ClientError::Invalid("port 0 cannot be a service".into()));
         }
@@ -2049,9 +2222,19 @@ impl Client {
             if next.len() > noscat_core::services::MAX_SERVICES {
                 return Err(ClientError::Invalid(format!("at most {} services", noscat_core::services::MAX_SERVICES)));
             }
+            {
+                let mut a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+                match &rule {
+                    Some(r) => a.set_service_rule(&name, r.clone())?,
+                    // A new service never inherits a rule left by an old one.
+                    None if !existed => a.forget_service(&name)?,
+                    None => {}
+                }
+            }
             noscat_core::services::save(&self.inner.dir, &next)?;
             *v = next;
         }
+        self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.announce_services());
         Ok(())
     }
@@ -2070,6 +2253,12 @@ impl Client {
             } else {
                 noscat_core::services::save(&self.inner.dir, &next)?;
                 *v = next;
+                // A later service by this name starts without its rule.
+                if let Ok(mut a) = self.inner.access.lock() {
+                    if let Err(e) = a.forget_service(name) {
+                        tracing::warn!("dropping the rule of removed service {name}: {e}");
+                    }
+                }
                 true
             }
         };

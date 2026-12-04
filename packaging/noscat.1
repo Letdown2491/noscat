@@ -80,12 +80,20 @@ request only needs this device's npub, which is not secret, so use it
 while setting devices up and turn it off afterwards.
 .RE
 .TP
-.BI "expose add " "name port" " \fR[\fB\-\-tcp\fR]"
+.BI "expose add " "name port" " \fR[\fB\-\-tcp\fR] [\fB\-\-allow\fR \fImember\fR]... [\fB\-\-everyone\fR|\fB\-\-nobody\fR]"
 Save a service: members see it by name and may connect to
 .I port
 on this device's loopback (127.0.0.1, or ::1 when nothing answers there),
-as the services access group allows (see
-.BR access ).
+as the services access group (see
+.BR access )
+and the service's own rule allow:
+.B \-\-allow
+(repeatable) for chosen members only,
+.B \-\-everyone
+or
+.BR \-\-nobody .
+Without them a new service is for everyone, as before 0.10.0, and a
+saved one keeps its rule.
 The name is lowercase letters, digits and
 .BR \- ,
 since it becomes part of a URL. With
@@ -94,12 +102,27 @@ it is not for browsers (SSH, a database): members forward a local port to
 it. Adding a name again replaces it.
 .TP
 .B expose list
-This device's services, then every member's, with the URL that opens
-each in a browser here (see
+This device's services with who may use each, then every member's, with
+the URL that opens each in a browser here (see
 .BR SERVICES ).
 .TP
+.BI "expose allow " "name member"
+Let a member use a saved service; its rule becomes chosen devices.
+.TP
+.BI "expose deny " "name member"
+Take a member off a saved service's chosen devices.
+.TP
+.BI "expose rule " name " everyone\fR|\fBchosen\fR|\fBnobody"
+Set who may use a saved service;
+.B chosen
+keeps the members
+.B expose allow
+added. A rule that stops allowing a member ends what it has open on the
+service.
+.TP
 .BI "expose remove " name
-Stop offering a saved service.
+Stop offering a saved service. Its rule goes with it, so a new service
+by the same name starts without one.
 .TP
 .BI expose " port"
 A quick expose: offer a local port (a dev server), named by its number,
@@ -162,7 +185,7 @@ List the terminal sessions members have open on this device, or end one
 .IR terminal.log
 in the state directory.
 .TP
-.B access \fR[\fBreset\fR \fImember\fR]
+.B access \fR[\fBreset\fR|\fBblock\fR|\fBunblock\fR \fImember\fR]
 Show who may do what to this device: the rules for everyone, members'
 own rules, and recent refused or asked requests. Incoming requests fall
 in three groups:
@@ -176,6 +199,14 @@ first use, which on a device without an app to answer means refused.
 The rules stay on this device; no other member learns them.
 .B reset
 drops a member's own rules.
+.B block
+refuses a member everything, whatever its rules, and ends what it has
+open, without removing it from the mesh; its rules are kept, and
+.B unblock
+lets them apply again. Each saved service also has a rule of its own
+(see
+.BR "expose rule" ):
+a member needs both.
 A change applies at once to what is already open: denying a member ends
 its open forwards, incoming files or terminal sessions in that group.
 A member removed from the mesh loses its allow rules and keeps its

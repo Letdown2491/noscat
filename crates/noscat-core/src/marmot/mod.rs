@@ -2302,6 +2302,8 @@ impl MeshGroup {
         if control {
             tags.push(vec!["control".to_string(), "1".to_string()]);
         }
+        // This device opens services by name (Open, tag 5).
+        tags.push(vec!["open".to_string(), "1".to_string()]);
         tags.extend(services.iter().take(crate::services::MAX_SERVICES).map(crate::services::Service::tag));
         self.send_app(MEMBER_ADVERT_KIND, tags, fips_advert_json.unwrap_or_default().to_string())
     }

@@ -208,6 +208,9 @@ pub struct MemberStatus {
     /// Its latest advert offers control (a terminal); whether this device
     /// may use it is the member's decision.
     pub control: bool,
+    /// Its latest advert says it opens services by name (Open, tag 5,
+    /// from 0.10.0); older members take a forward by port.
+    pub opens: bool,
     /// The services its latest advert names (for this device, what it
     /// offers); whether this device may connect is the member's decision.
     pub services: Vec<Service>,
@@ -297,6 +300,8 @@ struct Inner {
     reachable: StdMutex<std::collections::HashSet<PublicKey>>,
     /// Members whose latest advert offers control.
     controls: StdMutex<std::collections::HashSet<PublicKey>>,
+    /// Members whose latest advert says they open services by name.
+    opens: StdMutex<std::collections::HashSet<PublicKey>>,
     /// This device offers control (set by its client).
     control_offered: std::sync::atomic::AtomicBool,
     /// Services named in members' latest adverts.
@@ -635,6 +640,7 @@ impl Device {
             my_name: StdMutex::new(my_name),
             reachable: StdMutex::new(std::collections::HashSet::new()),
             controls: StdMutex::new(std::collections::HashSet::new()),
+            opens: StdMutex::new(std::collections::HashSet::new()),
             services: StdMutex::new(HashMap::new()),
             offered: StdMutex::new(Vec::new()),
             control_offered: std::sync::atomic::AtomicBool::new(false),
@@ -710,12 +716,19 @@ impl Device {
         self.inner.group.lock().await.name().ok()
     }
 
+    /// Whether `device`'s latest advert says it opens services by name.
+    #[must_use]
+    pub fn opens_by_name(&self, device: &PublicKey) -> bool {
+        self.inner.opens.lock().is_ok_and(|r| r.contains(device))
+    }
+
     /// The members with presence.
     pub async fn members(&self) -> Vec<MemberStatus> {
         let infos = self.inner.group.lock().await.members().unwrap_or_default();
         let names = self.inner.names.lock().map(|n| n.clone()).unwrap_or_default();
         let reachable = self.inner.reachable.lock().map(|r| r.clone()).unwrap_or_default();
         let controls = self.inner.controls.lock().map(|r| r.clone()).unwrap_or_default();
+        let opens = self.inner.opens.lock().map(|r| r.clone()).unwrap_or_default();
         let services = self.inner.services.lock().map(|s| s.clone()).unwrap_or_default();
         let offered = self.offered_services();
         infos
@@ -736,6 +749,7 @@ impl Device {
                     last_seen_secs: if m.this_device { Some(0) } else { self.inner.presence.age_secs(&hex) },
                     reachable: if m.this_device { self.is_reachable() } else { reachable.contains(&m.device) },
                     control: if m.this_device { self.control_offered() } else { controls.contains(&m.device) },
+                    opens: m.this_device || opens.contains(&m.device),
                     services: if m.this_device {
                         offered.clone()
                     } else {
@@ -1927,6 +1941,14 @@ impl Device {
         {
             let mut r = self.inner.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ev.tag("control") == Some("1") {
+                r.insert(device);
+            } else {
+                r.remove(&device);
+            }
+        }
+        {
+            let mut r = self.inner.opens.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ev.tag("open") == Some("1") {
                 r.insert(device);
             } else {
                 r.remove(&device);

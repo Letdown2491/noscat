@@ -238,8 +238,10 @@ struct UpArgs {
 #[derive(Subcommand)]
 enum ExposeCommand {
     /// Save a service: members see it by name and may connect to the local
-    /// port, as the services access group allows. Adding a name again
-    /// replaces it.
+    /// port, as the services access group and the service's own rule
+    /// allow. Without --allow, --everyone or --nobody it is for everyone
+    /// the services group allows (as before 0.10.0); adding a name again
+    /// replaces it and keeps its rule.
     Add {
         /// Lowercase letters, digits and '-' (it is part of a URL).
         #[arg(id = "service_name", value_name = "NAME")]
@@ -251,10 +253,40 @@ enum ExposeCommand {
         /// to it instead of opening a URL.
         #[arg(long)]
         tcp: bool,
+        /// Only these members may use it (a name or npub; repeat for more).
+        #[arg(long = "allow", value_name = "DEVICE", conflicts_with_all = ["everyone", "nobody"])]
+        allow: Vec<String>,
+        /// Every member may use it.
+        #[arg(long, conflicts_with = "nobody")]
+        everyone: bool,
+        /// No member may use it (until `expose allow` or `expose rule`).
+        #[arg(long)]
+        nobody: bool,
     },
-    /// This device's services, then every member's, with the URL that
-    /// opens each here.
+    /// This device's services, with who may use each, then every member's,
+    /// with the URL that opens each here.
     List,
+    /// Let a member use a saved service (its rule becomes chosen devices).
+    Allow {
+        #[arg(id = "service_name", value_name = "NAME")]
+        name: String,
+        /// A member's name or npub.
+        device: String,
+    },
+    /// Take a member off a saved service's chosen devices.
+    Deny {
+        #[arg(id = "service_name", value_name = "NAME")]
+        name: String,
+        /// A member's name or npub.
+        device: String,
+    },
+    /// Set who may use a saved service: everyone, chosen devices (the ones
+    /// `expose allow` added) or nobody.
+    Rule {
+        #[arg(id = "service_name", value_name = "NAME")]
+        name: String,
+        rule: ServiceRuleArg,
+    },
     /// Stop offering a saved service.
     Remove {
         #[arg(id = "service_name", value_name = "NAME")]
@@ -427,6 +459,25 @@ enum AccessCommand {
         /// A member's name or npub.
         who: String,
     },
+    /// Refuse a member everything, whatever its rules, and end what it has
+    /// open here. It stays in the mesh, and its rules are kept.
+    Block {
+        /// A member's name or npub.
+        who: String,
+    },
+    /// Lift a block: the member's rules apply again.
+    Unblock {
+        /// A member's name or npub.
+        who: String,
+    },
+}
+
+/// Who may use a service, as the CLI names it.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ServiceRuleArg {
+    Everyone,
+    Chosen,
+    Nobody,
 }
 
 /// An access group as the CLI names it.
@@ -923,8 +974,29 @@ fn main() -> Result<()> {
         }
         Command::Expose { cmd: Some(cmd), .. } => {
             let op = match cmd {
-                ExposeCommand::Add { name, port, tcp } => Op::ServiceAdd { name, port, tcp },
+                ExposeCommand::Add { name, port, tcp, allow, everyone, nobody } => {
+                    let rule = if !allow.is_empty() {
+                        Some("chosen")
+                    } else if everyone {
+                        Some("everyone")
+                    } else if nobody {
+                        Some("nobody")
+                    } else {
+                        None
+                    };
+                    Op::ServiceAdd { name, port, tcp, rule: rule.map(str::to_string), allow }
+                }
                 ExposeCommand::List => Op::Services,
+                ExposeCommand::Allow { name, device } => Op::ServiceChoose { name, who: device, allow: true },
+                ExposeCommand::Deny { name, device } => Op::ServiceChoose { name, who: device, allow: false },
+                ExposeCommand::Rule { name, rule } => {
+                    let rule = match rule {
+                        ServiceRuleArg::Everyone => "everyone",
+                        ServiceRuleArg::Chosen => "chosen",
+                        ServiceRuleArg::Nobody => "nobody",
+                    };
+                    Op::ServiceRule { name, rule: rule.into() }
+                }
                 ExposeCommand::Remove { name } => Op::ServiceRemove { name },
             };
             run_op(&dir, d, op)?;
@@ -977,6 +1049,8 @@ fn main() -> Result<()> {
         Command::Access { cmd } => match cmd {
             None => run_op(&dir, d, Op::Access)?,
             Some(AccessCommand::Reset { who }) => run_op(&dir, d, Op::ResetAccess { who })?,
+            Some(AccessCommand::Block { who }) => run_op(&dir, d, Op::Block { who, blocked: true })?,
+            Some(AccessCommand::Unblock { who }) => run_op(&dir, d, Op::Block { who, blocked: false })?,
         },
         Command::Allow { who, group, once } => {
             run_op(&dir, d, Op::SetAccess { who, group: group.name(), rule: "allow".into(), once })?;
