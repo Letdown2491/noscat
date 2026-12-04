@@ -3,8 +3,13 @@
 //! this device alone. The rules live in the device's own state directory
 //! (`access.json`, sealed when a storage key is set) and never in the
 //! group state or adverts, so no other member learns who is trusted.
+//!
+//! Above the groups, a member can be blocked: it gets nothing, whatever
+//! its rules say, and keeps them for when it is unblocked. Below the
+//! services group, each saved service has a rule of its own (everyone,
+//! chosen devices or nobody); a member needs both.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use nostr::prelude::PublicKey;
@@ -85,6 +90,59 @@ pub enum AccessError {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Rules(BTreeMap<Group, Rule>);
 
+/// Who may use one service, among the members the services group allows.
+/// A service without a rule of its own is for everyone: that is how every
+/// service behaved before services had rules, so updating changes nothing.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "rule", rename_all = "lowercase")]
+pub enum ServiceRule {
+    #[default]
+    Everyone,
+    /// These members (hex public keys), and no other.
+    Chosen {
+        #[serde(default)]
+        devices: BTreeSet<String>,
+    },
+    Nobody,
+}
+
+impl ServiceRule {
+    /// Chosen devices, from public keys.
+    #[must_use]
+    pub fn chosen<'a>(devices: impl IntoIterator<Item = &'a PublicKey>) -> Self {
+        ServiceRule::Chosen { devices: devices.into_iter().map(PublicKey::to_hex).collect() }
+    }
+
+    /// Whether the rule lets `device` in.
+    #[must_use]
+    pub fn admits(&self, device: &PublicKey) -> bool {
+        match self {
+            ServiceRule::Everyone => true,
+            ServiceRule::Chosen { devices } => devices.contains(&device.to_hex()),
+            ServiceRule::Nobody => false,
+        }
+    }
+
+    /// The chosen members (none for everyone and nobody).
+    #[must_use]
+    pub fn devices(&self) -> Vec<PublicKey> {
+        match self {
+            ServiceRule::Chosen { devices } => devices.iter().filter_map(|k| PublicKey::from_hex(k).ok()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The name used in the CLI (`everyone`, `chosen`, `nobody`).
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            ServiceRule::Everyone => "everyone",
+            ServiceRule::Chosen { .. } => "chosen",
+            ServiceRule::Nobody => "nobody",
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Settings {
     /// Rules for every member without one of its own.
@@ -93,6 +151,12 @@ struct Settings {
     /// Per member (hex public key).
     #[serde(default)]
     devices: BTreeMap<String, Rules>,
+    /// Members refused everything (hex public keys). Their rules stay.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    blocked: BTreeSet<String>,
+    /// Per saved service, by name; a service without one is for everyone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    services: BTreeMap<String, ServiceRule>,
 }
 
 /// The rules, loaded from and saved to a state directory.
@@ -129,10 +193,79 @@ impl Access {
         self.settings.defaults.0.get(&group).copied().unwrap_or_else(|| group.default_rule())
     }
 
-    /// The rule that applies to `device` for `group`.
+    /// The rule that applies to `device` for `group`: deny while it is
+    /// blocked, else its own rule, else the default.
     #[must_use]
     pub fn rule(&self, device: &PublicKey, group: Group) -> Rule {
+        if self.is_blocked(device) {
+            return Rule::Deny;
+        }
         self.own_rule(device, group).unwrap_or_else(|| self.default_rule(group))
+    }
+
+    /// Whether `device` is blocked.
+    #[must_use]
+    pub fn is_blocked(&self, device: &PublicKey) -> bool {
+        self.settings.blocked.contains(&device.to_hex())
+    }
+
+    /// The blocked members.
+    #[must_use]
+    pub fn blocked(&self) -> Vec<PublicKey> {
+        self.settings.blocked.iter().filter_map(|k| PublicKey::from_hex(k).ok()).collect()
+    }
+
+    /// Block or unblock `device` and save. Its rules are kept either way.
+    pub fn set_blocked(&mut self, device: &PublicKey, blocked: bool) -> Result<(), AccessError> {
+        let mut next = self.settings.clone();
+        if blocked {
+            next.blocked.insert(device.to_hex());
+        } else {
+            next.blocked.remove(&device.to_hex());
+        }
+        self.save(next)
+    }
+
+    /// The rule of the service called `name` (everyone when it has none).
+    #[must_use]
+    pub fn service_rule(&self, name: &str) -> ServiceRule {
+        self.settings.services.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Set the rule of the service called `name` and save. Everyone is
+    /// stored as no rule, the same thing.
+    pub fn set_service_rule(&mut self, name: &str, rule: ServiceRule) -> Result<(), AccessError> {
+        let mut next = self.settings.clone();
+        if rule == ServiceRule::Everyone {
+            next.services.remove(name);
+        } else {
+            next.services.insert(name.to_string(), rule);
+        }
+        self.save(next)
+    }
+
+    /// Drop the rule of a service that was removed, so a later service
+    /// with the same name starts without it.
+    pub fn forget_service(&mut self, name: &str) -> Result<(), AccessError> {
+        let mut next = self.settings.clone();
+        next.services.remove(name);
+        self.save(next)
+    }
+
+    /// The rule that applies to `device` using a service: the services
+    /// group's (deny while blocked; ask is never set for services), then,
+    /// for a saved service (`Some(name)`), that service's own rule. A
+    /// quick expose or the default service (`None`) has no rule of its own.
+    #[must_use]
+    pub fn service_access(&self, device: &PublicKey, service: Option<&str>) -> Rule {
+        let group = self.rule(device, Group::Services);
+        if group != Rule::Allow {
+            return group;
+        }
+        match service {
+            Some(name) if !self.service_rule(name).admits(device) => Rule::Deny,
+            _ => Rule::Allow,
+        }
     }
 
     /// `device`'s own rule for `group`, if it has one.
@@ -193,20 +326,29 @@ impl Access {
     /// the mesh) and save. Their blocks and asks stay: dropping those could
     /// let the device back in through a looser default. A device added
     /// back with the same key so starts from the defaults, never from an
-    /// old allow. Returns the devices that lost a rule.
+    /// old allow. Being chosen for a service is an allow too, and goes.
+    /// Returns the devices that lost a rule.
     pub fn forget_allows(&mut self, devices: &[PublicKey]) -> Result<Vec<PublicKey>, AccessError> {
         let mut next = self.settings.clone();
         let mut dropped = Vec::new();
         for d in devices {
             let key = d.to_hex();
-            let Some(rules) = next.devices.get_mut(&key) else { continue };
-            let before = rules.0.len();
-            rules.0.retain(|_, r| *r != Rule::Allow);
-            if rules.0.len() != before {
-                dropped.push(*d);
+            let mut lost = false;
+            for rule in next.services.values_mut() {
+                if let ServiceRule::Chosen { devices } = rule {
+                    lost |= devices.remove(&key);
+                }
             }
-            if rules.0.is_empty() {
-                next.devices.remove(&key);
+            if let Some(rules) = next.devices.get_mut(&key) {
+                let before = rules.0.len();
+                rules.0.retain(|_, r| *r != Rule::Allow);
+                lost |= rules.0.len() != before;
+                if rules.0.is_empty() {
+                    next.devices.remove(&key);
+                }
+            }
+            if lost {
+                dropped.push(*d);
             }
         }
         self.save(next)?;
@@ -278,6 +420,66 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_member_gets_nothing_and_keeps_its_rules() {
+        let mut a = Access::in_memory();
+        let d = pk();
+        a.set(Some(&d), Group::Control, Some(Rule::Allow)).unwrap();
+        a.set_blocked(&d, true).unwrap();
+        assert!(a.is_blocked(&d));
+        for g in Group::ALL {
+            assert_eq!(a.rule(&d, g), Rule::Deny, "{g:?}");
+        }
+        assert_eq!(a.service_access(&d, None), Rule::Deny);
+        assert_eq!(a.own_rule(&d, Group::Control), Some(Rule::Allow), "its rules stay");
+        assert_eq!(a.blocked(), vec![d]);
+        a.set_blocked(&d, false).unwrap();
+        assert_eq!(a.rule(&d, Group::Control), Rule::Allow, "unblocking restores them");
+    }
+
+    #[test]
+    fn a_service_needs_the_services_group_and_its_own_rule() {
+        let mut a = Access::in_memory();
+        let (chosen, other, kept_out) = (pk(), pk(), pk());
+        assert_eq!(a.service_access(&other, Some("grafana")), Rule::Allow, "no rule of its own is everyone");
+        a.set_service_rule("grafana", ServiceRule::chosen([&chosen, &kept_out])).unwrap();
+        a.set_service_rule("db", ServiceRule::Nobody).unwrap();
+        a.set(Some(&kept_out), Group::Services, Some(Rule::Deny)).unwrap();
+        assert_eq!(a.service_access(&chosen, Some("grafana")), Rule::Allow);
+        assert_eq!(a.service_access(&other, Some("grafana")), Rule::Deny);
+        assert_eq!(a.service_access(&kept_out, Some("grafana")), Rule::Deny, "the services group comes first");
+        assert_eq!(a.service_access(&chosen, Some("db")), Rule::Deny);
+        assert_eq!(a.service_access(&chosen, None), Rule::Allow, "a quick expose has no rule of its own");
+        assert_eq!(a.service_access(&kept_out, None), Rule::Deny);
+        a.forget_service("grafana").unwrap();
+        assert_eq!(a.service_rule("grafana"), ServiceRule::Everyone, "a reused name starts without the old rule");
+        a.set_service_rule("db", ServiceRule::Everyone).unwrap();
+        assert!(a.settings.services.is_empty(), "everyone is stored as no rule");
+    }
+
+    #[test]
+    fn a_departed_member_is_no_longer_chosen() {
+        let mut a = Access::in_memory();
+        let (stays, gone) = (pk(), pk());
+        a.set_service_rule("grafana", ServiceRule::chosen([&stays, &gone])).unwrap();
+        assert_eq!(a.forget_allows(&[gone]).unwrap(), vec![gone]);
+        assert_eq!(a.service_rule("grafana").devices(), vec![stays]);
+    }
+
+    #[test]
+    fn a_file_from_before_service_rules_loads_as_it_behaved() {
+        let dir = std::env::temp_dir().join(format!("noscat-access-old-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = pk();
+        let old = format!(r#"{{"defaults":{{"services":"deny"}},"devices":{{"{}":{{"services":"allow"}}}}}}"#, d.to_hex());
+        std::fs::write(dir.join(FILE), old).unwrap();
+        let a = Access::load(&dir).unwrap();
+        assert_eq!(a.service_access(&d, Some("grafana")), Rule::Allow);
+        assert_eq!(a.service_access(&pk(), Some("grafana")), Rule::Deny);
+        assert!(!a.is_blocked(&d));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn rules_survive_a_restart_and_a_bad_file_is_an_error() {
         let dir = std::env::temp_dir().join(format!("noscat-access-{}", rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -285,7 +487,11 @@ mod tests {
         let mut a = Access::load(&dir).unwrap();
         a.set(Some(&d), Group::Control, Some(Rule::Allow)).unwrap();
         a.set(None, Group::Services, Some(Rule::Deny)).unwrap();
+        a.set_blocked(&d, true).unwrap();
+        a.set_service_rule("db", ServiceRule::chosen([&d])).unwrap();
+        a.set_blocked(&d, false).unwrap();
         let b = Access::load(&dir).unwrap();
+        assert_eq!(b.service_rule("db"), ServiceRule::chosen([&d]));
         assert_eq!(b.rule(&d, Group::Control), Rule::Allow);
         assert_eq!(b.default_rule(Group::Services), Rule::Deny);
         assert_eq!(b.devices(), vec![d]);

@@ -298,3 +298,122 @@ fn a_members_web_service_opens_through_the_proxy() {
     drop(host);
     drop(relay);
 }
+
+/// A GET through `proxy` to `host`: the status, or 0 when the connection
+/// ended without an answer.
+fn status(proxy: u16, host: &str) -> u16 {
+    let mut s = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+    s.set_read_timeout(Some(T)).unwrap();
+    request(&mut s, &format!("GET /page HTTP/1.1\r\nHost: {host}\r\n\r\n")).map_or(0, |(code, _, _)| code)
+}
+
+#[test]
+fn each_service_has_its_own_rule() {
+    use noscat_client::ServiceAccess;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let ids = [noscat_core::Identity::generate(), noscat_core::Identity::generate(), noscat_core::Identity::generate()];
+    let ports = [free_udp(), free_udp(), free_udp()];
+    let peers: Vec<_> = ids.iter().zip(ports).map(|(i, p)| (i.npub(), p)).collect();
+    let cfg = |i: usize, name: &str| ClientConfig {
+        identity: IdentitySource::Secret(ids[i].secret_hex()),
+        relays: Some(vec![url.clone()]),
+        listen: Some(ports[i]),
+        mesh_dir: Some(tmp(name)),
+        device_name: Some(name.into()),
+        lan_discovery: false,
+        static_peers: peers.clone(),
+        stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
+        ..ClientConfig::default()
+    };
+    let mut host = Client::start(cfg(0, "Host")).unwrap();
+    let mut chosen = Client::start(cfg(1, "Chosen")).unwrap();
+    let mut other = Client::start(cfg(2, "Other")).unwrap();
+    let _events = (host.events().unwrap(), chosen.events().unwrap(), other.events().unwrap());
+    host.create_mesh("home").unwrap();
+    for c in [&chosen, &other] {
+        let joiner = {
+            let c = c.clone();
+            let inviter = host.npub().to_string();
+            std::thread::spawn(move || c.join(&inviter, T))
+        };
+        wait_for("the join request", || host.join_requests().iter().any(|r| r.npub == c.npub()).then_some(()));
+        host.invite(c.npub()).unwrap();
+        joiner.join().unwrap().unwrap();
+    }
+
+    let site = http_server("site");
+    let only_chosen = ServiceAccess::Chosen(vec![chosen.npub().to_string()]);
+    host.add_service_with(Service { name: "site".into(), port: site, kind: ServiceKind::Web }, Some(&only_chosen)).unwrap();
+    assert_eq!(host.service_access("site").unwrap(), only_chosen);
+    assert!(host.service_access("nope").is_err(), "only saved services have rules");
+    for (c, dir) in [(&host, "in-h"), (&chosen, "in-c"), (&other, "in-o")] {
+        c.up(tmp(dir), None).unwrap();
+    }
+    let site_host = |c: &Client| {
+        let url = wait_for("the site's URL", || c.mesh_services().into_iter().find(|m| m.service.name == "site").and_then(|m| m.url));
+        url_host(&url).to_string()
+    };
+    let (cp, op) = (chosen.proxy_port().unwrap(), other.proxy_port().unwrap());
+    let (ch, oh) = (site_host(&chosen), site_host(&other));
+
+    // By name (the proxy, both members are new): only the chosen gets in.
+    wait_for("the chosen member in", || (status(cp, &ch) == 200).then_some(()));
+    assert_eq!(status(op, &oh), 502, "another member is not permitted");
+
+    // By port (an older member's way): the same rule.
+    let fwd = |c: &Client| {
+        let local = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        c.forward_port(host.npub(), local, site);
+        wait_for("the forward to listen", || TcpStream::connect(local).ok().map(|_| ()));
+        local
+    };
+    let by_port = |local: SocketAddr| {
+        let mut s = TcpStream::connect(local).unwrap();
+        s.set_read_timeout(Some(T)).unwrap();
+        request(&mut s, "GET /p HTTP/1.1\r\nHost: x\r\n\r\n").map(|(code, _, _)| code)
+    };
+    let (cl, ol) = (fwd(&chosen), fwd(&other));
+    assert_eq!(by_port(cl), Some(200));
+    assert_eq!(by_port(ol), None, "refused by port too");
+
+    // Everyone: the other member gets in. Then nobody: what it has open ends.
+    host.set_service_access("site", &ServiceAccess::Everyone).unwrap();
+    let mut open = TcpStream::connect(("127.0.0.1", op)).unwrap();
+    open.set_read_timeout(Some(T)).unwrap();
+    let (code, _, _) = request(&mut open, &format!("GET /a HTTP/1.1\r\nHost: {oh}\r\n\r\n")).unwrap();
+    assert_eq!(code, 200);
+    host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
+    assert!(
+        request(&mut open, &format!("GET /b HTTP/1.1\r\nHost: {oh}\r\n\r\n")).is_none(),
+        "a rule that stops allowing ends what is open"
+    );
+    assert_eq!(status(cp, &ch), 502, "nobody means the chosen too");
+
+    // The services group comes first, and a block above it.
+    host.set_service_access("site", &ServiceAccess::Everyone).unwrap();
+    host.set_access(Some(other.npub()), noscat_client::AccessGroup::Services, Some(noscat_client::AccessRule::Deny)).unwrap();
+    assert_eq!(status(op, &oh), 502);
+    host.set_blocked(chosen.npub(), true).unwrap();
+    assert!(host.is_blocked(chosen.npub()).unwrap());
+    assert_eq!(host.blocked(), vec![chosen.npub().to_string()]);
+    assert_eq!(status(cp, &ch), 502, "a blocked member gets nothing");
+    host.set_blocked(chosen.npub(), false).unwrap();
+    assert_eq!(status(cp, &ch), 200);
+
+    // A removed service's rule goes with it: the name reused starts fresh.
+    host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
+    assert!(host.remove_service("site").unwrap());
+    host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
+    assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Everyone);
+    // Re-saving a service without a rule keeps the one it has.
+    host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
+    host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
+    assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Nobody);
+
+    drop((host, chosen, other));
+    drop(relay);
+}

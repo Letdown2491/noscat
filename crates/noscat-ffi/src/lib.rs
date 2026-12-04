@@ -199,6 +199,37 @@ impl From<AccessGroup> for noscat_client::AccessGroup {
 }
 
 /// A member's rule for one group. `Ask` is for Control only.
+/// Who may use one saved service, among the members the services group
+/// allows (new in 0.10.0).
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum ServiceAccess {
+    /// Every member: a service's rule until one is set.
+    Everyone,
+    /// These members (npubs) and no other.
+    Chosen { devices: Vec<String> },
+    Nobody,
+}
+
+impl From<noscat_client::ServiceAccess> for ServiceAccess {
+    fn from(a: noscat_client::ServiceAccess) -> Self {
+        match a {
+            noscat_client::ServiceAccess::Everyone => Self::Everyone,
+            noscat_client::ServiceAccess::Chosen(devices) => Self::Chosen { devices },
+            noscat_client::ServiceAccess::Nobody => Self::Nobody,
+        }
+    }
+}
+
+impl From<ServiceAccess> for noscat_client::ServiceAccess {
+    fn from(a: ServiceAccess) -> Self {
+        match a {
+            ServiceAccess::Everyone => Self::Everyone,
+            ServiceAccess::Chosen { devices } => Self::Chosen(devices),
+            ServiceAccess::Nobody => Self::Nobody,
+        }
+    }
+}
+
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessRule {
     Allow,
@@ -765,6 +796,31 @@ impl NoscatClient {
             .map_err(NoscatError::fail)
     }
 
+    /// [`NoscatClient::add_service`] with who may use it; `None` keeps a
+    /// saved service's rule and gives a new one everyone (new in 0.10.0).
+    /// Blocking.
+    pub fn add_service_with(&self, service: Service, access: Option<ServiceAccess>) -> Result<(), NoscatError> {
+        let kind = match service.kind {
+            ServiceKind::Web => noscat_client::ServiceKind::Web,
+            ServiceKind::Tcp => noscat_client::ServiceKind::Tcp,
+        };
+        let access = access.map(noscat_client::ServiceAccess::from);
+        self.client
+            .add_service_with(noscat_client::Service { name: service.name, port: service.port, kind }, access.as_ref())
+            .map_err(NoscatError::fail)
+    }
+
+    /// Who may use the saved service `name` (new in 0.10.0).
+    pub fn service_access(&self, name: String) -> Result<ServiceAccess, NoscatError> {
+        self.client.service_access(&name).map(Into::into).map_err(NoscatError::fail)
+    }
+
+    /// Set who may use the saved service `name`; ends what a member it no
+    /// longer lets in has open on it (new in 0.10.0).
+    pub fn set_service_access(&self, name: String, access: ServiceAccess) -> Result<(), NoscatError> {
+        self.client.set_service_access(&name, &access.into()).map_err(NoscatError::fail)
+    }
+
     /// Remove a saved service; false when there was none by that name
     /// (new in 0.8.0). Blocking.
     pub fn remove_service(&self, name: String) -> Result<bool, NoscatError> {
@@ -853,6 +909,23 @@ impl NoscatClient {
     /// default). Saved at once.
     pub fn set_access(&self, npub: Option<String>, group: AccessGroup, rule: Option<AccessRule>) -> Result<(), NoscatError> {
         self.client.set_access(npub.as_deref(), group.into(), rule.map(Into::into)).map_err(NoscatError::fail)
+    }
+
+    /// Whether a member is blocked (new in 0.10.0).
+    pub fn is_blocked(&self, npub: String) -> Result<bool, NoscatError> {
+        self.client.is_blocked(&npub).map_err(NoscatError::fail)
+    }
+
+    /// The blocked members' npubs (new in 0.10.0).
+    pub fn blocked(&self) -> Vec<String> {
+        self.client.blocked()
+    }
+
+    /// Block a member (it gets nothing, whatever its rules, and what it has
+    /// open ends) or unblock it; its rules are kept (new in 0.10.0).
+    /// Blocking.
+    pub fn set_blocked(&self, npub: String, blocked: bool) -> Result<(), NoscatError> {
+        self.client.set_blocked(&npub, blocked).map_err(NoscatError::fail)
     }
 
     /// Drop a member's own rules.

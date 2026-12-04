@@ -61,6 +61,8 @@ pub enum Op {
     SetAccess { who: String, group: String, rule: String, once: bool },
     /// Drop a member's own access rules.
     ResetAccess { who: String },
+    /// Block or unblock a member.
+    Block { who: String, blocked: bool },
     /// List the mesh's STUN servers, or add and remove some.
     Stun { add: Vec<String>, remove: Vec<String> },
     Private { private: bool },
@@ -69,9 +71,15 @@ pub enum Op {
     Requests,
     /// This device's services, then every member's with its URL.
     Services,
-    /// Save a service (a name again replaces it).
-    ServiceAdd { name: String, port: u16, tcp: bool },
+    /// Save a service (a name again replaces it), with who may use it:
+    /// `everyone`, `chosen` (the `allow` members) or `nobody`; `None` keeps
+    /// a saved service's rule and gives a new one everyone.
+    ServiceAdd { name: String, port: u16, tcp: bool, rule: Option<String>, allow: Vec<String> },
     ServiceRemove { name: String },
+    /// Add a member to a service's chosen devices, or take it off.
+    ServiceChoose { name: String, who: String, allow: bool },
+    /// Set a service's rule (`chosen` keeps the chosen devices).
+    ServiceRule { name: String, rule: String },
     /// A quick expose of a local port, until the command ends.
     ExposePort { port: u16 },
 }
@@ -266,8 +274,8 @@ pub async fn exec(
             }
         }
         Op::Access => {
-            let (defaults, devices, requests, members) = ctx
-                .blocking(|c| Ok((c.access_defaults(), c.access_devices(), c.access_requests(), c.members())))
+            let (defaults, devices, requests, members, blocked) = ctx
+                .blocking(|c| Ok((c.access_defaults(), c.access_devices(), c.access_requests(), c.members(), c.blocked())))
                 .await?;
             let rules = |r: noscat_client::AccessRules| {
                 format!("send {}, services {}, control {}", r.send.name(), r.services.name(), r.control.name())
@@ -276,6 +284,9 @@ pub async fn exec(
             for (npub, own) in devices {
                 let own: Vec<String> = own.iter().map(|(g, r)| format!("{} {}", g.name(), r.name())).collect();
                 line(out, format!("{}: {}", crate::ui::label(&members, &npub), own.join(", ")));
+            }
+            for npub in &blocked {
+                line(out, format!("{}: blocked (`noscat access unblock` lifts it)", crate::ui::label(&members, npub)));
             }
             if !requests.is_empty() {
                 line(out, "recent requests:");
@@ -349,6 +360,14 @@ pub async fn exec(
             let n = npub.clone();
             ctx.blocking(move |c| c.reset_access(&n)).await?;
             line(out, format!("{}: the defaults apply again", crate::ui::label(&members, &npub)));
+        }
+        Op::Block { who, blocked } => {
+            let members = ctx.blocking(|c| Ok(c.members())).await?;
+            let npub = crate::ui::resolve(&members, &who)?;
+            let n = npub.clone();
+            ctx.blocking(move |c| c.set_blocked(&n, blocked)).await?;
+            let name = crate::ui::label(&members, &npub);
+            line(out, if blocked { format!("{name}: blocked, it gets nothing from this device") } else { format!("{name}: unblocked, its rules apply again") });
         }
         Op::Stun { add, remove } => {
             let in_mesh = ctx.blocking(|c| Ok(c.in_mesh())).await?;
@@ -480,8 +499,13 @@ pub async fn exec(
                 line(out, "this device offers no services (`noscat expose add <name> <port>`)");
             } else {
                 line(out, "on this device:");
-                for s in &saved {
-                    line(out, format!("  {:<20} port {:<5} {}", s.name, s.port, s.kind));
+                let names = saved.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+                let (rules, members) = ctx
+                    .blocking(move |c| Ok((names.iter().map(|n| c.service_access(n).ok()).collect::<Vec<_>>(), c.members())))
+                    .await?;
+                for (s, rule) in saved.iter().zip(rules) {
+                    let who = rule.map_or_else(String::new, |r| format!(", {}", service_rule_text(&r, &members)));
+                    line(out, format!("  {:<20} port {:<5} {}{who}", s.name, s.port, s.kind));
                 }
                 for p in &quick {
                     line(out, format!("  {:<20} port {:<5} quick expose, while its command runs", p, p));
@@ -507,11 +531,84 @@ pub async fn exec(
                 line(out, "browser URLs work while `noscat up` runs (it serves them on 127.0.0.1:7080)");
             }
         }
-        Op::ServiceAdd { name, port, tcp } => {
+        Op::ServiceAdd { name, port, tcp, rule, allow } => {
+            use noscat_client::ServiceAccess;
             let kind = if tcp { noscat_client::ServiceKind::Tcp } else { noscat_client::ServiceKind::Web };
+            let members = ctx.blocking(|c| Ok(c.members())).await?;
+            let access = match rule.as_deref() {
+                None => None,
+                Some("everyone") => Some(ServiceAccess::Everyone),
+                Some("nobody") => Some(ServiceAccess::Nobody),
+                Some("chosen") => {
+                    Some(ServiceAccess::Chosen(allow.iter().map(|w| crate::ui::resolve(&members, w)).collect::<Result<_, _>>()?))
+                }
+                Some(other) => return Err(format!("unknown rule {other:?}")),
+            };
             let n = name.clone();
-            ctx.blocking(move |c| c.add_service(noscat_client::Service { name: n, port, kind })).await?;
-            line(out, format!("members now see {name} (local port {port}, {kind}); the services access group decides who may connect"));
+            let rule = ctx
+                .blocking(move |c| {
+                    c.add_service_with(noscat_client::Service { name: n.clone(), port, kind }, access.as_ref())?;
+                    c.service_access(&n)
+                })
+                .await?;
+            line(out, format!("members now see {name} (local port {port}, {kind}); {}", service_rule_text(&rule, &members)));
+        }
+        Op::ServiceChoose { name, who, allow } => {
+            use noscat_client::ServiceAccess;
+            let members = ctx.blocking(|c| Ok(c.members())).await?;
+            let npub = crate::ui::resolve(&members, &who)?;
+            let label = crate::ui::label(&members, &npub);
+            let n = name.clone();
+            let now = ctx.blocking(move |c| c.service_access(&n)).await?;
+            let next = match (now, allow) {
+                (ServiceAccess::Everyone, true) => {
+                    line(out, format!("{name} is already for everyone (`noscat expose rule {name} chosen` limits it to chosen devices)"));
+                    return Ok(());
+                }
+                (ServiceAccess::Everyone, false) => {
+                    return Err(format!(
+                        "{name} is for everyone: `noscat expose rule {name} chosen` limits it, or `noscat deny {who} services` keeps {label} out of every service"
+                    ));
+                }
+                (ServiceAccess::Nobody, false) => {
+                    line(out, format!("{name} is for nobody already"));
+                    return Ok(());
+                }
+                (ServiceAccess::Nobody, true) => ServiceAccess::Chosen(vec![npub.clone()]),
+                (ServiceAccess::Chosen(mut v), true) => {
+                    if !v.contains(&npub) {
+                        v.push(npub.clone());
+                    }
+                    ServiceAccess::Chosen(v)
+                }
+                (ServiceAccess::Chosen(mut v), false) => {
+                    v.retain(|d| *d != npub);
+                    ServiceAccess::Chosen(v)
+                }
+            };
+            let n = name.clone();
+            let shown = service_rule_text(&next, &members);
+            ctx.blocking(move |c| c.set_service_access(&n, &next)).await?;
+            line(out, format!("{name}: {shown}"));
+        }
+        Op::ServiceRule { name, rule } => {
+            use noscat_client::ServiceAccess;
+            let members = ctx.blocking(|c| Ok(c.members())).await?;
+            let n = name.clone();
+            let now = ctx.blocking(move |c| c.service_access(&n)).await?;
+            let next = match rule.as_str() {
+                "everyone" => ServiceAccess::Everyone,
+                "nobody" => ServiceAccess::Nobody,
+                "chosen" => match now {
+                    ServiceAccess::Chosen(v) => ServiceAccess::Chosen(v),
+                    _ => ServiceAccess::Chosen(Vec::new()),
+                },
+                other => return Err(format!("unknown rule {other:?}")),
+            };
+            let n = name.clone();
+            let shown = service_rule_text(&next, &members);
+            ctx.blocking(move |c| c.set_service_access(&n, &next)).await?;
+            line(out, format!("{name}: {shown}"));
         }
         Op::ServiceRemove { name } => {
             let n = name.clone();
@@ -866,5 +963,17 @@ mod tests {
         let f: ControlFile = serde_json::from_str(r#"{"port":1234,"token":"t"}"#).unwrap();
         assert_eq!(f.port, 1234);
         assert!(!f.service);
+    }
+}
+
+/// Who may use a service, for people: "for everyone", "for nobody",
+/// "for Laptop, Phone", or "for chosen devices, none yet".
+fn service_rule_text(rule: &noscat_client::ServiceAccess, members: &[noscat_client::Member]) -> String {
+    use noscat_client::ServiceAccess;
+    match rule {
+        ServiceAccess::Everyone => "for everyone the services rules allow".into(),
+        ServiceAccess::Nobody => "for nobody".into(),
+        ServiceAccess::Chosen(v) if v.is_empty() => "for chosen devices, none yet (`noscat expose allow`)".into(),
+        ServiceAccess::Chosen(v) => format!("for {}", v.iter().map(|d| crate::ui::label(members, d)).collect::<Vec<_>>().join(", ")),
     }
 }

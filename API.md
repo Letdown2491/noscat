@@ -152,17 +152,22 @@ From 0.9, rules apply to what is already open too. A change that blocks a member
 | Method | Returns | Contract |
 |---|---|---|
 | `access_defaults()` | `AccessRules` | `send, services, control`: the rules for members without their own. |
-| `access_of(device)` | `AccessRules` | The rules that apply to `device` (its own, else the defaults). |
+| `access_of(device)` | `AccessRules` | The rules that apply to `device` (its own, else the defaults; deny for every group while it is blocked). |
 | `access_devices()` | `Vec<(String, Vec<(AccessGroup, AccessRule)>)>` | Members with rules of their own (npub) and those rules. |
 | `set_access(device?, group, rule?)` | `()` | Set a member's rule (`None` device: the default; `None` rule: back to the default). `Ask` outside Control is an error. Saved at once, and ends open streams it no longer allows (above). |
-| `reset_access(device)` | `()` | Drop a member's own rules. Like `set_access`, ends what the defaults no longer allow. |
+| `reset_access(device)` | `()` | Drop a member's own rules. Like `set_access`, ends what the defaults no longer allow. A block is not a rule and stays. |
+| `is_blocked(device)` | `bool` | Whether the member is blocked (new in 0.10.0). |
+| `blocked()` | `Vec<String>` | The blocked members' npubs (new in 0.10.0). |
+| `set_blocked(device, blocked)` | `()` | Block a member: it gets nothing, whatever its rules, and what it has open ends at once; it stays in the mesh and keeps its rules, which apply again once unblocked (new in 0.10.0). Saved at once. |
 | `set_access_prompts(on)` | `()` | An app is here to answer prompts. Off (the default: a headless host), a group set to ask refuses at once and logs `NoOneToAsk`. |
 | `answer_access(id, answer)` | `()` | Answer an `AccessRequest`: `AccessAnswer::Once`, `Always` (also saves an allow rule) or `Deny`. Errors once it no longer waits. |
 | `answer_waiting(device, group, allow)` | `bool` | Answer a member's waiting request without its id (the CLI's `allow`/`deny`); whether one waited. |
 | `allow_once(device, group)` | `()` | Allow the waiting request, or else the member's next one (until the client stops). |
 | `access_requests()` | `Vec<AccessRequest>` | `id, peer, group, age_secs, outcome`: waiting requests, then the last 50 refused or asked ones, newest first. `AccessOutcome`: `Waiting, Allowed, Denied, TimedOut, NoOneToAsk`. A refusal repeating within a minute is one entry. |
 
-In the FFI as `accessDefaults()`, `accessOf(npub)`, `accessCustom()` (npubs only), `setAccess`, `resetAccess`, `setAccessPrompts`, `answerAccess`, `accessRequests()`.
+In the FFI as `accessDefaults()`, `accessOf(npub)`, `accessCustom()` (npubs only), `setAccess`, `resetAccess`, `setAccessPrompts`, `answerAccess`, `accessRequests()`, and from 0.10.0 `isBlocked(npub)`, `blocked()`, `setBlocked(npub, blocked)`.
+
+From 0.10.0 each saved service also has a rule of its own, `ServiceAccess`: `Everyone`, `Chosen(npubs)` or `Nobody` (services methods below). A forward to a saved service needs both the services group (`Allow`) and the service's rule; a quick expose and the default service have no rule of its own. A service without a rule is for everyone, which is how services behaved before 0.10.0, so updating changes no one's access. The rule applies however a member asks: by name (Open, from 0.10.0 members) or by port (older members). A member removed from the mesh is taken off every service's chosen devices, like its other allows.
 
 Terminal (new in 0.6; hosting on computers only, viewing everywhere):
 
@@ -214,7 +219,10 @@ services to this machine's browsers at `*.localhost` URLs.
 |---|---|---|
 | `services()` | `Vec<Service>` | This device's saved services (`services.json` in the state directory, sealed like the rest), in the order added. |
 | `add_service(service)` | `()` | Save and announce (the advert goes out now). The same name again replaces it. `ClientError::Invalid` with a message for people: a name that is not a DNS label (lowercase letters, digits, `-`, at most 63) or is only digits (those name quick exposes), port 0, a port another saved service has, more than 32. |
-| `remove_service(name)` | `bool` | `false` when there was none by that name. |
+| `add_service_with(service, access?)` | `()` | `add_service` with who may use it (new in 0.10.0). `None` keeps a saved service's rule and gives a new one none (everyone). The rule is saved before the service is announced, so it is never open wider than asked. The apps' share dialog passes `Chosen`. |
+| `remove_service(name)` | `bool` | `false` when there was none by that name. Its rule goes with it, so a later service by that name starts without one. |
+| `service_access(name)` | `ServiceAccess` | Who may use a saved service (new in 0.10.0); `ClientError::Invalid` for a name that is not one. |
+| `set_service_access(name, access)` | `()` | Set it (new in 0.10.0). Saved at once; what a member it no longer lets in has open on the service ends, as with `set_access`. |
 | `mesh_services()` | `Vec<MeshService>` | Every member's services, this device's included, members in roster order: `npub, member_name, this_device, online, service, url`. `url`: `http://<service>.<device>.localhost:<proxy port>` (a quick expose's name is its number); for this device's own `http://localhost:<port>`; `None` for a TCP service (use `forward_port`) and while the proxy is not running. `<device>` is the member's name made a URL label (`Pixel 9a` is `pixel-9a`). When two members' names give the same label, each gets a dash and four npub characters after it, except a member that held the label before (so a later name never takes a member's URL and its browser origin); the npub always works too. The proxy passes a request from the service's own origin, from no page (an app's HTTP client sends no `Origin`), or a link followed from a `*.localhost` page, and refuses other origins and any `Host` not under `localhost`. Read it again on `ServicesChanged`. An offline member's services stay listed: show them as offline. |
 | `proxy_port()` | `Option<u16>` | The proxy's port once running. A port in use leaves it off, with a `Stopped { what: "services proxy" }` event; the client runs on. |
 
@@ -372,6 +380,12 @@ Web, Tcp }`; `services()`, `addService(service)` and `removeService(name)`
 and `forwardPort(target, localPort, remotePort)` (a member's TCP
 service). The proxy runs on 7080 once `up` is called; the FFI config has
 no port setting yet.
+
+New in 0.10.0 (access): `isBlocked(npub)`, `blocked()`, `setBlocked(npub,
+blocked)` (blocking); the enum `ServiceAccess { Everyone, Chosen { devices
+}, Nobody }`; `addServiceWith(service, access?)`, `serviceAccess(name)` and
+`setServiceAccess(name, access)`. A phone offers no services, so the
+Android app needs only the block calls for now.
 
 Threading contract (the Android app's rules 5 and 6, restated because they
 are the ones apps keep violating):

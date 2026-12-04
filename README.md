@@ -267,7 +267,10 @@ noscat allow laptop control --once # just its next request (or the waiting one)
 noscat deny everyone send          # the default for every member
 noscat ask laptop control          # ask on first use again (control only)
 noscat access reset laptop         # the defaults apply to it again
+noscat access block laptop         # nothing at all, rules kept; `unblock` lifts it
 ```
+
+Blocking a member refuses it everything, whatever its rules, and ends what it has open, without removing it from the mesh.
 
 ### Reachability
 
@@ -320,9 +323,21 @@ proxy there carries it to the member, end to end encrypted):
 noscat expose add grafana 3000             # on "Home Server"; saved
 noscat expose add db 5432 --tcp            # not for browsers
 noscat expose 5173                         # a quick expose, until Ctrl-C (a dev server)
-noscat expose list                         # this device's, then every member's with its URL
+noscat expose list                         # this device's with who may use each, then every member's with its URL
 noscat expose remove db
 ```
+
+Each saved service also has a rule of its own: everyone, chosen devices or nobody. A member needs both that and the `services` group (`noscat access`). Without a flag a service is for everyone, as before 0.10.0:
+
+```
+noscat expose add grafana 3000 --allow laptop --allow phone   # only these two
+noscat expose add db 5432 --tcp --nobody   # nobody yet
+noscat expose allow db laptop              # add a device (the rule becomes chosen devices)
+noscat expose deny grafana phone           # take one off
+noscat expose rule grafana everyone        # everyone, chosen or nobody
+```
+
+A rule that stops allowing a member ends what it has open on that service. Removing a service drops its rule, so a new service by the same name starts without it.
 
 Each is a port on that device's loopback: `127.0.0.1`, or `::1` when
 nothing answers there (Vite's default on many systems).
@@ -344,7 +359,7 @@ not open one, forward the service the same way (`--port 13000
 --remote-port 3000` for grafana above) and open `http://localhost:13000`.
 A site that depends on its address may behave differently there.
 
-Who may connect is the member's services access group (`noscat access`).
+Who may connect is the member's services access group (`noscat access`) and the service's own rule (`noscat expose list`).
 The proxy refuses requests from other web sites; other users of the same
 machine can reach it, as they can a forward.
 

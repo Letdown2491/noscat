@@ -220,6 +220,22 @@ fn cli_end_to_end() {
     assert!(removed.contains("removed db"), "{removed}");
     assert!(!rig.cmd(&a, &["expose", "remove", "db"]).output().unwrap().status.success(), "removing twice fails");
 
+    // Each service has a rule of its own, and a member can be blocked.
+    let added = rig.ok(&a, &["expose", "add", "db", "15432", "--tcp", "--nobody"]);
+    assert!(added.contains("for nobody"), "{added}");
+    let chose = rig.ok(&a, &["expose", "allow", "db", &b.npub]);
+    assert!(chose.contains("db: for ") && !chose.contains("nobody"), "{chose}");
+    assert!(rig.ok(&a, &["expose", "list"]).contains("for everyone"), "site keeps everyone");
+    let ruled = rig.ok(&a, &["expose", "rule", "db", "everyone"]);
+    assert!(ruled.contains("for everyone"), "{ruled}");
+    assert!(!rig.cmd(&a, &["expose", "deny", "db", &b.npub]).output().unwrap().status.success(), "everyone has no list to take a device off");
+    assert!(!rig.cmd(&a, &["expose", "add", "x", "1", "--everyone", "--nobody"]).output().unwrap().status.success());
+    rig.ok(&a, &["access", "block", &b.npub]);
+    assert!(rig.ok(&a, &["access"]).contains("blocked"), "the block is listed");
+    rig.ok(&a, &["access", "unblock", &b.npub]);
+    assert!(!rig.ok(&a, &["access"]).contains("blocked"));
+    rig.ok(&a, &["expose", "remove", "db"]);
+
     // B (not running) sends to A.
     let said = rig.ok(&b, &["chat", &a.npub, "hello", "from", "b"]);
     assert!(said.contains("delivered"), "{said}");

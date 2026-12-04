@@ -311,7 +311,7 @@ application message whose inner event is:
 |---|---|
 | kind | `21195` |
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
-| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below) |
+| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below) |
 
 A member is online while its latest advert is under 10 minutes old.
 Members feed the FIPS advert to their data plane; it is how they learn
@@ -340,8 +340,13 @@ a name. Its adverts list them, one tag each, at most 32:
 
 Receivers drop malformed tags and later tags repeating a name. The list
 is a description, not a permission: the offering device still decides
-per stream who may connect (in Noscat, its services access group).
+per stream who may connect (in Noscat, its services access group, then
+the service's own rule).
 Devices before 0.8.0 ignore the tag.
+
+A member that advertises `["open", "1"]` is opened by service name
+(Open, tag 5), so it applies the rule of the service asked for; to a
+member without it, openers use Forward by the service's port.
 
 Noscat gives members' web services browser URLs on each device: a proxy on
 `127.0.0.1:7080` routes `http://<service>.<device>.localhost:7080` by the
@@ -401,7 +406,7 @@ answers "not permitted" when its rules say no:
 | Group | Protocols |
 |---|---|
 | send | file (tag 1), text (tag 2) |
-| services | forward (tag 3) |
+| services | forward (tag 3), open (tag 5) |
 | control | protocols that act on the device as its user (terminal, from 0.6) |
 
 The accepter takes the opener's identity from the stream's connection,
@@ -411,6 +416,13 @@ state or in adverts. The reference implementation allows send and
 services and asks its user on first use for control; a protocol that
 asks tells the opener it waits, and treats no answer within 60 seconds
 as not permitted. Older openers read "not permitted" as a refusal.
+
+An accepter MAY also block a member, refusing it everything whatever its
+group rules, and MAY give each service a rule of its own (in Noscat,
+everyone, chosen members or nobody, from 0.10.0). A stream to a service
+is permitted only when the group and the service's rule both allow it,
+whether it names the service (Open) or its port (Forward). A service
+without a rule of its own follows the group alone.
 
 ### File (tag 1)
 
@@ -458,6 +470,24 @@ Any other port is that port on the member's loopback (`127.0.0.1`, or
 `::1` when nothing answers there) and is refused unless the member serves
 that port (one of its services, see Services).
 Receivers MUST NOT bridge to ports they did not explicitly serve.
+When the port is one of the accepter's named services, that service's
+rule applies (see Access), so a member asking by port gets no more than
+one asking by name.
+
+### Open (tag 5)
+
+```
+opener:   [5][u8 name_len][name]
+accepter: [u8 status]    0 = bridged, 1 = refused, 2 = not permitted
+then raw bytes both ways until either side finishes
+```
+
+Since Noscat 0.10.0. A forward to the accepter's service called `name`
+(a DNS label as in Services; a name of only digits is the quick expose
+of that port), bridged as Forward bridges a port; `1` when it offers no
+such service. Openers send it only to members whose adverts carry
+`["open", "1"]`: a member that predates it ends a stream with a tag it
+does not know instead of answering. A malformed name ends the stream.
 
 ### Terminal (tag 4)
 
