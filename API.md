@@ -158,6 +158,10 @@ From 0.9, rules apply to what is already open too. A change that blocks a member
 | `reset_access(device)` | `()` | Drop a member's own rules. Like `set_access`, ends what the defaults no longer allow. A block is not a rule and stays. |
 | `is_blocked(device)` | `bool` | Whether the member is blocked (new in 0.10.0). |
 | `blocked()` | `Vec<String>` | The blocked members' npubs (new in 0.10.0). |
+| `access_refusals()` | `Vec<AccessRefusal>` | Activity's refusals, newest first (new in 0.10.0): `peer, group, service?, count, last_secs_ago`, one entry per member and what it asked for (`service` when a service's rule refused it), counted. Kept on the device (`activity.json`, sealed) for 7 days or 200 entries, whichever is reached first, across restarts; never logged. `Event::AccessRefused` says when to read it again. |
+| `clear_access_refusals()` | `()` | Forget them (new in 0.10.0). |
+| `open_streams()` | `Vec<OpenStream>` | Activity's open connections (new in 0.10.0): `id, peer, group, service?, secs`, the forwards (`Services`) and incoming files (`Send`) members have open here, oldest first. Terminal sessions are `terminal_sessions()`. |
+| `disconnect(id)` | `bool` | End an open stream; `false` when it is no longer open. The member may open it again if its rules allow: block it to keep it out. |
 | `set_blocked(device, blocked)` | `()` | Block a member: it gets nothing, whatever its rules, and what it has open ends at once; it stays in the mesh and keeps its rules, which apply again once unblocked (new in 0.10.0). Saved at once. |
 | `set_access_prompts(on)` | `()` | An app is here to answer prompts. Off (the default: a headless host), a group set to ask refuses at once and logs `NoOneToAsk`. |
 | `answer_access(id, answer)` | `()` | Answer an `AccessRequest`: `AccessAnswer::Once`, `Always` (also saves an allow rule) or `Deny`. Errors once it no longer waits. |
@@ -165,7 +169,9 @@ From 0.9, rules apply to what is already open too. A change that blocks a member
 | `allow_once(device, group)` | `()` | Allow the waiting request, or else the member's next one (until the client stops). |
 | `access_requests()` | `Vec<AccessRequest>` | `id, peer, group, age_secs, outcome`: waiting requests, then the last 50 refused or asked ones, newest first. `AccessOutcome`: `Waiting, Allowed, Denied, TimedOut, NoOneToAsk`. A refusal repeating within a minute is one entry. |
 
-In the FFI as `accessDefaults()`, `accessOf(npub)`, `accessCustom()` (npubs only), `setAccess`, `resetAccess`, `setAccessPrompts`, `answerAccess`, `accessRequests()`, and from 0.10.0 `isBlocked(npub)`, `blocked()`, `setBlocked(npub, blocked)`.
+In the FFI as `accessDefaults()`, `accessOf(npub)`, `accessCustom()` (npubs only), `setAccess`, `resetAccess`, `setAccessPrompts`, `answerAccess`, `accessRequests()`, and from 0.10.0 `isBlocked(npub)`, `blocked()`, `setBlocked(npub, blocked)`, `accessRefusals()`, `clearAccessRefusals()`, `openStreams()`, `disconnect(id)`.
+
+Activity in the apps is built from three calls: waiting requests are `access_requests()` with outcome `Waiting`, open connections are `open_streams()` plus `terminal_sessions()`, and recent refusals are `access_refusals()`.
 
 From 0.10.0 each saved service also has a rule of its own, `ServiceAccess`: `Everyone`, `Chosen(npubs)` or `Nobody` (services methods below). A forward to a saved service needs both the services group (`Allow`) and the service's rule; a quick expose and the default service have no rule of its own. A service without a rule is for everyone, which is how services behaved before 0.10.0, so updating changes no one's access. The rule applies however a member asks: by name (Open, from 0.10.0 members) or by port (older members). A member removed from the mesh is taken off every service's chosen devices, like its other allows.
 
@@ -270,6 +276,7 @@ Peers are bech32 npubs.
 | `JoinRequest` | `peer, name` | A device that scanned this device's QR (or otherwise knows its npub) asks to be invited: prompt, then `invite(peer)`. Only while in a mesh; at most once per request. |
 | `AccessRequest` | `id, peer, group` | A member asks for a group set to ask: prompt (allow once, always allow, deny), then `answer_access(id, ..)` within `ACCESS_ASK_TIMEOUT` (60 s). Only after `set_access_prompts(true)`. |
 | `AccessResolved` | `id, peer, group, outcome` | An asked request ended (answered here, by the CLI, or timed out): close its prompt. |
+| `AccessRefused` | `peer, group, service?` | The rules refused a member something (new in 0.10.0; `service` when a service's rule did): refresh Activity. A new variant, so exhaustive matches need it. |
 | `TerminalWaiting` | `peer` | Viewer: `open_terminal` waits while `peer` asks its user. |
 | `TerminalOpened` | `id, peer` | Host: a member's session started here. Keep a banner up while any is open, with a way to end it. |
 | `TerminalClosed` | `id, peer, secs, error` | Host: a session ended (`error`: the shell could not start). |
@@ -382,7 +389,10 @@ service). The proxy runs on 7080 once `up` is called; the FFI config has
 no port setting yet.
 
 New in 0.10.0 (access): `isBlocked(npub)`, `blocked()`, `setBlocked(npub,
-blocked)` (blocking); the enum `ServiceAccess { Everyone, Chosen { devices
+blocked)` (blocking); `accessRefusals()`, `clearAccessRefusals()`,
+`openStreams()` and `disconnect(id)`, with records `AccessRefusal { peer,
+group, service?, count, lastSecsAgo }` and `OpenStream { id, peer, group,
+service?, secs }`; the event `AccessRefused { peer, group, service? }`; the enum `ServiceAccess { Everyone, Chosen { devices
 }, Nobody }`; `addServiceWith(service, access?)`, `serviceAccess(name)` and
 `setServiceAccess(name, access)`. A phone offers no services, so the
 Android app needs only the block calls for now.
@@ -404,7 +414,7 @@ without `path`, and `Roster { members: List<MeshMember> }`. New in 0.5:
 event, `MeshJoined`, `Roster`, `MemberSeen`, `MeshChangeUndone`, `MeshLeft`,
 `JoinRequest { peer, name? }` (a device that scanned this one's QR asks
 to be invited: show a prompt, then `invite(peer)`). New in 0.6: `AccessRequest { id, peer, group }`,
-`AccessResolved { id, peer, group, outcome }`, `TerminalWaiting { peer }`,
+`AccessResolved { id, peer, group, outcome }`, `AccessRefused { peer, group, service? }` (new in 0.10.0), `TerminalWaiting { peer }`,
 `TerminalOpened { id, peer }`, `TerminalClosed { id, peer, secs, error? }`,
 `TerminalOutput { session, data: ByteArray }` and
 `TerminalExited { session, code?, error? }`, as in Rust. New in 0.8.0:

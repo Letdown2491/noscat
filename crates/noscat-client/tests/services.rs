@@ -363,6 +363,12 @@ fn each_service_has_its_own_rule() {
     // By name (the proxy, both members are new): only the chosen gets in.
     wait_for("the chosen member in", || (status(cp, &ch) == 200).then_some(()));
     assert_eq!(status(op, &oh), 502, "another member is not permitted");
+    // Activity: the refusal is logged once per member and service.
+    assert_eq!(status(op, &oh), 502);
+    let refused = wait_for("the refusal in Activity", || {
+        host.access_refusals().into_iter().find(|r| r.peer == other.npub() && r.service.as_deref() == Some("site"))
+    });
+    assert_eq!((refused.group, refused.count), (noscat_client::AccessGroup::Services, 2));
 
     // By port (an older member's way): the same rule.
     let fwd = |c: &Client| {
@@ -386,6 +392,17 @@ fn each_service_has_its_own_rule() {
     open.set_read_timeout(Some(T)).unwrap();
     let (code, _, _) = request(&mut open, &format!("GET /a HTTP/1.1\r\nHost: {oh}\r\n\r\n")).unwrap();
     assert_eq!(code, 200);
+    // Open now lists it, and Disconnect ends it.
+    let listed = wait_for("the open forward", || {
+        host.open_streams().into_iter().find(|o| o.peer == other.npub() && o.service.as_deref() == Some("site"))
+    });
+    assert!(host.disconnect(listed.id));
+    assert!(!host.disconnect(listed.id), "already ended");
+    assert!(request(&mut open, &format!("GET /b HTTP/1.1\r\nHost: {oh}\r\n\r\n")).is_none(), "disconnected");
+    let mut open = TcpStream::connect(("127.0.0.1", op)).unwrap();
+    open.set_read_timeout(Some(T)).unwrap();
+    let (code, _, _) = request(&mut open, &format!("GET /a HTTP/1.1\r\nHost: {oh}\r\n\r\n")).unwrap();
+    assert_eq!(code, 200, "it may open it again: a disconnect is no block");
     host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
     assert!(
         request(&mut open, &format!("GET /b HTTP/1.1\r\nHost: {oh}\r\n\r\n")).is_none(),
@@ -414,6 +431,8 @@ fn each_service_has_its_own_rule() {
     host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
     assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Nobody);
 
+    host.clear_access_refusals();
+    assert!(host.access_refusals().is_empty());
     drop((host, chosen, other));
     drop(relay);
 }

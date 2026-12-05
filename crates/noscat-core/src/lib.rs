@@ -16,6 +16,7 @@
 //! - `access`: who may do what to this device (access groups).
 
 pub mod access;
+pub mod activity;
 pub mod apps;
 pub mod dataplane;
 pub mod device;

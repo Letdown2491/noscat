@@ -288,6 +288,10 @@ pub enum Event {
     /// An asked request ended (answered, or timed out as denied). Close
     /// its prompt.
     AccessResolved { id: u64, peer: String, group: AccessGroup, outcome: AccessOutcome },
+    /// The rules refused a member something (new in 0.10.0): `service` is
+    /// the saved service it asked for, when a services rule refused it.
+    /// Read [`Client::access_refusals`] again for Activity.
+    AccessRefused { peer: String, group: AccessGroup, service: Option<String> },
     /// Viewer: [`Client::open_terminal`] waits while the member asks its
     /// user. Show "waiting for <member> to approve".
     TerminalWaiting { peer: String },
@@ -373,6 +377,7 @@ struct Admitted {
     group: AccessGroup,
     /// The saved service a forward reached, whose own rule applies too.
     service: Option<String>,
+    since: Instant,
     by_rule: bool,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
@@ -440,6 +445,33 @@ pub struct AccessRequest {
     pub group: AccessGroup,
     pub age_secs: u64,
     pub outcome: AccessOutcome,
+}
+
+/// What the rules refused one member, for Activity (new in 0.10.0): one
+/// entry per member and group (and service, for a services refusal).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRefusal {
+    pub peer: String,
+    pub group: AccessGroup,
+    /// The saved service it asked for, when a services rule refused it.
+    pub service: Option<String>,
+    pub count: u32,
+    /// Seconds since the latest refusal.
+    pub last_secs_ago: u64,
+}
+
+/// Something a member has open on this device (new in 0.10.0): a forward
+/// to a service (`Services`) or an incoming file (`Send`). Terminal
+/// sessions are listed by [`Client::terminal_sessions`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStream {
+    pub id: u64,
+    pub peer: String,
+    pub group: AccessGroup,
+    /// The saved service a forward reached (`None`: a quick expose or the
+    /// default service, and for files).
+    pub service: Option<String>,
+    pub secs: u64,
 }
 
 /// The answer to an asked request.
@@ -687,6 +719,8 @@ struct Inner {
     probe_backoff: Mutex<HashMap<PublicKey, (u32, Instant)>>,
     /// Who may do what to this device (saved in the state directory).
     access: Mutex<Access>,
+    /// What the rules refused, kept for Activity.
+    activity: Mutex<noscat_core::activity::Activity>,
     asks: Mutex<Asks>,
     /// An app answers access prompts; without one, asking means denying.
     prompts: AtomicBool,
@@ -728,6 +762,9 @@ struct Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
+        if let Ok(mut a) = self.inner.activity.lock() {
+            a.flush();
+        }
         let device = self.inner.device.clone();
         let rt = self.rt.take();
         let stop = move || {
@@ -1064,7 +1101,7 @@ impl Inner {
         let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let _admitted = matches!(incoming, Incoming::File(_) | Incoming::Forward(_)).then(|| {
             let id = self.next_admitted_id.fetch_add(1, Ordering::Relaxed);
-            let entry = Admitted { peer: pk, group, service: service.clone(), by_rule, stop: Some(stop_tx) };
+            let entry = Admitted { peer: pk, group, service: service.clone(), since: Instant::now(), by_rule, stop: Some(stop_tx) };
             self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry);
             AdmittedGuard { inner: self.clone(), id }
         });
@@ -1378,10 +1415,17 @@ impl Inner {
             let mut a = self.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             a.record(None, peer, group, outcome);
         };
+        let refused = || {
+            if let Ok(mut a) = self.activity.lock() {
+                a.refused(&peer, group, service);
+            }
+            self.emit(Event::AccessRefused { peer: noscat_core::npub(&peer), group, service: service.map(str::to_string) });
+        };
         match rule {
             AccessRule::Allow => true,
             AccessRule::Deny => {
                 record(AccessOutcome::Denied);
+                refused();
                 false
             }
             AccessRule::Ask => {
@@ -1391,6 +1435,7 @@ impl Inner {
                 }
                 if !self.prompts.load(Ordering::Relaxed) {
                     record(AccessOutcome::NoOneToAsk);
+                    refused();
                     return false;
                 }
                 let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1414,6 +1459,9 @@ impl Inner {
                     a.record(Some(id), peer, group, outcome);
                 }
                 self.emit(Event::AccessResolved { id, peer: noscat_core::npub(&peer), group, outcome });
+                if outcome != AccessOutcome::Allowed {
+                    refused();
+                }
                 outcome == AccessOutcome::Allowed
             }
         }
@@ -1629,6 +1677,7 @@ impl Client {
             probes: Mutex::new(std::collections::HashSet::new()),
             probe_backoff: Mutex::new(HashMap::new()),
             access: Mutex::new(access),
+            activity: Mutex::new(noscat_core::activity::Activity::load(&dir)),
             asks: Mutex::new(Asks::default()),
             prompts: AtomicBool::new(false),
             terminals: Mutex::new(HashMap::new()),
@@ -1883,6 +1932,66 @@ impl Client {
         self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.refresh_control_offer());
         Ok(())
+    }
+
+    /// What the rules refused, newest first: one entry per member and what
+    /// it asked for, counted, kept on this device for 7 days or 200
+    /// entries (new in 0.10.0). [`Event::AccessRefused`] says when it
+    /// grows.
+    #[must_use]
+    pub fn access_refusals(&self) -> Vec<AccessRefusal> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let Ok(a) = self.inner.activity.lock() else { return Vec::new() };
+        a.refusals()
+            .into_iter()
+            .filter_map(|r| {
+                Some(AccessRefusal {
+                    peer: noscat_core::npub(&r.peer_key()?),
+                    group: r.group,
+                    service: r.service,
+                    count: r.count,
+                    last_secs_ago: now.saturating_sub(r.last),
+                })
+            })
+            .collect()
+    }
+
+    /// Forget the refusals.
+    pub fn clear_access_refusals(&self) {
+        if let Ok(mut a) = self.inner.activity.lock() {
+            a.clear();
+        }
+    }
+
+    /// Forwards and incoming files members have open here, oldest first
+    /// (new in 0.10.0).
+    #[must_use]
+    pub fn open_streams(&self) -> Vec<OpenStream> {
+        let Ok(m) = self.inner.admitted.lock() else { return Vec::new() };
+        let mut out: Vec<OpenStream> = m
+            .iter()
+            .filter(|(_, a)| a.stop.is_some())
+            .map(|(id, a)| OpenStream {
+                id: *id,
+                peer: noscat_core::npub(&a.peer),
+                group: a.group,
+                service: a.service.clone(),
+                secs: a.since.elapsed().as_secs(),
+            })
+            .collect();
+        out.sort_by_key(|o| std::cmp::Reverse(o.secs));
+        out
+    }
+
+    /// End one of [`Client::open_streams`]; `false` when it is no longer
+    /// open. The member may open it again if its rules allow (block it to
+    /// keep it out).
+    pub fn disconnect(&self, id: u64) -> bool {
+        let Ok(mut m) = self.inner.admitted.lock() else { return false };
+        match m.get_mut(&id).and_then(|a| a.stop.take()) {
+            Some(tx) => tx.send(()).is_ok(),
+            None => false,
+        }
     }
 
     /// Whether `device` is blocked: it gets nothing from this device,

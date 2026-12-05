@@ -166,6 +166,10 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         Event::AccessResolved { peer, group, outcome, .. } => {
             eprintln!("# 🔐 {} {}: {outcome:?}", label(members, peer), group.name());
         }
+        Event::AccessRefused { peer, group, service } => {
+            let what = service.as_deref().unwrap_or(group.name());
+            eprintln!("# 🔐 refused {} {what} (`noscat access` shows the rules)", label(members, peer));
+        }
         // Viewer output belongs to the app that opened the session.
         Event::TerminalOutput { .. } | Event::TerminalExited { .. } => {}
         Event::TerminalWaiting { peer } => eprintln!("# ⏳ waiting for {} to approve", label(members, peer)),
