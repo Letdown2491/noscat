@@ -197,6 +197,22 @@ run, and a running device tells the members right away.
 .B \-\-name
 overrides it for one run.
 .TP
+.BI "shared add " "name service" @ device\fR...
+Save a name served by backup hosts, each a member's web service, first
+choice first (a device by name or npub). While
+.B noscat up
+runs,
+.RI http:// name .shared.localhost:7080
+opens the first host that answers (see
+.BR SERVICES ).
+The same name again replaces it.
+.TP
+.B shared list
+The saved names, their hosts in order, and which one serves each now.
+.TP
+.BI "shared remove " name
+Forget a name.
+.TP
 .B shell \fImember\fR
 Open a shell on a member in this terminal (raw mode, window size
 followed). The member runs its user's login shell as that user. Unless
@@ -413,6 +429,17 @@ is
 or its npub (when two members' names give the same label, each gets
 a dash and four npub characters after it, except a member that had the
 label before);
+.TP
+.RI http:// name .shared.localhost:7080
+a name saved with
+.BR "shared add" ,
+served by the first of its hosts that answers. It stays with that host
+until the host cannot connect, then moves to the next that answers and
+stays there. A request is never sent twice, but what was open on the
+first host drops, and the next may ask for a new sign\-in: hosts share no
+data. Every host can receive the site's login cookies, so choose only
+hosts trusted with that login. No member's label is
+.BR shared .
 .TP
 .RI http://localhost:7080
 a page listing every member's services.

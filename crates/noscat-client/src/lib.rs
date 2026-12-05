@@ -46,11 +46,13 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use noscat_core::{pairing_uri, parse_pairing_relays, parse_pairing_target};
 mod proxy;
+mod shared;
 mod suggest;
 mod terminal;
 
 pub use noscat_core::services::{Service, ServiceKind};
 pub use proxy::DEFAULT_PROXY_PORT;
+pub use shared::{SharedHost, SharedService};
 pub use suggest::Suggestion;
 
 /// A stream whose header (a text message whole) has not arrived in this
@@ -747,6 +749,8 @@ struct Inner {
     /// The services proxy, once `up` or `expose` started it.
     proxy: tokio::sync::Mutex<Option<Arc<proxy::Proxy>>>,
     proxy_port: u16,
+    /// Names served by backup hosts ([`Client::set_shared_service`]).
+    shared: Mutex<shared::Shared>,
 }
 
 /// What only [`Client`] handles hold: the runtime, the directory lock and
@@ -1705,6 +1709,7 @@ impl Client {
             services: Mutex::new(noscat_core::services::load(&dir)),
             proxy: tokio::sync::Mutex::new(None),
             proxy_port: config.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
+            shared: Mutex::new(shared::Shared::load(&dir)),
         });
         inner.rt().block_on(inner.refresh_control_offer());
         inner.rt().block_on(inner.announce_services());
@@ -2441,6 +2446,47 @@ impl Client {
     #[must_use]
     pub fn mesh_services(&self) -> Vec<MeshService> {
         self.inner.rt().block_on(self.inner.mesh_services())
+    }
+
+    /// Names served by backup hosts (0.10.0), in the order saved: each
+    /// `<name>.shared.localhost` on the proxy, served by the first of its
+    /// members' web services that answers. Kept on this device only.
+    #[must_use]
+    pub fn shared_services(&self) -> Vec<SharedService> {
+        self.inner.shared.lock().map(|s| s.list()).unwrap_or_default()
+    }
+
+    /// Save a shared name, replacing one by that name (0.10.0). Its hosts
+    /// are tried in order from the next connection on. `Invalid` with a
+    /// message for people: a name that is not a service name, no host,
+    /// more than 8 hosts, a key that is not a member's, a host twice, or
+    /// more than 32 names. Whether each host offers that service is seen
+    /// when it is used: one that does not is passed over.
+    pub fn set_shared_service(&self, service: SharedService) -> Result<(), ClientError> {
+        let mut s = self.inner.shared.lock().map_err(|_| ClientError::Invalid("shared services unavailable".into()))?;
+        s.set(service).map_err(ClientError::Invalid)
+    }
+
+    /// Forget a shared name; `false` when there was none.
+    pub fn remove_shared_service(&self, name: &str) -> Result<bool, ClientError> {
+        let mut s = self.inner.shared.lock().map_err(|_| ClientError::Invalid("shared services unavailable".into()))?;
+        s.remove(name).map_err(ClientError::Invalid)
+    }
+
+    /// A shared name's URL, `http://<name>.shared.localhost:<proxy port>`,
+    /// while the proxy runs and the name is saved.
+    #[must_use]
+    pub fn shared_url(&self, name: &str) -> Option<String> {
+        let saved = self.inner.shared.lock().is_ok_and(|s| s.get(name).is_some());
+        let port = self.proxy_port()?;
+        saved.then(|| format!("http://{name}.{}.localhost:{port}", shared::SHARED_LABEL))
+    }
+
+    /// The host a shared name is with now: the one that answered last,
+    /// `None` until one has since it was saved or the client started.
+    #[must_use]
+    pub fn shared_host(&self, name: &str) -> Option<SharedHost> {
+        self.inner.shared.lock().ok()?.current(name)
     }
 
     /// The services proxy's port, once [`Client::up`] or

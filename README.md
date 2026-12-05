@@ -380,6 +380,16 @@ not open one, forward the service the same way (`--port 13000
 --service grafana` for grafana above) and open `http://localhost:13000`.
 A site that depends on its address may behave differently there.
 
+When several members run the same web app, such as a copy of a photo library on two servers, one name can stand for all of them. It opens the first that answers, and stays with it until it cannot connect; then it moves to the next and stays there:
+
+```
+noscat shared add photos immich@"Home Server" immich@nas   # http://photos.shared.localhost:7080
+noscat shared list                                          # each name, its hosts, and which serves it now
+noscat shared remove photos
+```
+
+The name is kept on this device only. The hosts share no data, so moving to another may need a new sign-in, and what was open on the first drops. Every host you choose can receive the site's login cookies, so choose only hosts you trust with that login.
+
 Who may connect is the member's services access group (`noscat access`) and the service's own rule (`noscat expose list`).
 The proxy refuses requests from other web sites; other users of the same
 machine can reach it, as they can a forward.

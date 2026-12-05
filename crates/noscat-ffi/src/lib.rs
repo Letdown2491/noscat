@@ -94,6 +94,43 @@ pub enum ServiceKind {
     Tcp,
 }
 
+/// A member's web service that serves a shared name (new in 0.10.0).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SharedHost {
+    pub npub: String,
+    pub service: String,
+}
+
+/// A name served by backup hosts: `http://<name>.shared.localhost:<proxy
+/// port>` opens the first of `hosts` that answers (new in 0.10.0).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct SharedService {
+    pub name: String,
+    /// In order of preference.
+    pub hosts: Vec<SharedHost>,
+}
+
+impl From<noscat_client::SharedHost> for SharedHost {
+    fn from(h: noscat_client::SharedHost) -> Self {
+        Self { npub: h.npub, service: h.service }
+    }
+}
+
+impl From<noscat_client::SharedService> for SharedService {
+    fn from(s: noscat_client::SharedService) -> Self {
+        Self { name: s.name, hosts: s.hosts.into_iter().map(Into::into).collect() }
+    }
+}
+
+impl From<SharedService> for noscat_client::SharedService {
+    fn from(s: SharedService) -> Self {
+        Self {
+            name: s.name,
+            hosts: s.hosts.into_iter().map(|h| noscat_client::SharedHost { npub: h.npub, service: h.service }).collect(),
+        }
+    }
+}
+
 /// A named service: a port on the member's own loopback (new in 0.8.0),
 /// or one address and port on its LAN (new in 0.10.0).
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
@@ -875,6 +912,33 @@ impl NoscatClient {
     /// (new in 0.8.0). Blocking.
     pub fn remove_service(&self, name: String) -> Result<bool, NoscatError> {
         self.client.remove_service(&name).map_err(NoscatError::fail)
+    }
+
+    /// Names served by backup hosts, kept on this device (new in 0.10.0).
+    pub fn shared_services(&self) -> Vec<SharedService> {
+        self.client.shared_services().into_iter().map(Into::into).collect()
+    }
+
+    /// Save a shared name, replacing one by that name; refused for a bad
+    /// name, no host or more than 8, a host twice (new in 0.10.0).
+    pub fn set_shared_service(&self, service: SharedService) -> Result<(), NoscatError> {
+        self.client.set_shared_service(service.into()).map_err(NoscatError::fail)
+    }
+
+    /// Forget a shared name; false when there was none (new in 0.10.0).
+    pub fn remove_shared_service(&self, name: String) -> Result<bool, NoscatError> {
+        self.client.remove_shared_service(&name).map_err(NoscatError::fail)
+    }
+
+    /// A shared name's URL while the proxy runs (new in 0.10.0).
+    pub fn shared_url(&self, name: String) -> Option<String> {
+        self.client.shared_url(&name)
+    }
+
+    /// The host a shared name is with now, once one answered (new in
+    /// 0.10.0).
+    pub fn shared_host(&self, name: String) -> Option<SharedHost> {
+        self.client.shared_host(&name).map(Into::into)
     }
 
     /// Every member's services with the URL that works on this device
