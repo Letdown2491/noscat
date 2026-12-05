@@ -253,6 +253,16 @@ fn cli_end_to_end() {
     assert!(suggested.contains(&format!(" {port}")) && suggested.contains("noscat expose add"), "{suggested}");
     drop(listener);
 
+    // Shared names: saved with their hosts in order, listed, forgotten.
+    let host = format!("web@{}", b.npub);
+    assert!(!rig.cmd(&a, &["shared", "add", "photos", "web"]).output().unwrap().status.success(), "SERVICE@DEVICE");
+    let added = rig.ok(&a, &["shared", "add", "photos", &host]);
+    assert!(added.contains("photos.shared.localhost"), "{added}");
+    let listed = rig.ok(&a, &["shared", "list"]);
+    assert!(listed.contains("photos: http://photos.shared.localhost:") && listed.contains("1. web on"), "{listed}");
+    assert!(rig.ok(&a, &["shared", "remove", "photos"]).contains("forgot photos"));
+    assert!(rig.ok(&a, &["shared", "list"]).contains("no shared names"));
+
     // B (not running) sends to A.
     let said = rig.ok(&b, &["chat", &a.npub, "hello", "from", "b"]);
     assert!(said.contains("delivered"), "{said}");

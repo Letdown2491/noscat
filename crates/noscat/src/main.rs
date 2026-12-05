@@ -116,6 +116,13 @@ enum Command {
         /// until Ctrl-C.
         port: Option<u16>,
     },
+    /// Names served by backup hosts: http://<name>.shared.localhost:7080
+    /// opens the first of the chosen members' web services that answers,
+    /// and stays with it until it cannot connect. Kept on this device.
+    Shared {
+        #[command(subcommand)]
+        cmd: SharedCommand,
+    },
     /// Netcat listen: bridge the first member stream to stdio.
     Serve,
     /// Netcat connect: bridge stdio to a member's default service.
@@ -237,6 +244,24 @@ struct UpArgs {
     /// otherwise knows its npub) without asking. Off by default.
     #[arg(long)]
     accept_joins: bool,
+}
+
+#[derive(Subcommand)]
+enum SharedCommand {
+    /// Save a name and the members' web services that serve it, in order
+    /// (the same name again replaces it). Each host can receive the
+    /// site's login cookies: choose only hosts you trust with that login.
+    Add {
+        /// Its name in <name>.shared.localhost.
+        name: String,
+        /// SERVICE@DEVICE, first choice first (a device by name or npub).
+        #[arg(required = true)]
+        hosts: Vec<String>,
+    },
+    /// The saved names, their hosts, and which one serves each now.
+    List,
+    /// Forget a name.
+    Remove { name: String },
 }
 
 #[derive(Subcommand)]
@@ -1039,6 +1064,14 @@ fn main() -> Result<()> {
             run_op(&dir, d, Op::ExposePort { port })?;
         }
         Command::Expose { cmd: None, port: None } => run_op(&dir, d, Op::Services)?,
+        Command::Shared { cmd } => {
+            let op = match cmd {
+                SharedCommand::Add { name, hosts } => Op::SharedAdd { name, hosts },
+                SharedCommand::List => Op::SharedList,
+                SharedCommand::Remove { name } => Op::SharedRemove { name },
+            };
+            run_op(&dir, d, op)?;
+        }
         Command::Serve => {
             let rt = tokio::runtime::Runtime::new()?;
             let ctx = start_service(&dir, d, &rt)?;

@@ -105,9 +105,12 @@ pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, S
             let npub = &npubs[i];
             let Some(l) = &wanted[i] else { return npub.clone() };
             let holder = held.get(l).filter(|h| current.contains(h.as_str()));
+            // `shared` is for names served by backup hosts: a member
+            // called that is tagged, like a clash.
+            let reserved = l == crate::shared::SHARED_LABEL;
             match holder {
-                Some(h) if h == npub => l.clone(),
-                None if claims[l.as_str()] == 1 => l.clone(),
+                Some(h) if h == npub && !reserved => l.clone(),
+                None if claims[l.as_str()] == 1 && !reserved => l.clone(),
                 _ => {
                     // "npub1" then the key's own characters.
                     let mut base = l.clone();
@@ -729,6 +732,12 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         [s, d] => (Some(*s), *d),
         _ => return index(&mut wr, proxy, &dir, 404, "Unknown address").await,
     };
+    if device_label == crate::shared::SHARED_LABEL {
+        return match service_name {
+            Some(name) => shared(inner, &dir, name, rd, wr, raw, head).await,
+            None => index(&mut wr, proxy, &dir, 404, "Name a shared service: <name>.shared.localhost").await,
+        };
+    }
     // The npub first: a member's name can never stand for another's key.
     let found = dir.iter().find(|e| e.npub == device_label).or_else(|| dir.iter().find(|e| e.label == device_label));
     let Some(entry) = found else {
@@ -793,6 +802,73 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
             )
             .await;
         }
+    };
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let to_service = requests(&mut rd, &mut send, raw, head, tx);
+    let to_browser = async {
+        responses(&mut BufReader::new(&mut recv), &mut wr, rx).await?;
+        wr.shutdown().await
+    };
+    let (a, b) = tokio::join!(to_service, to_browser);
+    a.and(b)
+}
+
+/// How long a host is given to answer when another is left to try.
+const SHARED_TRY: Duration = Duration::from_secs(10);
+
+/// A name served by backup hosts: the host it is with, or the next that
+/// answers. Opening a host's service fails before any request is sent,
+/// so passing to the next never sends a request twice.
+async fn shared(
+    inner: &Arc<Inner>,
+    dir: &[Entry],
+    name: &str,
+    mut rd: BufReader<tokio::net::tcp::OwnedReadHalf>,
+    mut wr: tokio::net::tcp::OwnedWriteHalf,
+    raw: Vec<u8>,
+    head: Head,
+) -> io::Result<()> {
+    let (order, hosts) = {
+        let s = inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let online = |h: &crate::SharedHost| dir.iter().any(|e| e.npub == h.npub && e.online);
+        (s.order(name, online), s.get(name).map_or_else(Vec::new, |s| s.hosts.clone()))
+    };
+    if order.is_empty() {
+        return page(&mut wr, 404, "Unknown shared name", &format!("<p>This device has no shared service called {}.</p>", esc(name)))
+            .await;
+    }
+    let mut why = Vec::new();
+    let last = order.len() - 1;
+    let mut opened = None;
+    for (n, &i) in order.iter().enumerate() {
+        let h = &hosts[i];
+        let Some(entry) = dir.iter().find(|e| e.npub == h.npub && !e.this_device) else {
+            why.push(format!("{}: not a member", esc(&h.service)));
+            continue;
+        };
+        let Some(service) = entry.services.iter().find(|s| s.name == h.service && s.kind == ServiceKind::Web) else {
+            why.push(format!("{} offers no web service {}", esc(&display_name(entry)), esc(&h.service)));
+            continue;
+        };
+        let open = inner.open_service(&entry.npub, service);
+        let res = if n == last { open.await } else { tokio::time::timeout(SHARED_TRY, open).await.unwrap_or_else(|_| Err(crate::ClientError::Timeout("no answer".into()))) };
+        match res {
+            Ok((_, send, recv)) => {
+                inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).served_by(name, i);
+                opened = Some((send, recv));
+                break;
+            }
+            Err(e) => why.push(format!("{}: {}", esc(&display_name(entry)), esc(&e.to_string()))),
+        }
+    }
+    let Some((mut send, mut recv)) = opened else {
+        return page(
+            &mut wr,
+            502,
+            "No host answered",
+            &format!("<p>None of the devices that serve {} answered.</p><ul><li>{}</li></ul>", esc(name), why.join("</li><li>")),
+        )
+        .await;
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let to_service = requests(&mut rd, &mut send, raw, head, tx);
@@ -1046,6 +1122,16 @@ mod tests {
         // Held by someone no longer a member: free again.
         let dir = directory(vec![member(3, Some("pi"), false)], &held);
         assert_eq!(dir[0].label, "pi");
+    }
+
+    #[test]
+    fn no_member_is_called_shared() {
+        let ms = vec![member(2, Some("Shared"), false)];
+        let npub = noscat_core::npub(&ms[0].device);
+        let held = HashMap::from([("shared".to_string(), npub.clone())]);
+        for held in [HashMap::new(), held] {
+            assert_eq!(directory(ms.clone(), &held)[0].label, format!("shared-{}", &npub[5..9]), "even one that held it");
+        }
     }
 
     /// A renamed member's old URL name points at it for 30 days, across

@@ -77,6 +77,15 @@ pub enum Op {
     Requests,
     /// This device's services, then every member's with its URL.
     Services,
+    /// Save a name served by backup hosts (`SERVICE@DEVICE`, in order).
+    SharedAdd {
+        name: String,
+        hosts: Vec<String>,
+    },
+    SharedList,
+    SharedRemove {
+        name: String,
+    },
     /// Services this computer (and with `network`, its network) could
     /// share.
     Suggest {
@@ -520,6 +529,62 @@ pub async fn exec(
             tokio::select! {
                 err = stopped => if let Some(e) = err { return Err(e) },
                 () = stop => { ctx.client.cancel_forward(id); }
+            }
+        }
+        Op::SharedAdd { name, hosts } => {
+            let members = ctx.blocking(|c| Ok(c.members())).await?;
+            let mut chosen = Vec::new();
+            for h in &hosts {
+                let Some((service, device)) = h.split_once('@') else {
+                    return Err(format!("{h}: name a host as SERVICE@DEVICE, like photos@pi"));
+                };
+                let npub = crate::ui::resolve(&members, device)?;
+                chosen.push(noscat_client::SharedHost { npub, service: service.trim().to_string() });
+            }
+            let s = noscat_client::SharedService { name: name.clone(), hosts: chosen };
+            let n = name.clone();
+            let url = ctx
+                .blocking(move |c| {
+                    c.set_shared_service(s)?;
+                    Ok(c.shared_url(&n))
+                })
+                .await?;
+            match url {
+                Some(u) => line(out, format!("{name} opens at {u}")),
+                None => line(out, format!("{name} saved; it opens at http://{name}.shared.localhost:7080 while `noscat up` runs")),
+            }
+            line(out, "every host it uses can receive the site's login cookies");
+        }
+        Op::SharedList => {
+            let members = ctx.blocking(|c| Ok(c.members())).await?;
+            let list = ctx
+                .blocking(|c| {
+                    Ok(c.shared_services()
+                        .into_iter()
+                        .map(|s| {
+                            let (url, now) = (c.shared_url(&s.name), c.shared_host(&s.name));
+                            (s, url, now)
+                        })
+                        .collect::<Vec<_>>())
+                })
+                .await?;
+            if list.is_empty() {
+                line(out, "no shared names (`noscat shared add NAME SERVICE@DEVICE...`)");
+            }
+            for (s, url, now) in list {
+                line(out, format!("{}: {}", s.name, url.unwrap_or_else(|| "opens while `noscat up` runs".into())));
+                for (i, h) in s.hosts.iter().enumerate() {
+                    let serving = if now.as_ref() == Some(h) { " (serving)" } else { "" };
+                    line(out, format!("  {}. {} on {}{serving}", i + 1, h.service, crate::ui::label(&members, &h.npub)));
+                }
+            }
+        }
+        Op::SharedRemove { name } => {
+            let n = name.clone();
+            if ctx.blocking(move |c| c.remove_shared_service(&n)).await? {
+                line(out, format!("forgot {name}"));
+            } else {
+                return Err(format!("no shared name {name}"));
             }
         }
         Op::Suggest { all, network } => {

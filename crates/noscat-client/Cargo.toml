@@ -16,6 +16,7 @@ quinn = { workspace = true }
 rand = { workspace = true }
 tracing = { workspace = true }
 # The services proxy's record of URL names.
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 # Hosting a terminal (0.6): computers only; phones are viewers.

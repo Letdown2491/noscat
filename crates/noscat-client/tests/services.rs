@@ -541,3 +541,104 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
     drop((host, member));
     drop(relay);
 }
+
+/// Backup hosts (0.10.0): a shared name is served by the first of its
+/// hosts that answers, stays with it until it cannot connect, and moves
+/// on to the next only then.
+#[test]
+fn a_shared_name_fails_over_to_the_next_host_and_stays() {
+    use noscat_client::{ServiceAccess, SharedHost, SharedService};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let ids = [noscat_core::Identity::generate(), noscat_core::Identity::generate(), noscat_core::Identity::generate()];
+    let ports = [free_udp(), free_udp(), free_udp()];
+    let peers: Vec<_> = ids.iter().zip(ports).map(|(i, p)| (i.npub(), p)).collect();
+    let cfg = |i: usize, name: &str| ClientConfig {
+        identity: IdentitySource::Secret(ids[i].secret_hex()),
+        relays: Some(vec![url.clone()]),
+        listen: Some(ports[i]),
+        mesh_dir: Some(tmp(name)),
+        device_name: Some(name.into()),
+        lan_discovery: false,
+        static_peers: peers.clone(),
+        stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
+        ..ClientConfig::default()
+    };
+    let mut opener = Client::start(cfg(0, "Opener")).unwrap();
+    let mut a = Client::start(cfg(1, "First")).unwrap();
+    let mut b = Client::start(cfg(2, "Second")).unwrap();
+    let _events = (opener.events().unwrap(), a.events().unwrap(), b.events().unwrap());
+    opener.create_mesh("home").unwrap();
+    for c in [&a, &b] {
+        let joiner = {
+            let c = c.clone();
+            let inviter = opener.npub().to_string();
+            std::thread::spawn(move || c.join(&inviter, T))
+        };
+        wait_for("the join request", || opener.join_requests().iter().any(|r| r.npub == c.npub()).then_some(()));
+        opener.invite(c.npub()).unwrap();
+        joiner.join().unwrap().unwrap();
+    }
+    a.add_service(Service::local("photos", http_server("first"), ServiceKind::Web)).unwrap();
+    b.add_service(Service::local("photos", http_server("second"), ServiceKind::Web)).unwrap();
+    for (c, dir) in [(&opener, "sh-o"), (&a, "sh-a"), (&b, "sh-b")] {
+        c.up(tmp(dir), None).unwrap();
+    }
+    wait_for("both hosts' services", || {
+        (opener.mesh_services().iter().filter(|m| m.service.name == "photos" && !m.this_device).count() == 2).then_some(())
+    });
+
+    let host = |c: &Client| SharedHost { npub: c.npub().to_string(), service: "photos".into() };
+    assert!(opener.shared_url("photos").is_none(), "not saved yet");
+    assert!(
+        opener.set_shared_service(SharedService { name: "photos".into(), hosts: vec![] }).is_err(),
+        "a shared name needs a host"
+    );
+    opener.set_shared_service(SharedService { name: "photos".into(), hosts: vec![host(&a), host(&b)] }).unwrap();
+    assert_eq!(opener.shared_services().len(), 1);
+    let at = url_host(&opener.shared_url("photos").unwrap()).to_string();
+    let port = opener.proxy_port().unwrap();
+    assert!(at.starts_with("photos.shared.localhost:"), "{at}");
+    let served_by = || {
+        let (code, _, body) = get(port, &at, "");
+        assert_eq!(code, 200, "{body}");
+        body.split_whitespace().next().unwrap_or_default().to_string()
+    };
+
+    assert_eq!(wait_for("the first host", || Some(served_by()).filter(|b| b == "first")), "first");
+    assert_eq!(opener.shared_host("photos"), Some(host(&a)));
+    // The Host the service gets is the shared name, unchanged.
+    assert!(get(port, &at, "").2.ends_with(&format!("host={at}")));
+
+    // The first stops letting the opener in: the next connection goes to
+    // the second, and stays there when the first is back.
+    a.set_service_access("photos", &ServiceAccess::Nobody).unwrap();
+    assert_eq!(served_by(), "second");
+    assert_eq!(opener.shared_host("photos"), Some(host(&b)));
+    a.set_service_access("photos", &ServiceAccess::Everyone).unwrap();
+    assert_eq!(served_by(), "second", "it stays with the host that answered");
+
+    // No host answers: an error page names each.
+    a.set_service_access("photos", &ServiceAccess::Nobody).unwrap();
+    b.set_service_access("photos", &ServiceAccess::Nobody).unwrap();
+    let (code, _, body) = get(port, &at, "");
+    assert_eq!(code, 502, "{body}");
+    assert!(body.contains("First") && body.contains("Second"), "{body}");
+    assert_eq!(get(port, "nothing.shared.localhost", "").0, 404, "an unknown shared name");
+
+    // The second goes away for good: after a while without an answer the
+    // first, which is back, serves.
+    a.set_service_access("photos", &ServiceAccess::Everyone).unwrap();
+    b.set_service_access("photos", &ServiceAccess::Everyone).unwrap();
+    assert_eq!(served_by(), "second");
+    drop(b);
+    assert_eq!(served_by(), "first");
+
+    assert!(opener.remove_shared_service("photos").unwrap());
+    assert_eq!(get(port, &at, "").0, 404);
+    drop((opener, a));
+    drop(relay);
+}
