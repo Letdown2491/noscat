@@ -239,16 +239,9 @@ pub fn url_label(name: &str) -> Option<String> {
 #[must_use]
 pub fn load(dir: &Path) -> Vec<Service> {
     let path = dir.join(FILE);
-    let bytes = match crate::fsutil::read_secret(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            tracing::warn!(path = %path.display(), "ignoring unreadable services file: {e}");
-            return Vec::new();
-        }
-    };
-    match serde_json::from_slice::<Vec<Service>>(&bytes) {
-        Ok(v) => v
+    match crate::fsutil::read_json::<Vec<Service>>(&path) {
+        Ok(None) => Vec::new(),
+        Ok(Some(v)) => v
             .into_iter()
             .filter(|s: &Service| {
                 check_name(&s.name).is_ok() && s.port != 0 && s.host.is_none_or(|h| check_lan_host(h).is_ok())

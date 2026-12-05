@@ -895,6 +895,12 @@ pub fn identity_npub(src: &IdentitySource) -> Result<String, ClientError> {
     Ok(load_identity(src)?.npub())
 }
 
+/// Lock one of the client's shared states; a poisoned lock (a panic while
+/// it was held) is an error to the caller rather than a second panic.
+fn locked<'a, T>(m: &'a Mutex<T>, what: &str) -> Result<std::sync::MutexGuard<'a, T>, ClientError> {
+    m.lock().map_err(|_| ClientError::Mesh(format!("{what} unavailable")))
+}
+
 fn parse_target(target: &str) -> Result<PublicKey, ClientError> {
     parse_pairing_target(target).map_err(ClientError::Mesh)
 }
@@ -1931,7 +1937,7 @@ impl Client {
     /// The rules that apply to `device` (its own, else the defaults).
     pub fn access_of(&self, device: &str) -> Result<AccessRules, ClientError> {
         let pk = parse_target(device)?;
-        let a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+        let a = locked(&self.inner.access, "access settings")?;
         Ok(AccessRules::from_fn(|g| a.rule(&pk, g)))
     }
 
@@ -1953,7 +1959,7 @@ impl Client {
     /// Control only. Saved at once.
     pub fn set_access(&self, device: Option<&str>, group: AccessGroup, rule: Option<AccessRule>) -> Result<(), ClientError> {
         let pk = device.map(parse_target).transpose()?;
-        self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.set(pk.as_ref(), group, rule)?;
+        locked(&self.inner.access, "access settings")?.set(pk.as_ref(), group, rule)?;
         self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.refresh_control_offer());
         Ok(())
@@ -1962,7 +1968,7 @@ impl Client {
     /// Drop all of `device`'s own rules: the defaults apply to it again.
     pub fn reset_access(&self, device: &str) -> Result<(), ClientError> {
         let pk = parse_target(device)?;
-        self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.reset(&pk)?;
+        locked(&self.inner.access, "access settings")?.reset(&pk)?;
         self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.refresh_control_offer());
         Ok(())
@@ -2033,7 +2039,7 @@ impl Client {
     /// every group), and its rules are kept for when it is unblocked.
     pub fn is_blocked(&self, device: &str) -> Result<bool, ClientError> {
         let pk = parse_target(device)?;
-        let a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+        let a = locked(&self.inner.access, "access settings")?;
         Ok(a.is_blocked(&pk))
     }
 
@@ -2047,7 +2053,7 @@ impl Client {
     /// Saved at once.
     pub fn set_blocked(&self, device: &str, blocked: bool) -> Result<(), ClientError> {
         let pk = parse_target(device)?;
-        self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.set_blocked(&pk, blocked)?;
+        locked(&self.inner.access, "access settings")?.set_blocked(&pk, blocked)?;
         self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.refresh_control_offer());
         Ok(())
@@ -2056,7 +2062,7 @@ impl Client {
     /// Who may use the saved service `name` (everyone until a rule is set).
     pub fn service_access(&self, name: &str) -> Result<ServiceAccess, ClientError> {
         self.saved_service(name)?;
-        let a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+        let a = locked(&self.inner.access, "access settings")?;
         Ok(ServiceAccess::from_core(&a.service_rule(name)))
     }
 
@@ -2066,9 +2072,41 @@ impl Client {
     pub fn set_service_access(&self, name: &str, access: &ServiceAccess) -> Result<(), ClientError> {
         self.saved_service(name)?;
         let rule = access.to_core()?;
-        self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?.set_service_rule(name, rule)?;
+        locked(&self.inner.access, "access settings")?.set_service_rule(name, rule)?;
         self.inner.enforce_access();
         Ok(())
+    }
+
+    /// Add `device` to the chosen devices of the saved service `name`
+    /// (`allow`), or take it off; returns the rule now. A service for
+    /// nobody becomes one for that device alone; taking a device off one
+    /// for nobody changes nothing. Taking one off ends what it has open
+    /// there.
+    ///
+    /// # Errors
+    /// No such service, a device that is not a key, or a service for
+    /// everyone (set it to chosen devices first: then nobody is chosen).
+    pub fn choose_service_device(&self, name: &str, device: &str, allow: bool) -> Result<ServiceAccess, ClientError> {
+        let npub = noscat_core::npub(&parse_target(device)?);
+        let next = match (self.service_access(name)?, allow) {
+            (ServiceAccess::Everyone, _) => {
+                return Err(ClientError::Invalid(format!("{name} is for everyone: limit it to chosen devices first")));
+            }
+            (ServiceAccess::Nobody, false) => return Ok(ServiceAccess::Nobody),
+            (ServiceAccess::Nobody, true) => ServiceAccess::Chosen(vec![npub]),
+            (ServiceAccess::Chosen(mut v), true) => {
+                if !v.contains(&npub) {
+                    v.push(npub);
+                }
+                ServiceAccess::Chosen(v)
+            }
+            (ServiceAccess::Chosen(mut v), false) => {
+                v.retain(|d| *d != npub);
+                ServiceAccess::Chosen(v)
+            }
+        };
+        self.set_service_access(name, &next)?;
+        Ok(next)
     }
 
     fn saved_service(&self, name: &str) -> Result<Service, ClientError> {
@@ -2109,7 +2147,7 @@ impl Client {
     /// one was waiting.
     pub fn answer_waiting(&self, device: &str, group: AccessGroup, allow: bool) -> Result<bool, ClientError> {
         let pk = parse_target(device)?;
-        let mut a = self.inner.asks.lock().map_err(|_| ClientError::Mesh("access state unavailable".into()))?;
+        let mut a = locked(&self.inner.asks, "access state")?;
         let waiting: Vec<u64> = a.pending.iter().filter(|(_, p)| p.peer == pk && p.group == group).map(|(id, _)| *id).collect();
         for id in &waiting {
             if let Some(p) = a.pending.remove(id) {
@@ -2393,7 +2431,7 @@ impl Client {
         }
         let lan = service.host.is_some();
         {
-            let mut v = self.inner.services.lock().map_err(|_| ClientError::Invalid("services unavailable".into()))?;
+            let mut v = locked(&self.inner.services, "services")?;
             if let Some(other) = v.iter().find(|s| s.port == service.port && s.host == service.host && s.name != service.name) {
                 let what = match service.host {
                     Some(ip) => format!("{}", SocketAddr::new(ip, service.port)),
@@ -2410,7 +2448,7 @@ impl Client {
                 return Err(ClientError::Invalid(format!("at most {} services", noscat_core::services::MAX_SERVICES)));
             }
             {
-                let mut a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
+                let mut a = locked(&self.inner.access, "access settings")?;
                 match &rule {
                     Some(r) => a.set_service_rule(&name, r.clone())?,
                     // A LAN service is for nobody until devices are
@@ -2442,7 +2480,7 @@ impl Client {
     /// When the file cannot be written.
     pub fn remove_service(&self, name: &str) -> Result<bool, ClientError> {
         let removed = {
-            let mut v = self.inner.services.lock().map_err(|_| ClientError::Invalid("services unavailable".into()))?;
+            let mut v = locked(&self.inner.services, "services")?;
             let mut next = v.clone();
             next.retain(|s| s.name != name);
             if next.len() == v.len() {
@@ -2491,13 +2529,13 @@ impl Client {
     /// more than 32 names. Whether each host offers that service is seen
     /// when it is used: one that does not is passed over.
     pub fn set_shared_service(&self, service: SharedService) -> Result<(), ClientError> {
-        let mut s = self.inner.shared.lock().map_err(|_| ClientError::Invalid("shared services unavailable".into()))?;
+        let mut s = locked(&self.inner.shared, "shared services")?;
         s.set(service).map_err(ClientError::Invalid)
     }
 
     /// Forget a shared name; `false` when there was none.
     pub fn remove_shared_service(&self, name: &str) -> Result<bool, ClientError> {
-        let mut s = self.inner.shared.lock().map_err(|_| ClientError::Invalid("shared services unavailable".into()))?;
+        let mut s = locked(&self.inner.shared, "shared services")?;
         s.remove(name).map_err(ClientError::Invalid)
     }
 

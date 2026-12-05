@@ -23,7 +23,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use noscat_client::{Client, ClientConfig, ClientError, Event, IdentitySource};
 
-use crate::control::{Ctx, Op, Reply};
+use crate::control::{Ctx, Op, Reply, RuleKind};
 
 #[derive(Parser)]
 #[command(
@@ -336,7 +336,7 @@ enum ExposeCommand {
     Rule {
         #[arg(id = "service_name", value_name = "NAME")]
         name: String,
-        rule: ServiceRuleArg,
+        rule: RuleKind,
     },
     /// Stop offering a saved service.
     Remove {
@@ -521,14 +521,6 @@ enum AccessCommand {
         /// A member's name or npub.
         who: String,
     },
-}
-
-/// Who may use a service, as the CLI names it.
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum ServiceRuleArg {
-    Everyone,
-    Chosen,
-    Nobody,
 }
 
 /// An access group as the CLI names it.
@@ -1040,28 +1032,21 @@ fn main() -> Result<()> {
                 ExposeCommand::Add { name, at, tcp, allow, everyone, nobody } => {
                     let (host, port) = service_at(&at).map_err(anyhow::Error::msg)?;
                     let rule = if !allow.is_empty() {
-                        Some("chosen")
+                        Some(RuleKind::Chosen)
                     } else if everyone {
-                        Some("everyone")
+                        Some(RuleKind::Everyone)
                     } else if nobody {
-                        Some("nobody")
+                        Some(RuleKind::Nobody)
                     } else {
                         None
                     };
-                    Op::ServiceAdd { name, port, host, tcp, rule: rule.map(str::to_string), allow }
+                    Op::ServiceAdd { name, port, host, tcp, rule, allow }
                 }
                 ExposeCommand::List => Op::Services,
                 ExposeCommand::Suggest { all, network } => Op::Suggest { all, network },
                 ExposeCommand::Allow { name, device } => Op::ServiceChoose { name, who: device, allow: true },
                 ExposeCommand::Deny { name, device } => Op::ServiceChoose { name, who: device, allow: false },
-                ExposeCommand::Rule { name, rule } => {
-                    let rule = match rule {
-                        ServiceRuleArg::Everyone => "everyone",
-                        ServiceRuleArg::Chosen => "chosen",
-                        ServiceRuleArg::Nobody => "nobody",
-                    };
-                    Op::ServiceRule { name, rule: rule.into() }
-                }
+                ExposeCommand::Rule { name, rule } => Op::ServiceRule { name, rule },
                 ExposeCommand::Remove { name } => Op::ServiceRemove { name },
             };
             run_op(&dir, d, op)?;
@@ -1232,5 +1217,16 @@ mod tests {
         assert_eq!(cli.device.name, None);
         let Command::Shared { cmd: SharedCommand::Add { name, .. } } = cli.command else { panic!("not shared add") };
         assert_eq!(name, "photos");
+    }
+
+    /// A rule crosses the control channel as the word it always was, so
+    /// a `noscat up` started before the CLI was updated still reads it.
+    #[test]
+    fn rules_cross_the_control_channel_as_words() {
+        for (rule, word) in [(RuleKind::Everyone, "everyone"), (RuleKind::Chosen, "chosen"), (RuleKind::Nobody, "nobody")] {
+            assert_eq!(serde_json::to_string(&rule).unwrap(), format!("\"{word}\""));
+        }
+        let cli = Cli::try_parse_from(["noscat", "expose", "rule", "web", "nobody"]).unwrap();
+        assert!(matches!(cli.command, Command::Expose { cmd: Some(ExposeCommand::Rule { rule: RuleKind::Nobody, .. }), .. }));
     }
 }

@@ -66,17 +66,11 @@ impl Activity {
     #[must_use]
     pub fn load(dir: &Path) -> Self {
         let path = dir.join(FILE);
-        let entries = match crate::fsutil::read_secret(&path) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                tracing::warn!(path = %path.display(), "ignoring unreadable activity file: {e}");
-                Vec::new()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                tracing::warn!(path = %path.display(), "ignoring unreadable activity file: {e}");
-                Vec::new()
-            }
-        };
+        let entries = crate::fsutil::read_json(&path).unwrap_or_else(|e| {
+            tracing::warn!(path = %path.display(), "ignoring unreadable activity file: {e}");
+            None
+        });
+        let entries = entries.unwrap_or_default();
         let mut a = Self { path: Some(path), entries, saved_at: 0, dirty: false };
         a.prune(now());
         a

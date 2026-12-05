@@ -118,6 +118,23 @@ pub fn read_secret(path: &Path) -> io::Result<Vec<u8>> {
     unseal(file_name(path), &std::fs::read(path)?)
 }
 
+/// Read a sealed JSON file: `None` when there is none yet. Each caller
+/// decides what an unreadable one means (start empty, or refuse).
+///
+/// # Errors
+/// The file cannot be read or unsealed (`PermissionDenied` for another
+/// storage key), or is not the JSON expected (`InvalidData`).
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    let bytes = match read_secret(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))
+}
+
 /// Write a secret file atomically and owner-only, sealed when a storage
 /// key is set.
 pub fn write_secret(path: &Path, plain: &[u8]) -> io::Result<()> {
