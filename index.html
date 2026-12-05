@@ -205,13 +205,13 @@ invite npub1f3a…2vd
   <div class="wrap">
     <div class="section-head">
       <h2>What members can do</h2>
-      <p class="lede">Only members can connect to a device, and each device sets what every member may do to it: send it files and messages, use its forwarded services, or open a terminal on it.</p>
+      <p class="lede">Only members can connect to a device, and each device sets what every member may do to it: send it files and messages, use each of its services, or open a terminal on it. A device it stops trusting can be blocked without leaving the mesh.</p>
     </div>
     <div class="verbs">
       <div class="verb"><h3>Send files</h3><p>Interrupted transfers resume, and each file is checked against its SHA-256 on arrival.</p><code>noscat send ./report.pdf npub1…</code></div>
       <div class="verb"><h3>Chat</h3><p>Chat in the terminal while <code>noscat up</code> runs, or send a single message from a script.</p><code>noscat chat npub1… lunch at noon?</code></div>
       <div class="verb"><h3>Share a clipboard</h3><p>Copy on one device and paste on another, across operating systems.</p><code>noscat clip npub1…</code></div>
-      <div class="verb"><h3>Use a member's services</h3><p>A member names its ports once; your browser opens its web services at <code>*.localhost</code> URLs, with no DNS and no certificate. SSH or a database is forwarded to a local port.</p><code>http://grafana.pi.localhost:7080</code></div>
+      <div class="verb"><h3>Use a member's services</h3><p>A member names its ports once, or a printer or NAS on its network, and chooses who may use each one; <code>noscat expose suggest</code> lists what it could share. Your browser opens web services at <code>*.localhost</code> URLs, with no DNS and no certificate, and a shared name opens whichever of several hosts answers. SSH or a database is forwarded to a local port.</p><code>http://grafana.pi.localhost:7080</code></div>
       <div class="verb"><h3>Open a shell</h3><p>Open the member's login shell in your terminal. The member asks first unless it already allows you.</p><code>noscat shell pi</code></div>
       <div class="verb"><h3>Pipe data</h3><p>Netcat mode connects stdin and stdout to another member.</p><code>echo hello | noscat pipe npub1…</code></div>
     </div>
@@ -278,12 +278,12 @@ scoop install noscat</pre><button type="button">copy</button></div>
       </div>
       <div class="app">
         <h3>Noscat for desktop</h3>
-        <p>A native Linux app written in Rust, with chat, file transfer, members' services in the browser, port forwards, clipboard sharing and terminals, including hosting terminals for other members.</p>
+        <p>A native Linux app written in Rust, with chat, file transfer, members' services in the browser, port forwards, clipboard sharing and terminals, including hosting terminals for other members. Its Access page sets who may use what, and shows what was refused.</p>
         <a href="https://github.com/Letdown2491/noscat-desktop/releases">Download from releases</a>
       </div>
       <div class="app">
         <h3>Noscat for Android</h3>
-        <p>A native Kotlin app. Join a mesh by scanning a member's QR code, then chat, send files, open members' services in the browser, forward ports and open terminals.</p>
+        <p>A native Kotlin app. Join a mesh by scanning a member's QR code, then chat, send files, open members' services in the browser, forward ports, open terminals and choose which devices may send to the phone.</p>
         <a href="https://github.com/Letdown2491/noscat-android/releases">Get the APK</a>
       </div>
     </div>
