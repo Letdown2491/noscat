@@ -7,8 +7,8 @@ Guidance for AI agents working in this repo.
 noscat: a Nostr-native, userspace device mesh. Membership is a Marmot (MLS)
 group carried by Nostr relays; data goes device to device over FIPS with QUIC
 streams on top. Packaged as a Rust CLI (`crates/noscat`) and reusable client
-library (`crates/noscat-client`). Version 0.9.0; `docs/releasing.md` is the
-release checklist, `docs/plan-0.9.0.md` the plan 0.9 came from, and
+library (`crates/noscat-client`). Version 0.10.0; `docs/releasing.md` is the
+release checklist, `docs/plan-0.10.0.md` the plan 0.10 came from, and
 `docs/adr/` records why things are the way they are. Build/test in the
 podman container only; the host has no toolchain:
 
@@ -85,7 +85,9 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   (`up`/`expose`/`forward`/`send_file`/`send_chat`/stdio), access (rules,
   asks answered by an app, `authorize` on every incoming stream) and
   terminals (`terminal.rs` hosts the PTY; `start_terminal` runs a viewer's
-  stream for apps).
+  stream for apps), `proxy.rs` (members' web services at `*.localhost`),
+  `suggest.rs` (services this computer could share) and `shared.rs`
+  (names served by backup hosts).
 - `crates/noscat-ffi`: UniFFI bridge for mobile apps (Kotlin now, Swift later):
   `NoscatClient`, `Event` callback, identity and `mesh_*` functions (which use
   the app's running client for a directory, or run the device for the call).
@@ -134,7 +136,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
 - `docs/plan-0.8.0.md`: shipped: services by name at `*.localhost` URLs (#21),
   rejoin by readmission with splits and healing, NIP-77 catch-up.
 - `docs/plan-0.9.0.md`: shipped: less idle traffic, access rules that apply to what is open, members-only relaying, cleanup.
-- `docs/plan-0.10.0.md`: services: opened by name with a rule each, the Access section in the apps, services on other local devices, suggested services, backup hosts.
+- `docs/plan-0.10.0.md`: shipped: services opened by name with a rule each, the Access section in the apps, services on other local devices, suggested services, backup hosts.
 - `docs/plan-0.11.0.md`: viewing and controlling a member's screen on Linux and Android (our own Rust implementation, royalty-free codecs).
 - `docs/plan-0.12.0.md`: macOS (desktop app); the screen on macOS and Windows.
 - `docs/plan-0.13.0.md`: two-way pairing and a private mesh without DNS (no-dns phases 2 to 4).

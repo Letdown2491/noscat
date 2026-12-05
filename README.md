@@ -493,7 +493,7 @@ at its next start; `--stun` overrides it.
 
 ## Development
 
-This is version 0.9.0. The protocol is specified in
+This is version 0.10.0. The protocol is specified in
 [`docs/nip-noscat.md`](docs/nip-noscat.md), the API the apps build on in
 [`API.md`](API.md), and the design decisions in [`docs/adr/`](docs/adr/).
 
