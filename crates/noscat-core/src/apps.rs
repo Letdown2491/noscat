@@ -755,6 +755,22 @@ const LOOPBACK_V6_AFTER: Duration = Duration::from_millis(200);
 /// when that fails or is slow. Some servers listen only on `::1`, as a
 /// Node dev server (Vite) does where `localhost` resolves to it first.
 /// When neither answers, the error is the one from `127.0.0.1`.
+/// How long a device on the network is given to accept a connection: a
+/// filtered address would otherwise hold the stream for about two
+/// minutes (the system's SYN retries) before failing.
+pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Connect to `to` (a LAN service's address), giving up after
+/// [`CONNECT_TIMEOUT`].
+///
+/// # Errors
+/// The connection's error, or `TimedOut`.
+pub async fn connect_to(to: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
+    tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(to))
+        .await
+        .unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{to} did not answer"))))
+}
+
 pub async fn connect_loopback(port: u16) -> std::io::Result<tokio::net::TcpStream> {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use tokio::net::TcpStream;
@@ -795,7 +811,7 @@ impl IncomingForward {
 
     /// Accept and bridge to a TCP service at `to`.
     pub async fn accept(self, to: std::net::SocketAddr) -> Result<(), AppError> {
-        let tcp = tokio::net::TcpStream::connect(to).await;
+        let tcp = connect_to(to).await;
         self.accept_connected(tcp).await
     }
 

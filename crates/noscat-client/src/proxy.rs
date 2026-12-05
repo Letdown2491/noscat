@@ -779,7 +779,12 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         .await;
     }
     if entry.this_device {
-        let up = apps::connect_loopback(service.port).await?;
+        // A LAN service is opened at its address on the network, the
+        // rest on this device.
+        let up = match service.host {
+            Some(ip) => apps::connect_to(std::net::SocketAddr::new(ip, service.port)).await?,
+            None => apps::connect_loopback(service.port).await?,
+        };
         let (up_rd, mut up_wr) = up.into_split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let to_service = requests(&mut rd, &mut up_wr, raw, head, tx);
@@ -816,6 +821,9 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
 /// How long a host is given to answer when another is left to try.
 const SHARED_TRY: Duration = Duration::from_secs(10);
 
+/// How long the last host to try is given (it may ask its owner first).
+const SHARED_LAST_TRY: Duration = Duration::from_secs(30);
+
 /// A name served by backup hosts: the host it is with, or the next that
 /// answers. Opening a host's service fails before any request is sent,
 /// so passing to the next never sends a request twice.
@@ -850,8 +858,13 @@ async fn shared(
             why.push(format!("{} offers no web service {}", esc(&display_name(entry)), esc(&h.service)));
             continue;
         };
-        let open = inner.open_service(&entry.npub, service);
-        let res = if n == last { open.await } else { tokio::time::timeout(SHARED_TRY, open).await.unwrap_or_else(|_| Err(crate::ClientError::Timeout("no answer".into()))) };
+        let wait = if n == last { SHARED_LAST_TRY } else { SHARED_TRY };
+        let res = tokio::time::timeout(wait, inner.open_service(&entry.npub, service))
+            .await
+            .unwrap_or_else(|_| Err(crate::ClientError::Timeout("no answer".into())));
+        if res.is_err() {
+            inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).failed(name, i);
+        }
         match res {
             Ok((_, send, recv)) => {
                 inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).served_by(name, i);

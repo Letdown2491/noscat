@@ -129,7 +129,9 @@ impl Service {
 /// Why `ip` cannot be a LAN service's address, if it cannot: only a
 /// private address on the device's network will do (`10/8`, `172.16/12`,
 /// `192.168/16`, `169.254/16`, IPv6 `fc00::/7`), so members cannot use the
-/// device to reach the internet, or the device itself, through one.
+/// device to reach the internet, or the device itself, through one. Never
+/// the cloud metadata address (`169.254.169.254`, `fd00:ec2::254`), which
+/// hands out a server's credentials.
 ///
 /// # Errors
 /// A message for people.
@@ -147,6 +149,10 @@ pub fn check_lan_host(ip: IpAddr) -> Result<(), String> {
         // interface, which one address cannot say.
         IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
     };
+    let metadata = ip == IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)) || ip == IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254));
+    if metadata {
+        return Err(format!("{ip} is the cloud's metadata service, never a LAN service"));
+    }
     if !lan || ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED) || ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
         return Err(format!(
             "{ip} is not a private address on this network (10.x, 172.16 to 172.31, 192.168.x, 169.254.x or IPv6 fc00::/7)"
@@ -287,7 +293,7 @@ mod tests {
         for ok in ["192.168.1.50", "10.0.0.2", "172.16.4.4", "172.31.255.1", "169.254.1.1", "fd12:3456::1", "::ffff:192.168.0.9"] {
             assert!(check_lan_host(ok.parse().unwrap()).is_ok(), "{ok}");
         }
-        for bad in ["127.0.0.1", "::1", "8.8.8.8", "172.32.0.1", "0.0.0.0", "::", "2001:db8::1", "fe80::1", "100.64.0.1", "::ffff:8.8.8.8"] {
+        for bad in ["127.0.0.1", "::1", "8.8.8.8", "172.32.0.1", "0.0.0.0", "::", "2001:db8::1", "fe80::1", "100.64.0.1", "::ffff:8.8.8.8", "169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254"] {
             assert!(check_lan_host(bad.parse().unwrap()).is_err(), "{bad}");
         }
     }
