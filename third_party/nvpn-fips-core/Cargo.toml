@@ -30,7 +30,12 @@ repository = "https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n
 resolver = "2"
 
 [features]
-default = []
+default = [
+    "bluez-ble",
+    "linux-gateway",
+]
+bluez-ble = ["dep:bluer"]
+linux-gateway = ["dep:rustables"]
 host-ble-transport = []
 sim-transport = []
 webrtc-transport = [
@@ -223,6 +228,7 @@ features = ["test-util"]
 
 [target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies.bluer]
 version = "0.17"
+optional = true
 features = [
     "bluetoothd",
     "l2cap",
@@ -239,6 +245,7 @@ version = "0.8"
 
 [target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies.rustables]
 version = "0.8.8"
+optional = true
 
 [target.'cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))'.dependencies.tempfile]
 version = "3.15"

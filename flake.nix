@@ -24,11 +24,9 @@
             # Only the CLI: the workspace also holds the FFI library and its
             # uniffi-bindgen helper, which do not belong in a profile.
             cargoBuildFlags = [ "-p" "noscat" ];
-            # The FIPS data plane links libdbus on Linux (its Bluetooth
-            # transport, via bluer) and generates bindings with bindgen
-            # (libclang), until those become optional upstream.
-            nativeBuildInputs = [ pkgs.pkg-config pkgs.rustPlatform.bindgenHook ];
-            buildInputs = pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.dbus ];
+            # The workspace's patched FIPS copy leaves out its Bluetooth
+            # (libdbus) and gateway (bindgen, libclang) parts.
+            nativeBuildInputs = [ pkgs.pkg-config ];
             # doCheck = false: the tests run real relays and FIPS over
             # loopback UDP, which the build sandbox does not reliably allow;
             # CI runs them instead.

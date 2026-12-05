@@ -7,8 +7,10 @@
 # Fedora 43 base keeps the built binaries' glibc in step with the host
 # (f43 carries 2.42-era glibc). gcc is needed for the C glue in ring and
 # rust-secp256k1 (nostr's crypto stack). dbus-devel and clang-devel are for
-# nvpn-fips-core on glibc, which always pulls in bluer (libdbus) and
-# rustables (bindgen/libclang); drop them once the optional-features patch
+# the published nvpn-fips-core on glibc, which always pulls in bluer
+# (libdbus) and rustables (bindgen/libclang): the test harnesses and a
+# crates.io dry run build it. The workspace's patched copy needs neither.
+# Drop them once the optional-features patch
 # (docs/upstream/02-optional-native-deps.md) is released upstream.
 
 FROM fedora:43

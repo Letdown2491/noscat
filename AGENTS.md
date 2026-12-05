@@ -126,7 +126,8 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   builds at the noscat tag. Its README lists each patch and when the copy
   goes; never edit a copy without adding the change to that list.
 - `containers/noscat-dev.containerfile`: the dev image (Rust plus the
-  libdbus and libclang the FIPS crates need on glibc).
+  libdbus and libclang the published FIPS crate needs on glibc; the
+  workspace's patched copy needs neither).
 - `docs/plan-0.6.0.md`: shipped: access and privacy: access
   groups (three trust groups, control asked on first use), a terminal
   into members that allow it, pairing codes and

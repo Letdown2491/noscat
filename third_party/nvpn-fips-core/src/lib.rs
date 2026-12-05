@@ -10,7 +10,7 @@ pub mod control;
 pub mod discovery;
 pub(crate) mod dns_query;
 pub mod endpoint;
-#[cfg(all(target_os = "linux", not(target_env = "musl")))]
+#[cfg(all(target_os = "linux", not(target_env = "musl"), feature = "linux-gateway"))]
 pub mod gateway;
 pub mod host_firewall;
 pub mod host_network;

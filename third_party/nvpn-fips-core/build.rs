@@ -63,7 +63,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(bluer_available)");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
-    if target_os == "linux" && target_env != "musl" {
+    let bluez_ble = std::env::var_os("CARGO_FEATURE_BLUEZ_BLE").is_some();
+    if bluez_ble && target_os == "linux" && target_env != "musl" {
         println!("cargo:rustc-cfg=bluer_available");
     }
 }
