@@ -79,5 +79,5 @@ Decisions (2026-12-04): the name is `<name>.shared.localhost`, kept on the openi
 
 ## Release
 
-- [ ] Netrig: a service by name, by port from an older device, a rule change that closes an open forward, a LAN target, and failover between backup hosts.
-- [ ] Docs in all three repos, CI green, the netns suite, `tests/mdk-interop`, and the lockstep 0.10.0 per `docs/releasing.md`.
+- [x] Netrig: a service by name, by port from an older device, a rule change that closes an open forward, a LAN target, and failover between backup hosts.
+- [x] Docs in all three repos, CI green, the netns suite, `tests/mdk-interop`, and the lockstep 0.10.0 per `docs/releasing.md`.
