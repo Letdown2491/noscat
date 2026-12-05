@@ -7,9 +7,7 @@ pkgbase = noscat
 	arch = aarch64
 	license = MIT
 	makedepends = cargo
-	makedepends = clang
 	depends = glibc
-	depends = dbus
 	source = noscat-__VERSION__.tar.gz::https://github.com/Letdown2491/noscat/archive/refs/tags/v__VERSION__.tar.gz
 	b2sums = __B2SUM__
 

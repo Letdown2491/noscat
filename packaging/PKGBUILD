@@ -12,10 +12,10 @@ pkgdesc="Like netcat, but over your own device mesh: npub-addressed, end-to-end 
 arch=(x86_64 aarch64)
 url="https://github.com/Letdown2491/noscat"
 license=(MIT)
-# The FIPS data plane links libdbus (its Bluetooth transport) on glibc and
-# needs libclang at build time.
-depends=(glibc dbus)
-makedepends=(cargo clang)
+# Built from the tag with the workspace's patched FIPS copy, which leaves
+# out its Bluetooth (libdbus) and gateway (libclang) parts.
+depends=(glibc)
+makedepends=(cargo)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 b2sums=('__B2SUM__')
 

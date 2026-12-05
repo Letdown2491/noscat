@@ -2,9 +2,9 @@
 # workspace on each release platform, so a tag push only ever packages
 # code that is already known to build. Nothing here publishes anything.
 #
-# - Linux: tests on glibc (the FIPS crates link libdbus and libclang
-#   there), release builds on static musl for both architectures, as the
-#   release workflow does.
+# - Linux: tests on glibc (with no libdbus or libclang installed: the
+#   patched FIPS copy leaves out the parts that need them), release builds
+#   on static musl for both architectures, as the release workflow does.
 # - macOS (aarch64 and x86_64) and Windows (x86_64): tests and a release
 #   build.
 # - FreeBSD (x86_64): tests and a release build in a VM, with
@@ -52,12 +52,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install libdbus and libclang (the FIPS crates link them on glibc)
-        run: |
-          sudo apt-get update || true # a broken third-party source (packages.microsoft.com, 403) must not stop the job
-          sudo apt-get install -y libdbus-1-dev libclang-dev
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
+        with:
+          toolchain: stable
       - name: Test
         run: cargo test --workspace --locked
 
@@ -75,9 +73,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - name: Install musl-gcc
         run: |
@@ -107,9 +106,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
       - name: Test
         run: cargo test --workspace --locked
@@ -126,8 +126,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
+        with:
+          toolchain: stable
       - name: Test
         run: cargo test --workspace --locked
       - name: Build (release) and size
@@ -146,9 +148,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Test and build in a FreeBSD VM
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1
         with:
           usesh: true
           envs: NOSCAT_TEST_LOG
@@ -169,9 +171,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install libdbus and libclang
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
+        with:
+          toolchain: stable
+      - name: Install libdbus and libclang (the dry run builds against the published FIPS crate, which still needs them)
         run: |
           sudo apt-get update || true # a broken third-party source (packages.microsoft.com, 403) must not stop the job
           sudo apt-get install -y libdbus-1-dev libclang-dev

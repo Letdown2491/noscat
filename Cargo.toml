@@ -36,7 +36,10 @@ chacha20poly1305 = "0.11"
 tls_codec = "0.5"
 ed25519-dalek = "3"
 # 0.5 data plane (ADR 0002, 0003). Pinned exactly: the fork moves fast.
-nvpn-fips-core = "=0.4.124"
+# Without default features: once FIPS makes BlueZ BLE and the nftables
+# gateway optional (our copy in third_party does already), glibc builds
+# leave out bluer (libdbus) and the GPL rustables, which noscat never uses.
+nvpn-fips-core = { version = "=0.4.124", default-features = false }
 # FIPS speaks nostr 0.44 events; adverts cross the seam as JSON.
 fips-nostr = { package = "nostr", version = "0.44", default-features = false, features = ["std"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
