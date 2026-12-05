@@ -454,6 +454,19 @@ fn each_service_has_its_own_rule() {
     host.add_service(Service::local("site", site, ServiceKind::Web)).unwrap();
     assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Nobody);
 
+    // Choosing devices one at a time (expose allow and deny, the apps'
+    // toggles): the merge lives in the client.
+    host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
+    assert_eq!(host.choose_service_device("site", other.npub(), false).unwrap(), ServiceAccess::Nobody);
+    let (o, c) = (other.npub().to_string(), chosen.npub().to_string());
+    assert_eq!(host.choose_service_device("site", &o, true).unwrap(), ServiceAccess::Chosen(vec![o.clone()]));
+    assert_eq!(host.choose_service_device("site", &o, true).unwrap(), ServiceAccess::Chosen(vec![o.clone()]), "once");
+    assert_eq!(host.choose_service_device("site", &c, true).unwrap(), ServiceAccess::Chosen(vec![o.clone(), c.clone()]));
+    assert_eq!(host.choose_service_device("site", &o, false).unwrap(), ServiceAccess::Chosen(vec![c.clone()]));
+    assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Chosen(vec![c]));
+    host.set_service_access("site", &ServiceAccess::Everyone).unwrap();
+    assert!(host.choose_service_device("site", &o, false).is_err(), "for everyone: limit it first");
+
     host.clear_access_refusals();
     assert!(host.access_refusals().is_empty());
     drop((host, chosen, other));

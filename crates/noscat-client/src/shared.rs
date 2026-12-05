@@ -110,13 +110,9 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn load(dir: &Path) -> Self {
         let path = dir.join(FILE);
-        let read = noscat_core::fsutil::read_secret(&path).map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string())).and_then(
-            |b| serde_json::from_slice::<Vec<SharedService>>(&b).map_err(|e| (false, e.to_string())),
-        );
-        let (list, unreadable) = match read {
-            Ok(list) => (list, false),
-            Err((true, _)) => (Vec::new(), false),
-            Err((false, e)) => {
+        let (list, unreadable) = match noscat_core::fsutil::read_json::<Vec<SharedService>>(&path) {
+            Ok(list) => (list.unwrap_or_default(), false),
+            Err(e) => {
                 tracing::warn!(path = %path.display(), "cannot read the shared services, so none are saved until it can be: {e}");
                 (Vec::new(), true)
             }

@@ -110,6 +110,30 @@ pub struct SharedService {
     pub hosts: Vec<SharedHost>,
 }
 
+impl From<ServiceKind> for noscat_client::ServiceKind {
+    fn from(k: ServiceKind) -> Self {
+        match k {
+            ServiceKind::Web => Self::Web,
+            ServiceKind::Tcp => Self::Tcp,
+        }
+    }
+}
+
+impl From<noscat_client::ServiceKind> for ServiceKind {
+    fn from(k: noscat_client::ServiceKind) -> Self {
+        match k {
+            noscat_client::ServiceKind::Web => Self::Web,
+            noscat_client::ServiceKind::Tcp => Self::Tcp,
+        }
+    }
+}
+
+impl From<SharedHost> for noscat_client::SharedHost {
+    fn from(h: SharedHost) -> Self {
+        Self { npub: h.npub, service: h.service }
+    }
+}
+
 impl From<noscat_client::SharedHost> for SharedHost {
     fn from(h: noscat_client::SharedHost) -> Self {
         Self { npub: h.npub, service: h.service }
@@ -126,7 +150,7 @@ impl From<SharedService> for noscat_client::SharedService {
     fn from(s: SharedService) -> Self {
         Self {
             name: s.name,
-            hosts: s.hosts.into_iter().map(|h| noscat_client::SharedHost { npub: h.npub, service: h.service }).collect(),
+            hosts: s.hosts.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -148,10 +172,7 @@ pub struct Service {
 
 impl Service {
     fn into_client(self) -> Result<noscat_client::Service, NoscatError> {
-        let kind = match self.kind {
-            ServiceKind::Web => noscat_client::ServiceKind::Web,
-            ServiceKind::Tcp => noscat_client::ServiceKind::Tcp,
-        };
+        let kind = self.kind.into();
         let host = match self.host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
             Some(h) => Some(h.parse().map_err(|_| NoscatError::fail(format!("{h} is not an IP address")))?),
             None => None,
@@ -179,10 +200,7 @@ fn service(s: noscat_client::Service) -> Service {
     Service {
         name: s.name,
         port: s.port,
-        kind: match s.kind {
-            noscat_client::ServiceKind::Web => ServiceKind::Web,
-            noscat_client::ServiceKind::Tcp => ServiceKind::Tcp,
-        },
+        kind: s.kind.into(),
         host: s.host.map(|h| h.to_string()),
     }
 }

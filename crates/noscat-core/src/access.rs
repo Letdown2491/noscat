@@ -172,12 +172,7 @@ impl Access {
     /// could allow what the owner denied.
     pub fn load(dir: &Path) -> Result<Self, AccessError> {
         let path = dir.join(FILE);
-        let settings = match crate::fsutil::read_secret(&path) {
-            Ok(b) => serde_json::from_slice(&b)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
-            Err(e) => return Err(e.into()),
-        };
+        let settings = crate::fsutil::read_json(&path)?.unwrap_or_default();
         Ok(Self { path: Some(path), settings })
     }
 
