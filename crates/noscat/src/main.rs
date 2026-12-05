@@ -253,6 +253,9 @@ enum SharedCommand {
     /// site's login cookies: choose only hosts you trust with that login.
     Add {
         /// Its name in <name>.shared.localhost.
+        // Not `name`: that id is the global --name, and clap would set
+        // the device's name from this.
+        #[arg(id = "shared_name", value_name = "NAME")]
         name: String,
         /// SERVICE@DEVICE, first choice first (a device by name or npub).
         #[arg(required = true)]
@@ -261,7 +264,10 @@ enum SharedCommand {
     /// The saved names, their hosts, and which one serves each now.
     List,
     /// Forget a name.
-    Remove { name: String },
+    Remove {
+        #[arg(id = "shared_name", value_name = "NAME")]
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1212,6 +1218,8 @@ mod tests {
             &["expose", "add", "web", "8080", "--name", "Laptop"],
             &["expose", "remove", "web", "--name", "Laptop"],
             &["name", "New", "Name", "--name", "Laptop"],
+            &["shared", "add", "photos", "immich@pi", "--name", "Laptop"],
+            &["shared", "remove", "photos", "--name", "Laptop"],
         ] {
             let cli = parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert_eq!(cli.device.name.as_deref(), Some("Laptop"), "{args:?}");
@@ -1219,5 +1227,10 @@ mod tests {
         let cli = parse(&["mesh", "create", "home", "--name", "Laptop"]).unwrap();
         let Command::Mesh(MeshCommand::Create { name }) = cli.command else { panic!("not mesh create") };
         assert_eq!(name, "home");
+        // Without --name, a command's own name never becomes the device's.
+        let cli = parse(&["shared", "add", "photos", "immich@pi"]).unwrap();
+        assert_eq!(cli.device.name, None);
+        let Command::Shared { cmd: SharedCommand::Add { name, .. } } = cli.command else { panic!("not shared add") };
+        assert_eq!(name, "photos");
     }
 }

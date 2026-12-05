@@ -90,8 +90,8 @@ and the service's own rule allow. With
 .IB address : port
 it is a device on this device's network instead (a printer at
 192.168.1.50:80; IPv6 as [fd00::5]:80): a private IP address only (10/8,
-172.16/12, 192.168/16, 169.254/16, fc00::/7), never a hostname, loopback
-or a public address. Members see it without its address and open it by
+172.16/12, 192.168/16, 169.254/16, fc00::/7), never a hostname, loopback,
+a public address or the cloud metadata address 169.254.169.254. Members see it without its address and open it by
 name, and nobody may use it until chosen. Reserve the address on the
 router, or it may later belong to another device; the LAN device sees
 this device's address, not the member's. Who may use it:
@@ -101,13 +101,15 @@ this device's address, not the member's. Who may use it:
 or
 .BR \-\-nobody .
 Without them a new service is for everyone, as before 0.10.0 (a new LAN
-service for nobody), and a saved one keeps its rule.
+service, or one on this device turned into a LAN service, for nobody),
+and a saved one keeps its rule.
 The name is lowercase letters, digits and
 .BR \- ,
 since it becomes part of a URL. With
 .BR \-\-tcp
 it is not for browsers (SSH, a database): members forward a local port to
-it. Adding a name again replaces it.
+it. Adding a name again replaces it; with a new port or address, what
+members have open on the old one ends.
 .TP
 .B expose list
 This device's services with who may use each, then every member's, with
@@ -143,8 +145,9 @@ added. A rule that stops allowing a member ends what it has open on the
 service.
 .TP
 .BI "expose remove " name
-Stop offering a saved service. Its rule goes with it, so a new service
-by the same name starts without one.
+Stop offering a saved service, and end what members have open on it.
+Its rule goes with it, so a new service by the same name starts without
+one.
 .TP
 .BI expose " port"
 A quick expose: offer a local port (a dev server), named by its number,

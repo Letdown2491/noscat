@@ -257,7 +257,6 @@ impl From<AccessGroup> for noscat_client::AccessGroup {
     }
 }
 
-/// A member's rule for one group. `Ask` is for Control only.
 /// What the rules refused one member, counted (new in 0.10.0).
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct AccessRefusal {
@@ -309,6 +308,7 @@ impl From<ServiceAccess> for noscat_client::ServiceAccess {
     }
 }
 
+/// A member's rule for one group. `Ask` is for Control only.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessRule {
     Allow,

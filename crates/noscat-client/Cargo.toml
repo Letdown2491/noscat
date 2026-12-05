@@ -23,7 +23,8 @@ serde_json = { workspace = true }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 portable-pty = "0.9"
 # Suggested services (0.10.0): what devices on the network announce
-# (the mDNS crate FIPS already uses, BSD fixes included).
+# (the mDNS crate FIPS already uses; on FreeBSD its socket-pktinfo needs
+# the fix packaging/bsd/patch-crates.sh applies).
 mdns-sd = { package = "nvpn-mdns-sd", version = "0.19.2" }
 
 # Suggested services: listening ports and their programs. Linux reads
