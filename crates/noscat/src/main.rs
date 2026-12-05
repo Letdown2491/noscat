@@ -274,6 +274,18 @@ enum ExposeCommand {
     /// This device's services, with who may use each, then every member's,
     /// with the URL that opens each here.
     List,
+    /// Services this computer listens on that it could share, named by
+    /// program or port, with the command that shares each. Nothing is
+    /// shared until you run it, and no port is contacted.
+    Suggest {
+        /// System services too (ports below 1024, root's, known daemons).
+        #[arg(long)]
+        all: bool,
+        /// Also ask the network what its devices announce (DNS-SD:
+        /// printers, web pages, SSH, file shares), for a few seconds.
+        #[arg(long)]
+        network: bool,
+    },
     /// Let a member use a saved service (its rule becomes chosen devices).
     Allow {
         #[arg(id = "service_name", value_name = "NAME")]
@@ -1008,6 +1020,7 @@ fn main() -> Result<()> {
                     Op::ServiceAdd { name, port, host, tcp, rule: rule.map(str::to_string), allow }
                 }
                 ExposeCommand::List => Op::Services,
+                ExposeCommand::Suggest { all, network } => Op::Suggest { all, network },
                 ExposeCommand::Allow { name, device } => Op::ServiceChoose { name, who: device, allow: true },
                 ExposeCommand::Deny { name, device } => Op::ServiceChoose { name, who: device, allow: false },
                 ExposeCommand::Rule { name, rule } => {

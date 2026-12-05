@@ -114,6 +114,20 @@ This device's services with who may use each, then every member's, with
 the URL that opens each in a browser here (see
 .BR SERVICES ).
 .TP
+.BR "expose suggest " [ \-\-all "] [" \-\-network ]
+Services this computer listens on that it could share, named by program or
+well known port, each with the command that shares it. Nothing is shared
+until that command runs, and no port is contacted: the list comes from the
+system's table of listening sockets. Noscat's own ports, the Docker API and
+debugging ports are left out; services that often have no login, and
+services another user runs, carry a warning.
+.B \-\-all
+adds system services (ports below 1024, root's, known daemons).
+.B \-\-network
+also asks the network for a few seconds what its devices announce
+(DNS\-SD: web pages, printers, SSH, file shares, screens), to offer as a
+service on the network.
+.TP
 .BI "expose allow " "name member"
 Let a member use a saved service; its rule becomes chosen devices.
 .TP

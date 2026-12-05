@@ -77,6 +77,12 @@ pub enum Op {
     Requests,
     /// This device's services, then every member's with its URL.
     Services,
+    /// Services this computer (and with `network`, its network) could
+    /// share.
+    Suggest {
+        all: bool,
+        network: bool,
+    },
     /// Save a service (a name again replaces it), with who may use it:
     /// `everyone`, `chosen` (the `allow` members) or `nobody`; `None` keeps
     /// a saved service's rule and gives a new one everyone.
@@ -514,6 +520,40 @@ pub async fn exec(
             tokio::select! {
                 err = stopped => if let Some(e) = err { return Err(e) },
                 () = stop => { ctx.client.cancel_forward(id); }
+            }
+        }
+        Op::Suggest { all, network } => {
+            let (here, there) = ctx
+                .blocking(move |c| {
+                    let there = if network { c.suggest_network_services(std::time::Duration::from_secs(4)) } else { Vec::new() };
+                    Ok((c.suggest_services(all), there))
+                })
+                .await?;
+            let show = |out: &mpsc::UnboundedSender<Reply>, s: &noscat_client::Suggestion| {
+                let at = s.host.map_or_else(|| s.port.to_string(), |ip| SocketAddr::new(ip, s.port).to_string());
+                let tcp = if s.kind == noscat_client::ServiceKind::Tcp { " --tcp" } else { "" };
+                line(out, format!("  {}: noscat expose add {} {at}{tcp}", s.title, s.name));
+                if let Some(w) = &s.warning {
+                    line(out, format!("    {w}"));
+                }
+            };
+            if here.is_empty() {
+                line(out, if all { "nothing on this computer to suggest" } else { "nothing on this computer to suggest (`--all` adds system services)" });
+            } else {
+                line(out, "on this computer:");
+                for s in &here {
+                    show(out, s);
+                }
+            }
+            if network {
+                if there.is_empty() {
+                    line(out, "no device on the network announced a service");
+                } else {
+                    line(out, "on the network (nobody may use one until you choose devices):");
+                    for s in &there {
+                        show(out, s);
+                    }
+                }
             }
         }
         Op::Services => {
