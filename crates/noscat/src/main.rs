@@ -303,7 +303,7 @@ enum ExposeCommand {
     /// program or port, with the command that shares each. Nothing is
     /// shared until you run it, and no port is contacted.
     Suggest {
-        /// System services too (ports below 1024, root's, known daemons).
+        /// System services too (ports below 1024, system accounts', known daemons).
         #[arg(long)]
         all: bool,
         /// Also ask the network what its devices announce (DNS-SD:
