@@ -234,7 +234,9 @@ fn a_members_web_service_opens_through_the_proxy() {
         viewer.mesh_services().into_iter().find(|m| m.service.name == "site").and_then(|m| m.url).filter(|u| *u != site_url)
     });
     assert_eq!(renamed, format!("http://site.alpha-two.localhost:{proxy}"));
-    assert!(ev.try_iter().any(|e| matches!(e, Event::ServicesChanged)), "a rename is a services change");
+    // A rename is a services change (the event may land just after the
+    // new URL is readable).
+    wait_for("the services change", || ev.try_iter().any(|e| matches!(e, Event::ServicesChanged)).then_some(()));
     let (code, headers, _) = get(proxy, &h, "");
     assert_eq!(code, 308);
     assert!(headers.contains(&format!("location: http://site.alpha-two.localhost:{proxy}/page")), "{headers}");
@@ -637,6 +639,8 @@ fn a_shared_name_fails_over_to_the_next_host_and_stays() {
     assert_eq!(opener.shared_host("photos"), Some(host(&a)));
     // The Host the service gets is the shared name, unchanged.
     assert!(get(port, &at, "").2.ends_with(&format!("host={at}")));
+    // Hosts share the origin, so none may register a service worker.
+    assert_eq!(get(port, &at, "Service-Worker: script\r\n").0, 403);
 
     // The first stops letting the opener in: the next connection goes to
     // the second, and stays there when the first is back.
