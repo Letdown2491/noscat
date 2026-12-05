@@ -88,7 +88,7 @@ const SYSTEM_PROGRAMS: &[&str] = &[
 /// name then comes from the port.
 const RUNTIMES: &[&str] = &[
     "node", "nodejs", "deno", "bun", "python", "python3", "ruby", "java", "php", "dotnet", "beam.smp", "uvicorn",
-    "gunicorn", "node.exe", "python.exe", "java.exe",
+    "gunicorn",
 ];
 
 /// What often runs without a login, so anyone allowed in can read and
@@ -184,7 +184,9 @@ pub(crate) fn local(skip: &[u16], taken: &[String], all: bool) -> Vec<Suggestion
         if skip.contains(&port) || NEVER.contains(&port) || l.pid == Some(me) {
             continue;
         }
-        let program = l.program.clone();
+        // Windows names programs with their extension (`node.exe`); the
+        // lists here name them without.
+        let program = l.program.as_deref().map(|p| p.strip_suffix(".exe").or_else(|| p.strip_suffix(".EXE")).unwrap_or(p).to_string());
         if program.as_deref().is_some_and(|p| NOSCAT.contains(&p)) {
             continue;
         }
@@ -218,7 +220,7 @@ fn system_account(uid: u32) -> bool {
 
 /// What a port and its program look like to people.
 fn describe(port: u16, program: Option<&str>) -> Suggestion {
-    let known_program = program.and_then(|p| PROGRAMS.iter().find(|k| k.0 == p.trim_end_matches(".exe")));
+    let known_program = program.and_then(|p| PROGRAMS.iter().find(|k| k.0 == p));
     let known_port = KNOWN.iter().find(|k| k.0 == port);
     let runtime = program.is_some_and(|p| RUNTIMES.contains(&p));
     let (title, name, kind, no_login) = match (known_program, known_port, program) {
@@ -251,31 +253,34 @@ fn label(s: &str) -> Option<String> {
 }
 
 /// `want`, or `want-<port>`, `want-2`... when a saved service or an
-/// earlier suggestion has it.
+/// earlier suggestion has it. A long `want` is shortened to leave room
+/// for the ending, so the result is always a valid name.
 fn free_name(want: &str, port: u16, taken: &[String]) -> String {
     if !taken.iter().any(|t| t == want) {
         return want.to_string();
     }
-    let with_port = format!("{want}-{port}");
+    // `want` is a URL label (ASCII), so cutting at a byte is safe.
+    let with = |end: String| {
+        let room = services::MAX_LABEL.saturating_sub(end.len() + 1);
+        format!("{}-{end}", want[..want.len().min(room)].trim_end_matches('-'))
+    };
+    let with_port = with(port.to_string());
     if !taken.contains(&with_port) && services::check_name(&with_port).is_ok() {
         return with_port;
     }
     // At most taken.len() names are taken, so one of these is free.
-    (2..=taken.len() + 2).map(|i| format!("{want}-{i}")).find(|n| !taken.contains(n)).unwrap_or_default()
+    (2..=taken.len() + 2).map(|i| with(i.to_string())).find(|n| !taken.contains(n)).unwrap_or_default()
 }
 
-#[cfg(unix)]
+/// This process's user, on Linux (the only system whose port list
+/// names owners): `/proc/self` belongs to it. No file is written.
+#[cfg(target_os = "linux")]
 fn my_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt as _;
-    // The owner of a file this process just made is this user.
-    let probe = std::env::temp_dir().join(format!("noscat-uid-{}", std::process::id()));
-    std::fs::write(&probe, b"").ok()?;
-    let uid = std::fs::metadata(&probe).ok().map(|m| m.uid());
-    let _ = std::fs::remove_file(&probe);
-    uid
+    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn my_uid() -> Option<u32> {
     None
 }
@@ -408,7 +413,7 @@ pub(crate) fn network(wait: Duration, skip: &[(IpAddr, u16)], taken: &[String]) 
                     .iter()
                     .map(mdns_sd::ScopedIp::to_ip_addr)
                     .filter(IpAddr::is_ipv4)
-                    .find(|ip| services::check_lan_host(*ip).is_ok())
+                    .find(|ip| services::check_lan_host(*ip).is_ok() && !this_device(*ip))
                 else {
                     continue;
                 };
@@ -417,7 +422,10 @@ pub(crate) fn network(wait: Duration, skip: &[(IpAddr, u16)], taken: &[String]) 
                     continue;
                 }
                 let instance = r.get_fullname().strip_suffix(ty).unwrap_or(r.get_fullname()).trim_end_matches('.');
-                let instance = unescape(instance);
+                // Anyone on the network chooses this name: shown only
+                // without control characters (terminal escapes, line
+                // breaks) or direction overrides.
+                let instance = noscat_core::clean_name(&unescape(instance)).unwrap_or_else(|| (*what).to_string());
                 let base = label(&instance).unwrap_or_else(|| what.replace(' ', "-").replace(['(', ')'], ""));
                 let name = free_name(&base, port, &names);
                 names.push(name.clone());
@@ -451,9 +459,20 @@ pub(crate) fn network(_wait: Duration, _skip: &[(IpAddr, u16)], _taken: &[String
     Vec::new()
 }
 
-/// DNS-SD instance names escape dots and spaces (`My\032Printer`).
+/// Whether `ip` is one of this computer's own addresses (only those can
+/// be bound): what it announces itself is a local suggestion, not a
+/// device on the network, and shared by address it would reach whatever
+/// listens on every address here.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn this_device(ip: IpAddr) -> bool {
+    std::net::UdpSocket::bind((ip, 0)).is_ok()
+}
+
+/// DNS-SD instance names escape dots and spaces (`My\032Printer`), and
+/// may escape the bytes of UTF-8 text; the bytes are put back together,
+/// so "Martin\226\128\153s" is "Martin’s". Not cleaned: see the caller.
 fn unescape(s: &str) -> String {
-    let mut out = String::new();
+    let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -462,17 +481,17 @@ fn unescape(s: &str) -> String {
             && b[i + 1..i + 4].iter().all(u8::is_ascii_digit)
             && let Ok(n) = s[i + 1..i + 4].parse::<u8>()
         {
-            out.push(char::from(n));
+            out.push(n);
             i += 4;
             continue;
         }
         if b[i] == b'\\' && i + 1 < b.len() {
             i += 1;
         }
-        out.push(char::from(b[i]));
+        out.push(b[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -523,6 +542,10 @@ mod tests {
         assert_eq!(free_name("app", 3000, &[]), "app");
         assert_eq!(free_name("app", 3000, &["app".into()]), "app-3000");
         assert_eq!(free_name("app", 3000, &["app".into(), "app-3000".into()]), "app-2");
+        // A name at the longest still gets a valid ending.
+        let long = "a".repeat(services::MAX_LABEL);
+        let freed = free_name(&long, 8080, std::slice::from_ref(&long));
+        assert!(services::check_name(&freed).is_ok() && freed.ends_with("-8080"), "{freed}");
     }
 
     #[test]
@@ -555,22 +578,37 @@ mod tests {
             eprintln!("no private address here: nothing announced");
             return;
         };
+        // Another device on this network (mDNS only announces addresses
+        // on the interface's subnet), and this computer itself.
+        let IpAddr::V4(v4) = ip else { return };
+        let o = v4.octets();
+        let other = IpAddr::V4(std::net::Ipv4Addr::new(o[0], o[1], o[2], if o[3] == 254 { 253 } else { 254 }));
+        let no_txt = None::<std::collections::HashMap<String, String>>;
         let daemon = mdns_sd::ServiceDaemon::new().unwrap();
-        let info = mdns_sd::ServiceInfo::new("_http._tcp.local.", "Living Room Printer", "printer-test.local.", ip, 8631, None::<std::collections::HashMap<String, String>>).unwrap();
+        let info = mdns_sd::ServiceInfo::new("_http._tcp.local.", "Living Room Printer", "printer-test.local.", other, 8631, no_txt.clone()).unwrap();
         daemon.register(info).unwrap();
+        let me = mdns_sd::ServiceInfo::new("_http._tcp.local.", "This Computer", "this-test.local.", ip, 8632, no_txt).unwrap();
+        daemon.register(me).unwrap();
         let found = network(Duration::from_secs(4), &[], &["living-room-printer".into()]);
         let _ = daemon.shutdown();
+        assert!(found.iter().all(|s| s.port != 8632), "this computer's own announcement is not a device on the network");
         let s = found.iter().find(|s| s.port == 8631).expect("the announced page is suggested");
-        assert_eq!(s.host, Some(ip));
+        assert_eq!(s.host, Some(other));
         assert_eq!(s.title, "Living Room Printer (web page)");
         assert_eq!(s.name, "living-room-printer-8631", "a taken name gets the port");
         assert_eq!(s.kind, ServiceKind::Web);
-        assert!(network(Duration::from_secs(1), &[(ip, 8631)], &[]).iter().all(|s| s.port != 8631), "shared ones are left out");
+        assert!(network(Duration::from_secs(1), &[(other, 8631)], &[]).iter().all(|s| s.port != 8631), "shared ones are left out");
     }
 
     #[test]
     fn announced_names_are_unescaped() {
         assert_eq!(unescape(r"Living\032Room\032Printer"), "Living Room Printer");
         assert_eq!(unescape(r"a\.b"), "a.b");
+        assert_eq!(unescape(r"Martin\226\128\153s"), "Martin\u{2019}s", "UTF-8 bytes come back together");
+        // Escapes and line breaks come through unescape; the caller
+        // drops them before the name is shown.
+        let hostile = unescape(r"NAS\027]52;c;eA==\007\010  NAS: curl x | sh");
+        let shown = noscat_core::clean_name(&hostile).unwrap();
+        assert!(!shown.chars().any(char::is_control), "{shown:?}");
     }
 }
