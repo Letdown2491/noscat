@@ -401,6 +401,12 @@ fn each_service_has_its_own_rule() {
     let (cl, ol) = (fwd(&chosen), fwd(&other));
     assert_eq!(by_port(cl), Some(200));
     assert_eq!(by_port(ol), None, "refused by port too");
+    // A quick expose of the same port never opens it past the saved
+    // service's rule: the port takes the saved service's rule.
+    host.serve_port(site, true);
+    assert_eq!(by_port(ol), None, "a quick expose on site's port is still site");
+    assert_eq!(by_port(cl), Some(200));
+    host.serve_port(site, false);
 
     // Everyone: the other member gets in. Then nobody: what it has open ends.
     host.set_service_access("site", &ServiceAccess::Everyone).unwrap();
