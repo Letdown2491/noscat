@@ -39,15 +39,16 @@ jobs:
             nfpm_arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Version from the tag
         id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install musl-gcc (native; bundled sqlite needs a C compiler)
@@ -87,7 +88,7 @@ jobs:
           ls -la dist/
           dpkg-deb --info dist/noscat_${VERSION}_${{ matrix.nfpm_arch }}.deb | head -20
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-${{ matrix.target }}
           path: dist/*
@@ -105,11 +106,12 @@ jobs:
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Build
@@ -127,7 +129,7 @@ jobs:
           tar -czf dist/noscat-$GITHUB_REF_NAME-${{ matrix.target }}.tar.gz \
               -C staging noscat noscat.1 completions
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-${{ matrix.target }}
           path: dist/*
@@ -137,10 +139,12 @@ jobs:
     name: windows x86_64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
+        with:
+          toolchain: stable
 
       - name: Build
         run: cargo build --release --locked
@@ -153,7 +157,7 @@ jobs:
           Compress-Archive -Path target/release/noscat.exe `
             -DestinationPath dist/noscat-$env:GITHUB_REF_NAME-windows-amd64.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows
           path: dist/*
@@ -163,9 +167,11 @@ jobs:
     name: API compat (cargo semver-checks)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
+        with:
+          toolchain: stable
       - name: Install libdbus and libclang (the FIPS crates link them on glibc)
         run: |
           sudo apt-get update || true # a broken third-party source (packages.microsoft.com, 403) must not stop the job
@@ -174,17 +180,17 @@ jobs:
         # Mechanical backstop for API.md: a signature break must ride a
         # minor bump (0.x rules), never a patch. Checks every workspace
         # crate by default.
-        uses: obi1kenobi/cargo-semver-checks-action@v2
+        uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2
 
   freebsd:
     name: freebsd x86_64
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # No --locked: the patched nvpn-mdns-sd moves socket-pktinfo to 0.4.
       - name: Build and stage in a FreeBSD VM
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1
         with:
           usesh: true
           envs: GITHUB_REF_NAME
@@ -204,7 +210,7 @@ jobs:
             tar -czf dist/noscat-$GITHUB_REF_NAME-x86_64-unknown-freebsd.tar.gz \
                 -C staging noscat noscat.1 completions
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: freebsd-x86_64
           path: dist/*
@@ -217,14 +223,14 @@ jobs:
     # publishes nothing, which is the right shape for a release.
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Version from the tag
         id: ver
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - name: Download the artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
@@ -255,7 +261,7 @@ jobs:
           # All placeholders must be gone; a missed sed means a broken formula.
           ! grep -E '__VERSION__|__SHA256' dist/noscat.rb
           cat dist/noscat.rb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: formula
           path: dist/noscat.rb
@@ -326,7 +332,7 @@ jobs:
           publish_if_missing noscat-ffi
 
       - name: Attach everything to the release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
           generate_release_notes: true
@@ -398,11 +404,11 @@ jobs:
     steps:
       - name: Install git (repo-add ships with pacman)
         run: pacman -Sy --noconfirm git
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: gh-pages
           path: pages
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: linux-*
           path: dist
@@ -438,8 +444,8 @@ jobs:
     needs: release
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: formula
           path: dist
