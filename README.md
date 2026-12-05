@@ -390,7 +390,7 @@ noscat shared list                                          # each name, its hos
 noscat shared remove photos
 ```
 
-The name is kept on this device only. The hosts share no data, so moving to another may need a new sign-in, and what was open on the first drops. Every host you choose can receive the site's login cookies, so choose only hosts you trust with that login.
+The name is kept on this device only. The hosts share no data, so moving to another may need a new sign-in, and what was open on the first drops. Every host you choose can receive the site's login cookies, so choose only hosts you trust with that login. No host may install a service worker there, since it would keep answering after the name moved on, so a web app that needs one to work offline does not get it through a shared name.
 
 Who may connect is the member's services access group (`noscat access`) and the service's own rule (`noscat expose list`).
 The proxy refuses requests from other web sites; other users of the same

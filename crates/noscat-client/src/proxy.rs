@@ -318,6 +318,9 @@ struct Head {
     fetch_site: Option<String>,
     fetch_mode: Option<String>,
     fetch_dest: Option<String>,
+    /// `Service-Worker: script`: the browser fetching a service worker
+    /// to register (or update).
+    service_worker: bool,
     body: Body,
     upgrade: bool,
 }
@@ -392,6 +395,7 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
             "sec-fetch-site" => head.fetch_site = Some(value.to_ascii_lowercase()),
             "sec-fetch-mode" => head.fetch_mode = Some(value.to_ascii_lowercase()),
             "sec-fetch-dest" => head.fetch_dest = Some(value.to_ascii_lowercase()),
+            "service-worker" => head.service_worker = value.eq_ignore_ascii_case("script"),
             "content-length" => {
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err("bad Content-Length");
@@ -576,6 +580,7 @@ async fn requests<R, W>(
     first: Vec<u8>,
     head: Head,
     methods: tokio::sync::mpsc::UnboundedSender<String>,
+    shared: bool,
 ) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
@@ -597,7 +602,7 @@ where
         let Ok(next) = tokio::time::timeout(HEAD_WAIT, read_head(r, MAX_HEAD)).await else { break };
         let Some(next) = next? else { break };
         let parsed = parse_head(&next).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if parsed.host != host || !allowed(&parsed) {
+        if parsed.host != host || !allowed(&parsed) || (shared && parsed.service_worker) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a later request on the connection was refused"));
         }
         (raw, head) = (next, parsed);
@@ -787,7 +792,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         };
         let (up_rd, mut up_wr) = up.into_split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let to_service = requests(&mut rd, &mut up_wr, raw, head, tx);
+        let to_service = requests(&mut rd, &mut up_wr, raw, head, tx, false);
         let to_browser = async {
             responses(&mut BufReader::new(up_rd), &mut wr, rx).await?;
             wr.shutdown().await
@@ -809,7 +814,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         }
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let to_service = requests(&mut rd, &mut send, raw, head, tx);
+    let to_service = requests(&mut rd, &mut send, raw, head, tx, false);
     let to_browser = async {
         responses(&mut BufReader::new(&mut recv), &mut wr, rx).await?;
         wr.shutdown().await
@@ -841,6 +846,18 @@ async fn shared(
         let online = |h: &crate::SharedHost| dir.iter().any(|e| e.npub == h.npub && e.online);
         (s.order(name, online), s.get(name).map_or_else(Vec::new, |s| s.hosts.clone()))
     };
+    // Hosts share the name's origin, so a service worker one of them
+    // registered would keep answering for it after the name moved on
+    // (or the host was taken off the list). None are allowed here.
+    if head.service_worker {
+        return page(
+            &mut wr,
+            403,
+            "No service workers here",
+            &format!("<p>{} is served by several devices in turn, so it cannot register a service worker.</p>", esc(name)),
+        )
+        .await;
+    }
     if order.is_empty() {
         return page(&mut wr, 404, "Unknown shared name", &format!("<p>This device has no shared service called {}.</p>", esc(name)))
             .await;
@@ -884,7 +901,7 @@ async fn shared(
         .await;
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let to_service = requests(&mut rd, &mut send, raw, head, tx);
+    let to_service = requests(&mut rd, &mut send, raw, head, tx, true);
     let to_browser = async {
         responses(&mut BufReader::new(&mut recv), &mut wr, rx).await?;
         wr.shutdown().await
@@ -994,6 +1011,8 @@ mod tests {
         assert!(allowed(&h));
         let h = head("GET /ws HTTP/1.1\r\nHost: a.localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n");
         assert!(h.upgrade);
+        assert!(!h.service_worker);
+        assert!(head("GET /sw.js HTTP/1.1\r\nHost: a.localhost\r\nService-Worker: script\r\n\r\n").service_worker);
         let h = head("POST / HTTP/1.1\r\nHost: a.localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
         assert_eq!(h.body, Body::Chunked);
         assert!(parse_head(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_err());
@@ -1201,13 +1220,13 @@ mod tests {
         let rest = "3\r\nabc\r\n0\r\n\r\nGET /b HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nContent-Length: 2\r\n\r\nhi";
         let mut r = BufReader::new(rest.as_bytes());
         let mut out = Vec::new();
-        requests(&mut r, &mut out, first.as_bytes().to_vec(), head(first), tokio::sync::mpsc::unbounded_channel().0).await.unwrap();
+        requests(&mut r, &mut out, first.as_bytes().to_vec(), head(first), tokio::sync::mpsc::unbounded_channel().0, false).await.unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{first}{rest}"));
 
         let evil = "GET /c HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nOrigin: https://evil.example\r\n\r\n";
         let mut r = BufReader::new(evil.as_bytes());
         let mut out = Vec::new();
-        let err = requests(&mut r, &mut out, first.replace("Transfer-Encoding: chunked\r\n", "").into_bytes(), head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"), tokio::sync::mpsc::unbounded_channel().0)
+        let err = requests(&mut r, &mut out, first.replace("Transfer-Encoding: chunked\r\n", "").into_bytes(), head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"), tokio::sync::mpsc::unbounded_channel().0, false)
             .await
             .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
