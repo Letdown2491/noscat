@@ -5,6 +5,7 @@
 //! entries, whichever is reached first, and never logged elsewhere.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use nostr::prelude::PublicKey;
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,35 @@ pub struct Activity {
     entries: Vec<Refusal>,
     saved_at: u64,
     dirty: bool,
+    /// Each snapshot's number, and the newest one written: a write that
+    /// finishes late never replaces a newer one.
+    generation: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+/// A snapshot of the log to write, away from the lock and off async
+/// workers ([`Saving::write`] blocks on the disk).
+#[derive(Debug)]
+#[must_use = "the log is only saved when this is written"]
+pub struct Saving {
+    path: PathBuf,
+    json: Vec<u8>,
+    generation: u64,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Saving {
+    /// Write the snapshot, unless a newer one was written already.
+    pub fn write(self) {
+        let mut written = self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.generation <= *written {
+            return;
+        }
+        match crate::fsutil::write_secret(&self.path, &self.json) {
+            Ok(()) => *written = self.generation,
+            Err(e) => tracing::warn!(path = %self.path.display(), "cannot save the activity log: {e}"),
+        }
+    }
 }
 
 fn now() -> u64 {
@@ -71,7 +101,7 @@ impl Activity {
             None
         });
         let entries = entries.unwrap_or_default();
-        let mut a = Self { path: Some(path), entries, saved_at: 0, dirty: false };
+        let mut a = Self { path: Some(path), entries, saved_at: 0, dirty: false, generation: 0, written: Arc::default() };
         a.prune(now());
         a
     }
@@ -79,15 +109,16 @@ impl Activity {
     /// A log kept in memory only (tests, a client without a directory).
     #[must_use]
     pub fn in_memory() -> Self {
-        Self { path: None, entries: Vec::new(), saved_at: 0, dirty: false }
+        Self { path: None, entries: Vec::new(), saved_at: 0, dirty: false, generation: 0, written: Arc::default() }
     }
 
-    /// Record a refusal now.
-    pub fn refused(&mut self, peer: &PublicKey, group: Group, service: Option<&str>) {
-        self.refused_at(peer, group, service, now());
+    /// Record a refusal now. When it is time to save, the snapshot comes
+    /// back: write it after letting go of the log's lock.
+    pub fn refused(&mut self, peer: &PublicKey, group: Group, service: Option<&str>) -> Option<Saving> {
+        self.refused_at(peer, group, service, now())
     }
 
-    fn refused_at(&mut self, peer: &PublicKey, group: Group, service: Option<&str>, at: u64) {
+    fn refused_at(&mut self, peer: &PublicKey, group: Group, service: Option<&str>, at: u64) -> Option<Saving> {
         let hex = peer.to_hex();
         let same = |r: &Refusal| r.peer == hex && r.group == group && r.service.as_deref() == service;
         let new = match self.entries.iter().position(same) {
@@ -107,8 +138,9 @@ impl Activity {
         self.prune(at);
         self.dirty = true;
         if new || at.saturating_sub(self.saved_at) >= SAVE_EVERY_SECS {
-            self.save(at);
+            return self.saving(at);
         }
+        None
     }
 
     /// The entries, newest first.
@@ -142,15 +174,18 @@ impl Activity {
     }
 
     fn save(&mut self, at: u64) {
+        if let Some(s) = self.saving(at) {
+            s.write();
+        }
+    }
+
+    fn saving(&mut self, at: u64) -> Option<Saving> {
         self.saved_at = at;
         self.dirty = false;
-        let Some(path) = &self.path else { return };
-        let res = serde_json::to_vec(&self.entries)
-            .map_err(std::io::Error::other)
-            .and_then(|json| crate::fsutil::write_secret(path, &json));
-        if let Err(e) = res {
-            tracing::warn!(path = %path.display(), "cannot save the activity log: {e}");
-        }
+        let path = self.path.clone()?;
+        let json = serde_json::to_vec(&self.entries).ok()?;
+        self.generation += 1;
+        Some(Saving { path, json, generation: self.generation, written: self.written.clone() })
     }
 }
 
@@ -193,14 +228,27 @@ mod tests {
     }
 
     #[test]
+    fn a_late_write_never_replaces_a_newer_one() {
+        let dir = std::env::temp_dir().join(format!("noscat-activity-{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut a = Activity::load(&dir);
+        let older = a.refused(&pk(), Group::Send, None).unwrap();
+        let newer = a.refused(&pk(), Group::Send, None).unwrap();
+        newer.write();
+        older.write();
+        assert_eq!(Activity::load(&dir).refusals().len(), 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn the_log_survives_a_restart_and_can_be_cleared() {
         let dir = std::env::temp_dir().join(format!("noscat-activity-{}", rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
         let x = pk();
         let mut a = Activity::load(&dir);
-        a.refused(&x, Group::Control, None);
-        a.refused(&x, Group::Control, None);
-        assert_eq!(Activity::load(&dir).refusals()[0].count, 1, "a quick repeat waits to be saved");
+        a.refused(&x, Group::Control, None).expect("a new entry is saved at once").write();
+        assert!(a.refused(&x, Group::Control, None).is_none(), "a quick repeat waits to be saved");
+        assert_eq!(Activity::load(&dir).refusals()[0].count, 1);
         a.flush();
         assert_eq!(Activity::load(&dir).refusals()[0].count, 2);
         a.clear();

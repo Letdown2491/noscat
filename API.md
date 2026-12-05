@@ -283,7 +283,7 @@ Peers are bech32 npubs.
 | `JoinRequest` | `peer, name` | A device that scanned this device's QR (or otherwise knows its npub) asks to be invited: prompt, then `invite(peer)`. Only while in a mesh; at most once per request. |
 | `AccessRequest` | `id, peer, group` | A member asks for a group set to ask: prompt (allow once, always allow, deny), then `answer_access(id, ..)` within `ACCESS_ASK_TIMEOUT` (60 s). Only after `set_access_prompts(true)`. |
 | `AccessResolved` | `id, peer, group, outcome` | An asked request ended (answered here, by the CLI, or timed out): close its prompt. |
-| `AccessRefused` | `peer, group, service?` | The rules refused a member something (new in 0.10.0; `service` when a service's rule did): refresh Activity. A new variant, so exhaustive matches need it. |
+| `AccessRefused` | `peer, group, service?` | The rules refused a member something (new in 0.10.0; `service` when a service's rule did): refresh Activity. A member retrying the same thing raises it at most once a second, and once more when that second is up, so the last count is always announced. A new variant, so exhaustive matches need it. |
 | `TerminalWaiting` | `peer` | Viewer: `open_terminal` waits while `peer` asks its user. |
 | `TerminalOpened` | `id, peer` | Host: a member's session started here. Keep a banner up while any is open, with a way to end it. |
 | `TerminalClosed` | `id, peer, secs, error` | Host: a session ended (`error`: the shell could not start). |

@@ -729,6 +729,10 @@ struct Inner {
     access: Mutex<Access>,
     /// What the rules refused, kept for Activity.
     activity: Mutex<noscat_core::activity::Activity>,
+    /// When each refusal last raised [`Event::AccessRefused`], and whether
+    /// a later one is waiting to: a member retrying in a loop raises one
+    /// event a [`REFUSED_EVERY`], not one a try.
+    refused_events: Mutex<HashMap<RefusalKey, (std::time::Instant, bool)>>,
     asks: Mutex<Asks>,
     /// An app answers access prompts; without one, asking means denying.
     prompts: AtomicBool,
@@ -897,6 +901,13 @@ pub fn identity_npub(src: &IdentitySource) -> Result<String, ClientError> {
 
 /// Lock one of the client's shared states; a poisoned lock (a panic while
 /// it was held) is an error to the caller rather than a second panic.
+/// A refusal as [`Event::AccessRefused`] names it: the member, the
+/// group, and the service when one was refused.
+type RefusalKey = (PublicKey, AccessGroup, Option<String>);
+
+/// At most one [`Event::AccessRefused`] this often for the same refusal.
+const REFUSED_EVERY: Duration = Duration::from_secs(1);
+
 fn locked<'a, T>(m: &'a Mutex<T>, what: &str) -> Result<std::sync::MutexGuard<'a, T>, ClientError> {
     m.lock().map_err(|_| ClientError::Mesh(format!("{what} unavailable")))
 }
@@ -1199,14 +1210,14 @@ impl Inner {
                         r = fw.accept(to) => if let Err(e) = r {
                             tracing::debug!(%peer, "forward to {to} ended: {e}");
                         },
-                        Ok(()) = &mut stop => tracing::info!(%peer, "forward to {to} ended: no longer allowed"),
+                        Ok(()) = &mut stop => tracing::debug!(%peer, "forward to {to} ended: no longer allowed"),
                     }
                 } else if let Some(port) = local {
                     tokio::select! {
                         r = fw.accept_loopback(port) => if let Err(e) = r {
                             tracing::debug!(%peer, "forward to local port {port} ended: {e}");
                         },
-                        Ok(()) = &mut stop => tracing::info!(%peer, "forward to local port {port} ended: no longer allowed"),
+                        Ok(()) = &mut stop => tracing::debug!(%peer, "forward to local port {port} ended: no longer allowed"),
                     }
                 } else {
                     fw.refuse().await;
@@ -1269,7 +1280,7 @@ impl Inner {
     /// how long.
     fn log_terminal(&self, what: &str) {
         use std::io::Write as _;
-        tracing::info!("terminal: {what}");
+        tracing::debug!("terminal: {what}");
         let line = format!("{} {what}\n", utc_now());
         let path = self.dir.join("terminal.log");
         let mut opts = std::fs::OpenOptions::new();
@@ -1292,7 +1303,7 @@ impl Inner {
             for (id, e) in m.iter_mut() {
                 if revoked(access.rule(&e.peer, AccessGroup::Control), e.by_rule) {
                     if let Some(tx) = e.end.take() {
-                        tracing::info!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
+                        tracing::debug!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
                         let _ = tx.send(());
                         ended += 1;
                     }
@@ -1347,7 +1358,7 @@ impl Inner {
         match dropped {
             Ok(d) if !d.is_empty() => {
                 for pk in &d {
-                    tracing::info!(peer = %noscat_core::npub(pk), "removed from the mesh: its allow rules are dropped");
+                    tracing::debug!(peer = %noscat_core::npub(pk), "removed from the mesh: its allow rules are dropped");
                 }
                 self.enforce_access();
                 self.refresh_control_offer().await;
@@ -1433,6 +1444,46 @@ impl Inner {
             .collect()
     }
 
+    /// Raise [`Event::AccessRefused`] for a refusal: at once if this one
+    /// has not raised it for [`REFUSED_EVERY`], otherwise once when that
+    /// time is up (so the last count is always announced).
+    fn refused_event(self: &Arc<Self>, key: RefusalKey) {
+        let now = std::time::Instant::now();
+        let wait = {
+            let mut m = self.refused_events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            m.retain(|_, (at, pending)| *pending || now.duration_since(*at) < REFUSED_EVERY);
+            match m.get_mut(&key) {
+                None => {
+                    m.insert(key.clone(), (now, false));
+                    None
+                }
+                Some((_, true)) => return,
+                Some((at, pending)) => {
+                    *pending = true;
+                    Some(REFUSED_EVERY.saturating_sub(now.duration_since(*at)))
+                }
+            }
+        };
+        let event = |key: &RefusalKey| Event::AccessRefused {
+            peer: noscat_core::npub(&key.0),
+            group: key.1,
+            service: key.2.clone(),
+        };
+        match wait {
+            None => self.emit(event(&key)),
+            Some(wait) => {
+                let inner = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    if let Ok(mut m) = inner.refused_events.lock() {
+                        m.insert(key.clone(), (std::time::Instant::now(), false));
+                    }
+                    inner.emit(event(&key));
+                });
+            }
+        }
+    }
+
     /// Whether `peer` may do what `group` covers. Allow and deny rules
     /// answer at once; ask raises [`Event::AccessRequest`], awaits
     /// `waiting` (the protocol tells the opener it waits), and holds the
@@ -1451,10 +1502,11 @@ impl Inner {
             a.record(None, peer, group, outcome);
         };
         let refused = || {
-            if let Ok(mut a) = self.activity.lock() {
-                a.refused(&peer, group, service);
+            let saving = self.activity.lock().ok().and_then(|mut a| a.refused(&peer, group, service));
+            if let Some(saving) = saving {
+                tokio::task::spawn_blocking(move || saving.write());
             }
-            self.emit(Event::AccessRefused { peer: noscat_core::npub(&peer), group, service: service.map(str::to_string) });
+            self.refused_event((peer, group, service.map(str::to_string)));
         };
         match rule {
             AccessRule::Allow => true,
@@ -1717,6 +1769,7 @@ impl Client {
             probe_backoff: Mutex::new(HashMap::new()),
             access: Mutex::new(access),
             activity: Mutex::new(noscat_core::activity::Activity::load(&dir)),
+            refused_events: Mutex::new(HashMap::new()),
             asks: Mutex::new(Asks::default()),
             prompts: AtomicBool::new(false),
             terminals: Mutex::new(HashMap::new()),
@@ -2750,7 +2803,7 @@ impl Client {
                             Ok((_, s, r)) => {
                                 let _ = apps::bridge(tcp, s, r).await;
                             }
-                            Err(e) => tracing::info!(%target, "forward connection failed: {e}"),
+                            Err(e) => tracing::debug!(%target, "forward connection failed: {e}"),
                         }
                     });
                 }

@@ -334,7 +334,7 @@ fn each_service_has_its_own_rule() {
     let mut host = Client::start(cfg(0, "Host")).unwrap();
     let mut chosen = Client::start(cfg(1, "Chosen")).unwrap();
     let mut other = Client::start(cfg(2, "Other")).unwrap();
-    let _events = (host.events().unwrap(), chosen.events().unwrap(), other.events().unwrap());
+    let (host_events, _events) = (host.events().unwrap(), (chosen.events().unwrap(), other.events().unwrap()));
     host.create_mesh("home").unwrap();
     for c in [&chosen, &other] {
         let joiner = {
@@ -371,6 +371,20 @@ fn each_service_has_its_own_rule() {
         host.access_refusals().into_iter().find(|r| r.peer == other.npub() && r.service.as_deref() == Some("site"))
     });
     assert_eq!((refused.group, refused.count), (noscat_client::AccessGroup::Services, 2));
+    // A member retrying in a loop: every try is counted, but the apps
+    // hear of it at most once a second, and the last count is announced.
+    std::thread::sleep(Duration::from_millis(1100));
+    drain(&host_events);
+    for _ in 0..5 {
+        assert_eq!(status(op, &oh), 502);
+    }
+    wait_for("the tries counted", || (host.access_refusals().iter().any(|r| r.peer == other.npub() && r.count == 7)).then_some(()));
+    std::thread::sleep(Duration::from_millis(1500));
+    let heard = host_events
+        .try_iter()
+        .filter(|e| matches!(e, Event::AccessRefused { peer, .. } if peer == other.npub()))
+        .count();
+    assert!((1..=3).contains(&heard), "5 quick refusals raised {heard} events");
 
     // By port (an older member's way): the same rule.
     let fwd = |c: &Client| {
