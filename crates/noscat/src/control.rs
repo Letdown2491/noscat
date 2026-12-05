@@ -551,7 +551,7 @@ pub async fn exec(
                 .await?;
             match url {
                 Some(u) => line(out, format!("{name} opens at {u}")),
-                None => line(out, format!("{name} saved; it opens at http://{name}.shared.localhost:7080 while `noscat up` runs")),
+                None => line(out, format!("{name} saved; it opens at {name}.shared.localhost, on the services proxy's port, while `noscat up` runs")),
             }
             line(out, "every host it uses can receive the site's login cookies");
         }

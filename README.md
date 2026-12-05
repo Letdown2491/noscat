@@ -327,6 +327,8 @@ noscat expose list                         # this device's with who may use each
 noscat expose remove db
 ```
 
+Removing a service, or saving it again with a new port or address, ends what members have open on it.
+
 Each saved service also has a rule of its own: everyone, chosen devices or nobody. A member needs both that and the `services` group (`noscat access`). Without a flag a service is for everyone, as before 0.10.0:
 
 ```
@@ -359,7 +361,7 @@ noscat expose suggest --network            # also what devices on the network an
 
 Suggestions read the system's own list of listening ports and never contact a port. Noscat's own ports, admin APIs (Docker, Caddy) and debugging ports are never suggested, and services that often have no login (Redis, MongoDB, Ollama and similar) carry a warning.
 
-The address must be a private IP address on this network (`10.x`, `172.16` to `172.31`, `192.168.x`, `169.254.x`, or IPv6 `fc00::/7`), never a hostname, so a change in DNS cannot send members somewhere else. Without a flag nobody may use it until you choose devices. Reserve the device's address on your router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it. Members see such a service without its address, and open it by name; members on Noscat before 0.10.0 do not see it.
+The address must be a private IP address on this network (`10.x`, `172.16` to `172.31`, `192.168.x`, `169.254.x`, or IPv6 `fc00::/7`), never a hostname, so a change in DNS cannot send members somewhere else, and never the cloud metadata address `169.254.169.254`. Without a flag nobody may use it until you choose devices, and the same goes for a service on this device you turn into one on the network. Reserve the device's address on your router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it. Members see such a service without its address, and open it by name; members on Noscat before 0.10.0 do not see it.
 
 On another member running `noscat up`, open
 `http://grafana.home-server.localhost:7080` (`http://localhost:7080` lists
