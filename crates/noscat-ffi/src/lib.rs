@@ -199,6 +199,26 @@ impl From<AccessGroup> for noscat_client::AccessGroup {
 }
 
 /// A member's rule for one group. `Ask` is for Control only.
+/// What the rules refused one member, counted (new in 0.10.0).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct AccessRefusal {
+    pub peer: String,
+    pub group: AccessGroup,
+    pub service: Option<String>,
+    pub count: u32,
+    pub last_secs_ago: u64,
+}
+
+/// A forward or incoming file a member has open here (new in 0.10.0).
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct OpenStream {
+    pub id: u64,
+    pub peer: String,
+    pub group: AccessGroup,
+    pub service: Option<String>,
+    pub secs: u64,
+}
+
 /// Who may use one saved service, among the members the services group
 /// allows (new in 0.10.0).
 #[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
@@ -376,6 +396,10 @@ pub enum Event {
     AccessRequest { id: u64, peer: String, group: AccessGroup },
     /// An asked request ended: close its prompt.
     AccessResolved { id: u64, peer: String, group: AccessGroup, outcome: AccessOutcome },
+    /// The rules refused a member something; `service` names the saved
+    /// service when a services rule did (new in 0.10.0). Read
+    /// `accessRefusals()` again.
+    AccessRefused { peer: String, group: AccessGroup, service: Option<String> },
     /// `openTerminal` waits while the member asks its user.
     TerminalWaiting { peer: String },
     /// Host: a member's terminal session started here.
@@ -428,6 +452,7 @@ fn event(ev: noscat_client::Event) -> Option<Event> {
         E::AccessResolved { id, peer, group, outcome } => {
             Event::AccessResolved { id, peer, group: group.into(), outcome: outcome.into() }
         }
+        E::AccessRefused { peer, group, service } => Event::AccessRefused { peer, group: group.into(), service },
         E::TerminalWaiting { peer } => Event::TerminalWaiting { peer },
         E::TerminalOpened { id, peer } => Event::TerminalOpened { id, peer },
         E::TerminalClosed { id, peer, secs, error } => Event::TerminalClosed { id, peer, secs, error },
@@ -909,6 +934,43 @@ impl NoscatClient {
     /// default). Saved at once.
     pub fn set_access(&self, npub: Option<String>, group: AccessGroup, rule: Option<AccessRule>) -> Result<(), NoscatError> {
         self.client.set_access(npub.as_deref(), group.into(), rule.map(Into::into)).map_err(NoscatError::fail)
+    }
+
+    /// What the rules refused, newest first, one entry per member and what
+    /// it asked for; kept 7 days or 200 entries (new in 0.10.0).
+    pub fn access_refusals(&self) -> Vec<AccessRefusal> {
+        self.client
+            .access_refusals()
+            .into_iter()
+            .map(|r| AccessRefusal {
+                peer: r.peer,
+                group: r.group.into(),
+                service: r.service,
+                count: r.count,
+                last_secs_ago: r.last_secs_ago,
+            })
+            .collect()
+    }
+
+    /// Forget the refusals (new in 0.10.0).
+    pub fn clear_access_refusals(&self) {
+        self.client.clear_access_refusals();
+    }
+
+    /// Forwards and incoming files members have open here, oldest first
+    /// (new in 0.10.0). Terminal sessions are `terminalSessions()`.
+    pub fn open_streams(&self) -> Vec<OpenStream> {
+        self.client
+            .open_streams()
+            .into_iter()
+            .map(|o| OpenStream { id: o.id, peer: o.peer, group: o.group.into(), service: o.service, secs: o.secs })
+            .collect()
+    }
+
+    /// End one of `openStreams()`; false when it is no longer open (new in
+    /// 0.10.0).
+    pub fn disconnect(&self, id: u64) -> bool {
+        self.client.disconnect(id)
     }
 
     /// Whether a member is blocked (new in 0.10.0).
