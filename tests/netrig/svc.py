@@ -11,6 +11,10 @@
                               (and Origin); prints "<status> <body>", or
                               "<status> location=<url>" for a redirect
   svc.py ws <port> <host>     upgrade, then echo a message; prints "ws ok"
+  svc.py hold <port> <host>   upgrade, echo once and print "open", then
+                              keep the connection and print "closed" when
+                              the other end ends it (or "still open" after
+                              90 s)
 """
 import socket
 import socketserver
@@ -102,6 +106,21 @@ def main():
         s.sendall(b"ping through the mesh")
         got = f.read(len(b"ping through the mesh"))
         print("ws ok" if got == b"ping through the mesh" else f"ws failed: {got!r}")
+    elif mode == "hold":
+        s.sendall(f"GET /ws HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n".encode())
+        code, _, _ = read_response(f)
+        s.sendall(b"hello")
+        if code != "101" or f.read(5) != b"hello":
+            print(f"hold failed: {code}")
+            sys.exit(1)
+        print("open", flush=True)
+        s.settimeout(90)
+        try:
+            print("closed" if s.recv(1) == b"" else "data")
+        except socket.timeout:
+            print("still open")
+        except OSError:
+            print("closed")
 
 
 if __name__ == "__main__":

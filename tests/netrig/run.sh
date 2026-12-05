@@ -26,6 +26,15 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
   -v "$ROOT:/work:Z" -w /work localhost/noscat-netrig \
   cargo build -q --release -p noscat
 
+# The services scenario runs one device on the previous release.
+OLD_SRC=$(mktemp -d)
+git -C "$ROOT" archive v0.9.0 | tar -x -C "$OLD_SRC"
+podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
+  -v noscat-netrig-old:/target:Z -e CARGO_TARGET_DIR=/target \
+  -v "$OLD_SRC:/work:Z" -w /work localhost/noscat-netrig \
+  cargo build -q --release -p noscat || { rm -rf "$OLD_SRC"; echo "netrig: building 0.9.0 failed"; exit 1; }
+rm -rf "$OLD_SRC"
+
 scenario() {
   keep=""
   [ -n "${KEEP_LOGS:-}" ] && { mkdir -p "$KEEP_LOGS"; keep="-v $KEEP_LOGS:/keep:Z"; }
@@ -35,7 +44,7 @@ scenario() {
     -e A_CLOCK="${A_CLOCK:-}" -e B_CLOCK="${B_CLOCK:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
     -e IDLE_SECS="${IDLE_SECS:-}" -e IDLE_WARMUP="${IDLE_WARMUP:-}" -e IDLE_MAX_PPS="${IDLE_MAX_PPS:-}" -e IDLE_MAX_BPS="${IDLE_MAX_BPS:-}" \
-    -v noscat-netrig-target:/target:ro \
+    -v noscat-netrig-target:/target:ro -v noscat-netrig-old:/old-target:ro \
     -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'if [ "$1" = island ]; then shift; exec sh /rig/island.sh "$@"; fi; exec sh /rig/rig.sh "$@"' rig "$@"
 }
 

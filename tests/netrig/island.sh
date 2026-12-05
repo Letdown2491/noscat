@@ -28,11 +28,18 @@
 #           redirect from the old one. Then a LAN service: L, a device on a
 #           private network only A reaches, offered by A by its address;
 #           B gets it by name once A chooses B, and never reaches L itself.
+#           Then O, a device on 0.9.0 (OLD): B opens O's service by name
+#           (falling back to its port), O reaches A's service by port under
+#           its rule. A rule change ends a connection B holds open. Last,
+#           C serves the same site as A: B's shared name opens A's, moves
+#           to C when A is cut off, and stays with C once A is back.
 #
 # env: DUMP=<a|b|c|d|e> (print that device's log at the end), RUST_LOG
 set -eu
 MODE=${1:?usage: island.sh linear|fork|services}
 NOSCAT=${NOSCAT:-/target/release/noscat}
+# The device on the previous release (services mode), built by run.sh.
+OLD=${OLD:-/old-target/release/noscat}
 RELAY=${RELAY:-/target/release/netrig-relay}
 ns() { n=$1; shift; nsenter --net=/run/netns/"$n" "$@"; }
 # Helpers name their variables _x: sh has no locals, and the callers loop
@@ -52,7 +59,7 @@ link_wan() { # ns ip
   ns "$1" ip link set lo up
 }
 ip_of() { case $1 in r1) echo 37.120.10.21 ;; r2) echo 37.120.10.22 ;; a) echo 37.120.10.31 ;; b) echo 37.120.10.32 ;;
-  c) echo 37.120.10.33 ;; d) echo 37.120.10.34 ;; e) echo 37.120.10.35 ;; esac; }
+  c) echo 37.120.10.33 ;; d) echo 37.120.10.34 ;; e) echo 37.120.10.35 ;; o) echo 37.120.10.36 ;; esac; }
 
 mkdir -p /logs && rm -f /logs/*
 RELAYS="r1"
@@ -66,10 +73,10 @@ for r in $RELAYS; do
 done
 DEVICES="a b c d"
 [ "$MODE" = linear ] && DEVICES="a b c d e"
-[ "$MODE" = services ] && DEVICES="a b"
+[ "$MODE" = services ] && DEVICES="a b c o"
 [ "$MODE" = idle ] && DEVICES="a b c"
 
-cli() { _c=$1; shift; asme "$_c" "$NOSCAT" --dir "/tmp/dev-$_c" $RELAY_ARGS "$@"; }
+cli() { _c=$1; shift; _bin=$NOSCAT; [ "$_c" = o ] && _bin=$OLD; asme "$_c" "$_bin" --dir "/tmp/dev-$_c" $RELAY_ARGS "$@"; }
 npub() { cat "/tmp/npub-$1"; }
 for d in $DEVICES; do
   link_wan "$d" "$(ip_of "$d")"
@@ -131,7 +138,7 @@ for d in $JOINERS; do join_via "$d" a; done
 sleep 3
 for d in $JOINERS; do cli a mesh invite "$(npub "$d")" > /dev/null || fail "invite $d"; done
 if [ "$MODE" = services ]; then
-  for d in a b; do until_ok 90 "$d lists two members" members_are "$d" a b; done
+  for d in a b c o; do until_ok 90 "$d lists four members" members_are "$d" a b c o; done
 elif [ "$MODE" = idle ]; then
   for d in a b c; do until_ok 90 "$d lists three members" members_are "$d" a b c; done
 else
@@ -218,6 +225,44 @@ services)
   until_ok 30 "b opens the LAN service by name" svc_says b "200 printer /x" get 7080 printer.alpha-two.localhost:7080
   ns b timeout 5 python3 -c "import socket; socket.create_connection(('192.168.50.10', 8080), 3)" 2> /dev/null && fail "b reaches L directly"
   echo "ok: b never reaches L itself"
+
+  echo "=== a device on 0.9.0: O offers legacy on 8002 and forwards to A's site by port"
+  "$OLD" --version | grep -q " 0\.9\." || fail "O is not on 0.9: $("$OLD" --version)"
+  svc o serve 8002 legacy > /logs/svc-legacy.log 2>&1 &
+  sleep 1
+  cli o expose add legacy 8002 > /dev/null || fail "expose add on O"
+  until_ok 60 "b opens O's service by name (by its port underneath)" svc_says b "200 legacy /x" get 7080 legacy.o.localhost:7080
+  cli o forward "$(npub a)" --port 9100 --remote-port 8000 > /logs/o-forward.log 2>&1 &
+  until_ok 30 "o reaches a's site by port" svc_says o "200 site /x" get 9100 site.alpha-two.localhost:7080
+  cli a expose rule site chosen > /dev/null || fail "expose rule chosen"
+  cli a expose allow site "$(npub b)" > /dev/null || fail "expose allow site"
+  sleep 2
+  svc_says o "200" get 9100 x && fail "o got past site's rule by port"
+  svc_says b "200 site" get 7080 site.alpha-two.localhost:7080 || fail "b lost site when it was chosen"
+  echo "ok: by port, an old device gets the same rule"
+  cli a expose rule site everyone > /dev/null || fail "expose rule everyone"
+
+  echo "=== a rule change ends a connection B holds open"
+  svc b hold 7080 site.alpha-two.localhost:7080 > /logs/hold.log 2>&1 &
+  until_ok 30 "b holds a connection to site" grep -q "^open" /logs/hold.log
+  cli a expose rule site nobody > /dev/null || fail "expose rule nobody"
+  until_ok 30 "the held connection ends" grep -q "^closed" /logs/hold.log
+  cli a expose rule site everyone > /dev/null
+
+  echo "=== backup hosts: B's shared name opens A's site, then C's when A is cut off"
+  svc c serve 8000 backup > /logs/svc-backup.log 2>&1 &
+  sleep 1
+  cli c expose add site 8000 > /dev/null || fail "expose add on C"
+  cli b shared add photos "site@$(npub a)" "site@$(npub c)" > /logs/b-shared.log 2>&1 || fail "shared add: $(cat /logs/b-shared.log)"
+  until_ok 60 "b's shared name opens a's site" svc_says b "200 site /x host=photos.shared.localhost:7080" get 7080 photos.shared.localhost:7080
+  isolate a "$(ip_of b)"
+  isolate b "$(ip_of a)"
+  until_ok 90 "b's shared name moves to c" svc_says b "200 backup /x" get 7080 photos.shared.localhost:7080
+  cli b shared list 2>&1 | grep -q "2. site on c (serving)" || fail "shared list does not show c serving: $(cli b shared list 2>&1)"
+  heal
+  until_ok 120 "b reaches a again" connected_to b a
+  svc_says b "200 backup /x" get 7080 photos.shared.localhost:7080 || fail "the shared name left c once a was back"
+  echo "ok: it stays with c"
   ;;
 linear)
   echo "=== island with no relay: C, D cut off; A adds E and removes D; heal"
