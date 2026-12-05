@@ -2308,10 +2308,11 @@ impl Client {
     /// Services this computer could share (0.10.0): the TCP ports it
     /// listens on, on loopback or every address, named by program or
     /// well-known port, without those already shared, Noscat's own, the
-    /// Docker API and debugging ports. `all` adds system services (ports
-    /// below 1024, root's, known daemons). Nothing is sent anywhere and no
-    /// port is probed; keep the list out of logs. Blocking (it reads the
-    /// system's socket tables); empty on a phone.
+    /// Docker and Caddy admin APIs and debugging ports. `all` adds system
+    /// services (ports below 1024, system accounts' such as root's, known
+    /// daemons). Nothing is sent anywhere and no port is probed; keep the
+    /// list out of logs. Blocking (it reads the system's socket tables);
+    /// empty on a phone.
     #[must_use]
     pub fn suggest_services(&self, all: bool) -> Vec<Suggestion> {
         let saved = self.services();

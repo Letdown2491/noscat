@@ -34,16 +34,18 @@ pub struct Suggestion {
     pub kind: ServiceKind,
     /// Why to think twice before sharing it, if there is a reason.
     pub warning: Option<String>,
-    /// Part of the system (a port below 1024, root's, a known daemon):
+    /// Part of the system (a port below 1024, a system account's such as
+    /// root's, a known daemon):
     /// listed only when everything is asked for.
     pub system: bool,
     /// Another user of this computer runs it (Linux only).
     pub other_user: bool,
 }
 
-/// Ports never suggested: the Docker API, and debugging ports, which
-/// hand over the program that opened them.
+/// Ports never suggested: admin APIs (Docker, Caddy), and debugging
+/// ports, which hand over the program that opened them.
 const NEVER: &[u16] = &[
+    2019, // Caddy's admin API
     2375, 2376, // Docker API
     5005, // Java debugger (JDWP)
     5037, // adb
@@ -188,7 +190,7 @@ pub(crate) fn local(skip: &[u16], taken: &[String], all: bool) -> Vec<Suggestion
         }
         let other_user = matches!((l.uid, my_uid), (Some(u), Some(m)) if u != m && u != 0);
         let system = port < 1024
-            || (l.uid == Some(0) && my_uid != Some(0))
+            || l.uid.is_some_and(|u| system_account(u) && Some(u) != my_uid)
             || program.as_deref().is_some_and(|p| SYSTEM_PROGRAMS.contains(&p));
         if system && !all {
             continue;
@@ -205,6 +207,13 @@ pub(crate) fn local(skip: &[u16], taken: &[String], all: bool) -> Vec<Suggestion
         out.push(s);
     }
     out
+}
+
+/// A system account rather than a person: root and the accounts below
+/// 1000 that daemons run as (Debian's and Fedora's split; macOS and the
+/// BSDs report no owner here).
+fn system_account(uid: u32) -> bool {
+    uid < 1000
 }
 
 /// What a port and its program look like to people.
@@ -500,6 +509,13 @@ mod tests {
         assert_eq!(describe(4445, None).title, "Unknown service on port 4445");
         assert!(describe(6379, Some("redis-server")).warning.is_some(), "Redis often has no login");
         assert!(describe(11434, None).warning.is_some(), "neither does Ollama");
+    }
+
+    #[test]
+    fn system_accounts_are_not_people() {
+        assert!(system_account(0) && system_account(108), "root and daemons");
+        assert!(!system_account(1000), "the first person");
+        assert!(NEVER.contains(&2019), "Caddy's admin API");
     }
 
     #[test]
