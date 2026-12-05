@@ -421,6 +421,27 @@ fn each_service_has_its_own_rule() {
     host.set_blocked(chosen.npub(), false).unwrap();
     assert_eq!(status(cp, &ch), 200);
 
+    // Removing a service ends what is open on it, though its rule (which
+    // would have ended it) goes too; so does pointing it somewhere else.
+    // (Until the service is announced again, a member's proxy answers 502.)
+    let held = || {
+        wait_for("a held connection", || {
+            let mut open = TcpStream::connect(("127.0.0.1", cp)).unwrap();
+            open.set_read_timeout(Some(T)).unwrap();
+            let (code, _, _) = request(&mut open, &format!("GET /a HTTP/1.1\r\nHost: {ch}\r\n\r\n"))?;
+            (code == 200).then_some(open)
+        })
+    };
+    let mut open = held();
+    assert!(host.remove_service("site").unwrap());
+    assert!(request(&mut open, &format!("GET /b HTTP/1.1\r\nHost: {ch}\r\n\r\n")).is_none(), "removing ends what is open");
+    host.add_service(Service::local("site", site, ServiceKind::Web)).unwrap();
+    let mut open = held();
+    let elsewhere = http_server("elsewhere");
+    host.add_service(Service::local("site", elsewhere, ServiceKind::Web)).unwrap();
+    assert!(request(&mut open, &format!("GET /b HTTP/1.1\r\nHost: {ch}\r\n\r\n")).is_none(), "a new target ends what is open");
+    host.add_service(Service::local("site", site, ServiceKind::Web)).unwrap();
+
     // A removed service's rule goes with it: the name reused starts fresh.
     host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
     assert!(host.remove_service("site").unwrap());
@@ -496,6 +517,10 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
         return;
     };
     let printer = http_server_on(TcpListener::bind((ip, 0)).unwrap(), "printer");
+    // A service on this device, for everyone, turned into a LAN service:
+    // the rule for a local port does not carry over.
+    host.add_service(Service::local("printer", printer, ServiceKind::Web)).unwrap();
+    assert_eq!(host.service_access("printer").unwrap(), ServiceAccess::Everyone);
     host.add_service(Service { host: Some(ip), ..Service::local("printer", printer, ServiceKind::Web) }).unwrap();
     assert_eq!(host.service_access("printer").unwrap(), ServiceAccess::Chosen(vec![]), "nobody until chosen");
     assert_eq!(host.services()[0].host, Some(ip));
@@ -508,7 +533,7 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
     assert_eq!(own, format!("http://{}", SocketAddr::new(ip, printer)), "opened on the network here");
 
     // Members see it without its address or port.
-    let seen = wait_for("the LAN service", || member.mesh_services().into_iter().find(|m| m.service.name == "printer"));
+    let seen = wait_for("the LAN service", || member.mesh_services().into_iter().find(|m| m.service.name == "printer" && m.service.on_lan()));
     assert_eq!((seen.service.port, seen.service.host), (0, None));
     assert!(seen.service.on_lan());
 

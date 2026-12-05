@@ -1305,6 +1305,20 @@ impl Inner {
         ended
     }
 
+    /// End every connection held open on the saved service `name` (it was
+    /// removed, or now leads somewhere else).
+    fn end_service(&self, name: &str) -> usize {
+        let mut ended = 0;
+        let mut m = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for a in m.values_mut().filter(|a| a.service.as_deref() == Some(name)) {
+            if let Some(tx) = a.stop.take() {
+                let _ = tx.send(());
+                ended += 1;
+            }
+        }
+        ended
+    }
+
     /// After a roster change: members that are gone lose their allow rules
     /// (they keep their blocks), and what they still have open ends. A
     /// readmitted member never leaves the roster (one commit removes its
@@ -2364,7 +2378,12 @@ impl Client {
     pub fn add_service_with(&self, service: Service, access: Option<&ServiceAccess>) -> Result<(), ClientError> {
         noscat_core::services::check_name(&service.name).map_err(ClientError::Invalid)?;
         let rule = access.map(ServiceAccess::to_core).transpose()?;
-        let existed = self.services().iter().any(|s| s.name == service.name);
+        let old = self.services().into_iter().find(|s| s.name == service.name);
+        let existed = old.is_some();
+        // A service that now leads somewhere else ends what was open on
+        // the old target.
+        let moved = old.as_ref().is_some_and(|o| o.port != service.port || o.host != service.host);
+        let was_lan = old.as_ref().is_some_and(|o| o.host.is_some());
         let name = service.name.clone();
         if service.port == 0 {
             return Err(ClientError::Invalid("port 0 cannot be a service".into()));
@@ -2394,9 +2413,11 @@ impl Client {
                 let mut a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
                 match &rule {
                     Some(r) => a.set_service_rule(&name, r.clone())?,
-                    // A new LAN service is for nobody until devices are
-                    // chosen: it reaches past this device.
-                    None if !existed && lan => {
+                    // A LAN service is for nobody until devices are
+                    // chosen: it reaches past this device. That holds for
+                    // a service on this device turned into one too, which
+                    // must not keep a rule meant for a local port.
+                    None if lan && !was_lan => {
                         a.set_service_rule(&name, noscat_core::access::ServiceRule::Chosen { devices: std::collections::BTreeSet::default() })?;
                     }
                     // A new service never inherits a rule left by an old one.
@@ -2406,6 +2427,9 @@ impl Client {
             }
             noscat_core::services::save(&self.inner.dir, &next)?;
             *v = next;
+        }
+        if moved {
+            self.inner.end_service(&name);
         }
         self.inner.enforce_access();
         self.inner.rt().block_on(self.inner.announce_services());
@@ -2436,6 +2460,9 @@ impl Client {
             }
         };
         if removed {
+            // Its rule is gone, so it would read as everyone: end what
+            // members hold open on it by name instead.
+            self.inner.end_service(name);
             self.inner.rt().block_on(self.inner.announce_services());
         }
         Ok(removed)
