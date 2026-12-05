@@ -73,7 +73,7 @@ Decisions: Linux reads `/proc/net/tcp` and `/proc/net/tcp6` itself, which lists 
 - [x] A service name not tied to one device (for example `<service>.shared.localhost:7080`; reserve the label, and handle a device already using it), served by members this device chooses, in order. The same name on another member never adds it.
 - [x] Stay with one host until it cannot connect; then open connections drop and a new sign-in may be needed. Never resend a request the first host may have received. No data sync between hosts.
 - [x] Docs: every chosen host can receive that site's login cookies, so choose only hosts trusted with that login.
-- [ ] The apps: a shared name made from a service several members offer, with its hosts in order.
+- [x] The apps: a shared name made from a service several members offer, with its hosts in order (the Services page on the desktop, the Services tab on Android).
 
 Decisions (2026-12-04): the name is `<name>.shared.localhost`, kept on the opening device only (`shared-services.json`) and never announced; `noscat shared add NAME SERVICE@DEVICE...`, `list` and `remove`. Hosts are web services only: a TCP forward with backup hosts can come later. The proxy tries the host it is with first, then the others in order, online ones before offline ones, and stays with whichever answers, even once an earlier one is back; each host but the last gets 10 seconds. A failure is anything that stops the service opening (unreachable, refused by its rules, not offered), all before the browser's request is sent. Which host serves a name is not saved: a restart starts at the first. A member whose name gives the label `shared` is tagged, like a clash, even one that held it before.
 
