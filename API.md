@@ -99,7 +99,7 @@ input), `parse_pairing_relays(&str)` and `pairing_uri(npub, relays)` (a
 private mesh's relay hints in a pairing URI), `DEFAULT_RELAYS` / `default_relays()`, `MAX_INCOMING_BYTES`
 (64 GiB) and `DEFAULT_LISTEN_PORT` (41641, used when reachable). New in
 0.8.0: `Service { name, port, kind }`, `ServiceKind { Web, Tcp }` and
-`DEFAULT_PROXY_PORT` (7080).
+`DEFAULT_PROXY_PORT` (7080). From 0.10.0 `Service` also has `host: Option<IpAddr>` (a LAN service, see `add_service`), so a struct literal needs it: `Service::local(name, port, kind)` builds a service on the device itself, and `on_lan()` says a member's service is opened by name only.
 
 `Client::start(config) -> Result<Client, ClientError>` starts the device
 right away (relay connections, key package, data plane). It blocks for a
@@ -211,8 +211,9 @@ Sending:
 | `cancel_transfer(target, path)` | `bool` | The receiver keeps its partial for a resume. |
 | `send_chat(target, text)` / `send_clipboard(target, text)` | `()` | Delivery is `ChatDelivered` or `ChatFailed`. Text up to 64 KiB. A send that fails on an existing connection is tried once more on a fresh one. Never resent automatically after `ChatFailed` (the member may have it already); apps offer a manual retry. |
 | `forward(target, local)` | `u64` | Listen on `local`; each TCP connection goes to the member's default service. |
-| `forward_port(target, local, remote_port)` | `u64` | Same, to a port the member serves (one of its services, or a quick expose). How the apps reach a member's TCP service. |
-| `list_forwards()` / `cancel_forward(id)` | `Vec<ForwardInfo>` / `bool` | `ForwardInfo { id, target, local, remote_port }` (`remote_port` 0 = default service). `cancel_forward` is confirmed by `ForwardStopped`; since 0.8.0 it also closes the connections running through the forward (before, they ran on until either end closed). |
+| `forward_port(target, local, remote_port)` | `u64` | Same, to a port the member serves (one of its services, or a quick expose). |
+| `forward_service(target, local, &service)` | `u64` | Same, to one of the member's services from `mesh_services()`, opened by name (new in 0.10.0); by its port with a member too old to open by name. How the apps reach a member's TCP service: the only way to reach a LAN service, which has no port. |
+| `list_forwards()` / `cancel_forward(id)` | `Vec<ForwardInfo>` / `bool` | `ForwardInfo { id, target, local, remote_port, service }` (`remote_port` 0 = default service, or a service by name; `service`, new in 0.10.0, the name `forward_service` opens). `cancel_forward` is confirmed by `ForwardStopped`; since 0.8.0 it also closes the connections running through the forward (before, they ran on until either end closed). |
 
 Services (new in 0.8.0, #21). A service is a port on this device's
 loopback with a name; members see it in this device's adverts and reach
@@ -224,12 +225,12 @@ services to this machine's browsers at `*.localhost` URLs.
 | Method | Returns | Contract |
 |---|---|---|
 | `services()` | `Vec<Service>` | This device's saved services (`services.json` in the state directory, sealed like the rest), in the order added. |
-| `add_service(service)` | `()` | Save and announce (the advert goes out now). The same name again replaces it. `ClientError::Invalid` with a message for people: a name that is not a DNS label (lowercase letters, digits, `-`, at most 63) or is only digits (those name quick exposes), port 0, a port another saved service has, more than 32. |
-| `add_service_with(service, access?)` | `()` | `add_service` with who may use it (new in 0.10.0). `None` keeps a saved service's rule and gives a new one none (everyone). The rule is saved before the service is announced, so it is never open wider than asked. The apps' share dialog passes `Chosen`. |
+| `add_service(service)` | `()` | Save and announce (the advert goes out now). The same name again replaces it. `ClientError::Invalid` with a message for people: a name that is not a DNS label (lowercase letters, digits, `-`, at most 63) or is only digits (those name quick exposes), port 0, a port another saved service has, more than 32. From 0.10.0, `host: Some(ip)` offers a device on this device's network instead (a printer at `192.168.1.50:80`): a private address only (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, IPv6 `fc00::/7`; never loopback, a public address or a hostname), refused with a message otherwise. Members see it without its address or port (`port` 0) and open it by name only; this device bridges each connection to the address, and the LAN device sees this device's address, not the member's, so the rules here are its only check. |
+| `add_service_with(service, access?)` | `()` | `add_service` with who may use it (new in 0.10.0). `None` keeps a saved service's rule and gives a new one none (everyone), except a new LAN service, which starts at `Chosen` with nobody chosen. The rule is saved before the service is announced, so it is never open wider than asked. The apps' share dialog passes `Chosen`. |
 | `remove_service(name)` | `bool` | `false` when there was none by that name. Its rule goes with it, so a later service by that name starts without one. |
 | `service_access(name)` | `ServiceAccess` | Who may use a saved service (new in 0.10.0); `ClientError::Invalid` for a name that is not one. |
 | `set_service_access(name, access)` | `()` | Set it (new in 0.10.0). Saved at once; what a member it no longer lets in has open on the service ends, as with `set_access`. |
-| `mesh_services()` | `Vec<MeshService>` | Every member's services, this device's included, members in roster order: `npub, member_name, this_device, online, service, url`. `url`: `http://<service>.<device>.localhost:<proxy port>` (a quick expose's name is its number); for this device's own `http://localhost:<port>`; `None` for a TCP service (use `forward_port`) and while the proxy is not running. `<device>` is the member's name made a URL label (`Pixel 9a` is `pixel-9a`). When two members' names give the same label, each gets a dash and four npub characters after it, except a member that held the label before (so a later name never takes a member's URL and its browser origin); the npub always works too. The proxy passes a request from the service's own origin, from no page (an app's HTTP client sends no `Origin`), or a link followed from a `*.localhost` page, and refuses other origins and any `Host` not under `localhost`. Read it again on `ServicesChanged`. An offline member's services stay listed: show them as offline. |
+| `mesh_services()` | `Vec<MeshService>` | Every member's services, this device's included, members in roster order: `npub, member_name, this_device, online, service, url`. `url`: `http://<service>.<device>.localhost:<proxy port>` (a quick expose's name is its number); for this device's own `http://localhost:<port>`, or `http://<address>:<port>` for its LAN services; `None` for a TCP service (use `forward_service`) and while the proxy is not running. `<device>` is the member's name made a URL label (`Pixel 9a` is `pixel-9a`). When two members' names give the same label, each gets a dash and four npub characters after it, except a member that held the label before (so a later name never takes a member's URL and its browser origin); the npub always works too. The proxy passes a request from the service's own origin, from no page (an app's HTTP client sends no `Origin`), or a link followed from a `*.localhost` page, and refuses other origins and any `Host` not under `localhost`. Read it again on `ServicesChanged`. An offline member's services stay listed: show them as offline. |
 | `proxy_port()` | `Option<u16>` | The proxy's port once running. A port in use leaves it off, with a `Stopped { what: "services proxy" }` event; the client runs on. |
 
 The proxy routes each connection by the `Host` of its first request and
@@ -338,8 +339,8 @@ same `mesh_dir`), and otherwise run the device just for the call.
 - `MeshMember { npub, name?, last_seen_secs?, online, admin, this_device, reachable, connected, control, state, services }` (see `members()`).
   Every device is an admin. `state` is the UniFFI enum `MemberState`
   (`Active`, `Pending`, `NeverJoined`), new in 0.7.0.
-- `ForwardInfo { id, target, local }` (`local` as a string, e.g.
-  `"127.0.0.1:8080"`).
+- `ForwardInfo { id, target, local, service? }` (`local` as a string, e.g.
+  `"127.0.0.1:8080"`; `service` new in 0.10.0).
 - `Identity { npub, secret_hex }`.
 
 ### Errors
@@ -396,6 +397,8 @@ service?, secs }`; the event `AccessRefused { peer, group, service? }`; the enum
 }, Nobody }`; `addServiceWith(service, access?)`, `serviceAccess(name)` and
 `setServiceAccess(name, access)`. A phone offers no services, so the
 Android app needs only the block calls for now.
+
+New in 0.10.0 (LAN services): `Service` gains `host?` (a string, "192.168.1.50"; set only on this device's own LAN services, and parsed when adding one), and a member's LAN service arrives with `port` 0; `forwardService(target, localPort, service)` (throws for a `host` that is not an IP address) opens a member's service by name, LAN ones included, and `ForwardInfo` gains `service?`. Apps should forward with `forwardService` rather than `forwardPort`.
 
 Threading contract (the Android app's rules 5 and 6, restated because they
 are the ones apps keep violating):

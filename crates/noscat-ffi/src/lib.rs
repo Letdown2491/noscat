@@ -94,12 +94,33 @@ pub enum ServiceKind {
     Tcp,
 }
 
-/// A named service: a port on the member's own loopback (new in 0.8.0).
+/// A named service: a port on the member's own loopback (new in 0.8.0),
+/// or one address and port on its LAN (new in 0.10.0).
 #[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
 pub struct Service {
     pub name: String,
+    /// Its port; 0 in another member's LAN service, which is opened by
+    /// name only (`forward_service`).
     pub port: u16,
     pub kind: ServiceKind,
+    /// The LAN device's address ("192.168.1.50") for this device's own
+    /// LAN services; None for a service on the device itself, and always
+    /// None in other members' services (new in 0.10.0).
+    pub host: Option<String>,
+}
+
+impl Service {
+    fn into_client(self) -> Result<noscat_client::Service, NoscatError> {
+        let kind = match self.kind {
+            ServiceKind::Web => noscat_client::ServiceKind::Web,
+            ServiceKind::Tcp => noscat_client::ServiceKind::Tcp,
+        };
+        let host = match self.host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+            Some(h) => Some(h.parse().map_err(|_| NoscatError::fail(format!("{h} is not an IP address")))?),
+            None => None,
+        };
+        Ok(noscat_client::Service { name: self.name, port: self.port, kind, host })
+    }
 }
 
 /// A member's service as this device reaches it (new in 0.8.0).
@@ -125,6 +146,7 @@ fn service(s: noscat_client::Service) -> Service {
             noscat_client::ServiceKind::Web => ServiceKind::Web,
             noscat_client::ServiceKind::Tcp => ServiceKind::Tcp,
         },
+        host: s.host.map(|h| h.to_string()),
     }
 }
 
@@ -490,6 +512,9 @@ pub struct ForwardInfo {
     pub target: String,
     /// The local TCP listen address (e.g. "127.0.0.1:8080").
     pub local: String,
+    /// The member's service it opens by name (`forward_service`; new in
+    /// 0.10.0).
+    pub service: Option<String>,
 }
 
 // ---- device directory functions ---------------------------------------------
@@ -772,7 +797,7 @@ impl NoscatClient {
         self.client
             .list_forwards()
             .into_iter()
-            .map(|f| ForwardInfo { id: f.id, target: f.target, local: f.local.to_string() })
+            .map(|f| ForwardInfo { id: f.id, target: f.target, local: f.local.to_string(), service: f.service })
             .collect()
     }
 
@@ -803,6 +828,18 @@ impl NoscatClient {
         self.client.forward_port(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port)), remote_port)
     }
 
+    /// Listen on `127.0.0.1:local_port`; each connection opens the
+    /// member's service by name (one from `mesh_services`), so its LAN
+    /// services work too; by port with a member too old to open by name.
+    /// Returns the forward id (new in 0.10.0).
+    ///
+    /// # Errors
+    /// A service whose `host` is not an IP address.
+    pub fn forward_service(&self, target_npub: String, local_port: u16, service: Service) -> Result<u64, NoscatError> {
+        let service = service.into_client()?;
+        Ok(self.client.forward_service(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port)), &service))
+    }
+
     /// This device's saved services (new in 0.8.0).
     pub fn services(&self) -> Vec<Service> {
         self.client.services().into_iter().map(service).collect()
@@ -812,27 +849,15 @@ impl NoscatClient {
     /// for a bad name, port 0 or a port another service has (new in
     /// 0.8.0). Blocking (it publishes an advert).
     pub fn add_service(&self, service: Service) -> Result<(), NoscatError> {
-        let kind = match service.kind {
-            ServiceKind::Web => noscat_client::ServiceKind::Web,
-            ServiceKind::Tcp => noscat_client::ServiceKind::Tcp,
-        };
-        self.client
-            .add_service(noscat_client::Service { name: service.name, port: service.port, kind })
-            .map_err(NoscatError::fail)
+        self.client.add_service(service.into_client()?).map_err(NoscatError::fail)
     }
 
     /// [`NoscatClient::add_service`] with who may use it; `None` keeps a
-    /// saved service's rule and gives a new one everyone (new in 0.10.0).
-    /// Blocking.
+    /// saved service's rule and gives a new one everyone, or nobody for a
+    /// LAN service until devices are chosen (new in 0.10.0). Blocking.
     pub fn add_service_with(&self, service: Service, access: Option<ServiceAccess>) -> Result<(), NoscatError> {
-        let kind = match service.kind {
-            ServiceKind::Web => noscat_client::ServiceKind::Web,
-            ServiceKind::Tcp => noscat_client::ServiceKind::Tcp,
-        };
         let access = access.map(noscat_client::ServiceAccess::from);
-        self.client
-            .add_service_with(noscat_client::Service { name: service.name, port: service.port, kind }, access.as_ref())
-            .map_err(NoscatError::fail)
+        self.client.add_service_with(service.into_client()?, access.as_ref()).map_err(NoscatError::fail)
     }
 
     /// Who may use the saved service `name` (new in 0.10.0).

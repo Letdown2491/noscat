@@ -2,13 +2,16 @@
 //! announced in its advert, and the names devices go by in `*.localhost`
 //! URLs.
 //!
-//! A service is a TCP port on the device's own loopback. Members reach it
-//! through the forward protocol by port number; the name is for people
-//! (and for browser URLs, `http://<service>.<device>.localhost:7080`).
-//! Whether a member may connect is still the services access group's
-//! decision on the device.
+//! A service is a TCP port on the device's own loopback, or (0.10.0) one
+//! address and port on its LAN that the device reaches for its members.
+//! Members open it by name (or, from older devices, a loopback one by port
+//! number); the name is also the browser URL's label,
+//! `http://<service>.<device>.localhost:7080`. Whether a member may connect
+//! is the device's access rules' decision: the services group, then the
+//! service's own rule.
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -65,31 +68,91 @@ pub struct Service {
     /// A DNS label: lowercase letters, digits and `-`, at most 63, no `-`
     /// at either end. A quick expose is named by its port number.
     pub name: String,
-    /// The port on the device's loopback.
+    /// The port: on the device's loopback, or on [`Service::host`]. In
+    /// another member's LAN service it is 0: its advert names no port,
+    /// and it is opened by name only.
     pub port: u16,
     #[serde(default)]
     pub kind: ServiceKind,
+    /// A LAN device's address that this device connects to for its
+    /// members (0.10.0); `None` for a service on this device. Set only on
+    /// this device's own services: the advert never carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<IpAddr>,
 }
 
 impl Service {
-    /// The advert tag: `["service", name, port, kind]`.
+    /// A service on this device's loopback.
+    #[must_use]
+    pub fn local(name: impl Into<String>, port: u16, kind: ServiceKind) -> Self {
+        Self { name: name.into(), port, kind, host: None }
+    }
+
+    /// A service another member offers from its LAN: no port, opened by
+    /// name only.
+    #[must_use]
+    pub fn on_lan(&self) -> bool {
+        self.host.is_some() || self.port == 0
+    }
+
+    /// The advert tag: `["service", name, port, kind]`, or for a LAN
+    /// service `["lan-service", name, kind]`, without its address or port,
+    /// so an older member (which reaches services by port) ignores it
+    /// rather than open another service on the same port.
     #[must_use]
     pub fn tag(&self) -> Vec<String> {
-        vec!["service".into(), self.name.clone(), self.port.to_string(), self.kind.as_str().into()]
+        match self.host {
+            Some(_) => vec!["lan-service".into(), self.name.clone(), self.kind.as_str().into()],
+            None => vec!["service".into(), self.name.clone(), self.port.to_string(), self.kind.as_str().into()],
+        }
     }
 
     /// A service from an advert tag; `None` for anything malformed. An
-    /// unknown kind is taken as TCP, which never gets a browser URL.
+    /// unknown kind is taken as TCP, which never gets a browser URL. A
+    /// LAN service comes with port 0 and no host.
     #[must_use]
     pub fn from_tag(tag: &[String]) -> Option<Self> {
-        let [t, name, port, rest @ ..] = tag else { return None };
-        if t != "service" || !valid_label(name) {
-            return None;
+        let kind_of = |k: Option<&String>| k.map_or(ServiceKind::Web, |k| ServiceKind::parse(k).unwrap_or(ServiceKind::Tcp));
+        match tag {
+            [t, name, port, rest @ ..] if t == "service" && valid_label(name) => {
+                let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+                Some(Self::local(name.clone(), port, kind_of(rest.first())))
+            }
+            [t, name, rest @ ..] if t == "lan-service" && valid_label(name) => {
+                Some(Self::local(name.clone(), 0, kind_of(rest.first())))
+            }
+            _ => None,
         }
-        let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
-        let kind = rest.first().map_or(ServiceKind::Web, |k| ServiceKind::parse(k).unwrap_or(ServiceKind::Tcp));
-        Some(Self { name: name.clone(), port, kind })
     }
+}
+
+/// Why `ip` cannot be a LAN service's address, if it cannot: only a
+/// private address on the device's network will do (`10/8`, `172.16/12`,
+/// `192.168/16`, `169.254/16`, IPv6 `fc00::/7`), so members cannot use the
+/// device to reach the internet, or the device itself, through one.
+///
+/// # Errors
+/// A message for people.
+pub fn check_lan_host(ip: IpAddr) -> Result<(), String> {
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 @ IpAddr::V4(_) => v4,
+    };
+    if ip.is_loopback() {
+        return Err(format!("{ip} is this device: give the port alone"));
+    }
+    let lan = match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
+        // Unique local addresses. A link-local IPv6 address needs its
+        // interface, which one address cannot say.
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
+    };
+    if !lan || ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED) || ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
+        return Err(format!(
+            "{ip} is not a private address on this network (10.x, 172.16 to 172.31, 192.168.x, 169.254.x or IPv6 fc00::/7)"
+        ));
+    }
+    Ok(())
 }
 
 /// The services in an advert's tags, in order, without repeated names, at
@@ -179,7 +242,12 @@ pub fn load(dir: &Path) -> Vec<Service> {
         }
     };
     match serde_json::from_slice::<Vec<Service>>(&bytes) {
-        Ok(v) => v.into_iter().filter(|s| check_name(&s.name).is_ok() && s.port != 0).collect(),
+        Ok(v) => v
+            .into_iter()
+            .filter(|s: &Service| {
+                check_name(&s.name).is_ok() && s.port != 0 && s.host.is_none_or(|h| check_lan_host(h).is_ok())
+            })
+            .collect(),
         Err(e) => {
             tracing::warn!(path = %path.display(), "ignoring unreadable services file: {e}");
             Vec::new()
@@ -201,7 +269,27 @@ mod tests {
     use super::*;
 
     fn s(name: &str, port: u16, kind: ServiceKind) -> Service {
-        Service { name: name.into(), port, kind }
+        Service::local(name, port, kind)
+    }
+
+    #[test]
+    fn a_lan_service_is_advertised_without_its_address_or_port() {
+        let printer = Service { host: Some("192.168.1.50".parse().unwrap()), ..s("printer", 80, ServiceKind::Web) };
+        assert_eq!(printer.tag(), vec!["lan-service", "printer", "web"]);
+        let seen = from_tags(&[printer.tag(), vec!["lan-service".into(), "nas".into(), "tcp".into()]]);
+        assert_eq!(seen, vec![s("printer", 0, ServiceKind::Web), s("nas", 0, ServiceKind::Tcp)]);
+        assert!(seen.iter().all(Service::on_lan));
+        assert!(!s("grafana", 3000, ServiceKind::Web).on_lan());
+    }
+
+    #[test]
+    fn only_private_addresses_can_be_lan_services() {
+        for ok in ["192.168.1.50", "10.0.0.2", "172.16.4.4", "172.31.255.1", "169.254.1.1", "fd12:3456::1", "::ffff:192.168.0.9"] {
+            assert!(check_lan_host(ok.parse().unwrap()).is_ok(), "{ok}");
+        }
+        for bad in ["127.0.0.1", "::1", "8.8.8.8", "172.32.0.1", "0.0.0.0", "::", "2001:db8::1", "fe80::1", "100.64.0.1", "::ffff:8.8.8.8"] {
+            assert!(check_lan_host(bad.parse().unwrap()).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -254,10 +342,12 @@ mod tests {
         assert!(load(&dir).is_empty(), "a bad file is no services");
         std::fs::write(
             dir.join(FILE),
-            br#"[{"name":"ok","port":80,"kind":"web"},{"name":"Bad Name","port":81,"kind":"web"},{"name":"zero","port":0,"kind":"tcp"}]"#,
+            br#"[{"name":"ok","port":80,"kind":"web"},{"name":"Bad Name","port":81,"kind":"web"},{"name":"zero","port":0,"kind":"tcp"},
+                 {"name":"lan","port":80,"kind":"web","host":"192.168.1.5"},{"name":"out","port":80,"kind":"web","host":"8.8.8.8"}]"#,
         )
         .unwrap();
-        assert_eq!(load(&dir), vec![s("ok", 80, ServiceKind::Web)]);
+        let lan = Service { host: Some("192.168.1.5".parse().unwrap()), ..s("lan", 80, ServiceKind::Web) };
+        assert_eq!(load(&dir), vec![s("ok", 80, ServiceKind::Web), lan]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -35,17 +35,27 @@ Decided 2026-12-03:
 - **Every service has its own rule, behind a "use services" permission per device** (revised 2026-12-04). The permission is today's services rule, allow or block, kept as it is; a device it blocks uses no service, whatever the service's rule. Updating gives every saved service "everyone", so each device keeps exactly the access it had, and devices that join later are treated as today. A new service gets its rule in the share dialog. A device's page shows "Use services" above its list of services; Defaults has a "Use services" row for devices without rules of their own, beside sending and the terminal (later the screen and the proxy).
 - **Tabs inside Access:** Devices, Services, Activity and Defaults are tabs in the page header, Activity with the waiting count. Android has Devices and Defaults in 0.10.0 and gains Activity in 0.11.0, when the phone has screen requests to answer.
 
-- [ ] **Devices:** everything one device may do, with a Block switch above the rest that overrides it without removing the device from the mesh.
-- [ ] **Services:** who may use each service, also reachable from the Services page; both edit the same rules.
-- [ ] **Activity:** waiting requests, recent refusals and open connections, each with a button to disconnect it. Kept on the device and limited in size.
-- [ ] **Defaults:** what devices without rules of their own may do, saying which existing devices a change affects. A change to everyone warns who it lets in.
-- [ ] Before allowing a terminal, say that a member with one can do what this user can, including change these rules.
+- [x] **Devices:** everything one device may do, with a Block switch above the rest that overrides it without removing the device from the mesh.
+- [x] **Services:** who may use each service, also reachable from the Services page; both edit the same rules.
+- [x] **Activity:** waiting requests, recent refusals and open connections, each with a button to disconnect it. Kept on the device and limited in size.
+- [x] **Defaults:** what devices without rules of their own may do, saying which existing devices a change affects. A change to everyone warns who it lets in.
+- [x] Before allowing a terminal, say that a member with one can do what this user can, including change these rules.
+
+Phase 2 is built in both apps (desktop `97e20a6`, Android `530fb03`); it is checked on the devices with the rest of the release.
 
 ## Phase 3: services on other LAN devices
 
-- [ ] Offer one IP address and port on the LAN, fixed by this device (for example `noscat expose add printer 192.168.1.50:80`; the command is to be settled). No hostnames at first, so a DNS change cannot redirect it, and never a whole subnet. Nobody may use it until chosen.
-- [ ] HTTP and TCP first. HTTPS later: save the device's certificate and check it, never ignore certificate errors.
-- [ ] Docs: reserve the device's address on the router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it.
+Decided 2026-12-04:
+
+- **The command** is the plan's example: `noscat expose add printer 192.168.1.50:80` (IPv6 as `[fd00::5]:80`), the address a literal IP. `Service` gains `host`, set only on the offering device.
+- **Only private addresses:** `10/8`, `172.16/12`, `192.168/16`, `169.254/16` and IPv6 `fc00::/7`. Loopback is refused with "give the port alone", and public addresses are refused so a member cannot use a device to reach the internet (that is 0.15.0's proxy, with its own rules). IPv6 link-local is refused: one address cannot say its interface.
+- **Openers forward by name:** `forward_service` (client, FFI, `noscat forward --service`), by port only with a member too old to open by name. A LAN service is advertised without its address or port, so it is opened by name only, and a port never reaches it.
+- **This device's own link** to a LAN web service is the device's address (`http://192.168.1.50:80`), not a `localhost` URL.
+
+- [x] Offer one IP address and port on the LAN, fixed by this device. No hostnames at first, so a DNS change cannot redirect it, and never a whole subnet. Nobody may use it until chosen. Wire: the `lan-service` tag in `docs/nip-noscat.md`.
+- [x] HTTP and TCP first. HTTPS later: save the device's certificate and check it, never ignore certificate errors.
+- [x] Docs: reserve the device's address on the router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it.
+- [x] The apps: the desktop's share dialog offers a device on the network, and both apps forward with `forward_service` and show a member's LAN services as on its network.
 
 ## Phase 4: suggested services
 

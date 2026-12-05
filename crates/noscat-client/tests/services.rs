@@ -169,11 +169,11 @@ fn a_members_web_service_opens_through_the_proxy() {
     joiner.join().unwrap().unwrap();
 
     let site = http_server("site");
-    assert!(host.add_service(Service { name: "Bad".into(), port: site, kind: ServiceKind::Web }).is_err());
-    host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
-    host.add_service(Service { name: "db".into(), port: 1, kind: ServiceKind::Tcp }).unwrap();
+    assert!(host.add_service(Service::local("Bad", site, ServiceKind::Web)).is_err());
+    host.add_service(Service::local("site", site, ServiceKind::Web)).unwrap();
+    host.add_service(Service::local("db", 1, ServiceKind::Tcp)).unwrap();
     assert!(
-        host.add_service(Service { name: "other".into(), port: site, kind: ServiceKind::Web }).is_err(),
+        host.add_service(Service::local("other", site, ServiceKind::Web)).is_err(),
         "one port, one service"
     );
     host.up(tmp("in-a"), None).unwrap();
@@ -285,14 +285,14 @@ fn a_members_web_service_opens_through_the_proxy() {
     // At most 32: the 33rd is refused and nothing is saved for it.
     let max = noscat_core::services::MAX_SERVICES;
     for i in 1..max {
-        host.add_service(Service { name: format!("s{i}"), port: 20_000 + i as u16, kind: ServiceKind::Tcp }).unwrap();
+        host.add_service(Service::local(format!("s{i}"), 20_000 + i as u16, ServiceKind::Tcp)).unwrap();
     }
     assert_eq!(host.services().len(), max);
-    let err = host.add_service(Service { name: "one-more".into(), port: 30_000, kind: ServiceKind::Tcp }).unwrap_err();
+    let err = host.add_service(Service::local("one-more", 30_000, ServiceKind::Tcp)).unwrap_err();
     assert!(err.to_string().contains("at most"), "{err}");
     assert_eq!(noscat_core::services::load(&dir).len(), max);
     // Replacing one by name is still fine at the limit.
-    host.add_service(Service { name: "s1".into(), port: 29_999, kind: ServiceKind::Tcp }).unwrap();
+    host.add_service(Service::local("s1", 29_999, ServiceKind::Tcp)).unwrap();
 
     drop(viewer);
     drop(host);
@@ -347,7 +347,7 @@ fn each_service_has_its_own_rule() {
 
     let site = http_server("site");
     let only_chosen = ServiceAccess::Chosen(vec![chosen.npub().to_string()]);
-    host.add_service_with(Service { name: "site".into(), port: site, kind: ServiceKind::Web }, Some(&only_chosen)).unwrap();
+    host.add_service_with(Service::local("site", site, ServiceKind::Web), Some(&only_chosen)).unwrap();
     assert_eq!(host.service_access("site").unwrap(), only_chosen);
     assert!(host.service_access("nope").is_err(), "only saved services have rules");
     for (c, dir) in [(&host, "in-h"), (&chosen, "in-c"), (&other, "in-o")] {
@@ -424,15 +424,120 @@ fn each_service_has_its_own_rule() {
     // A removed service's rule goes with it: the name reused starts fresh.
     host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
     assert!(host.remove_service("site").unwrap());
-    host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
+    host.add_service(Service::local("site", site, ServiceKind::Web)).unwrap();
     assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Everyone);
     // Re-saving a service without a rule keeps the one it has.
     host.set_service_access("site", &ServiceAccess::Nobody).unwrap();
-    host.add_service(Service { name: "site".into(), port: site, kind: ServiceKind::Web }).unwrap();
+    host.add_service(Service::local("site", site, ServiceKind::Web)).unwrap();
     assert_eq!(host.service_access("site").unwrap(), ServiceAccess::Nobody);
 
     host.clear_access_refusals();
     assert!(host.access_refusals().is_empty());
     drop((host, chosen, other));
+    drop(relay);
+}
+
+/// One of this machine's private addresses, standing in for a LAN device
+/// (connecting a UDP socket picks the source address and sends nothing).
+fn private_address() -> Option<std::net::IpAddr> {
+    ["192.168.255.1:9", "10.255.255.1:9", "172.31.255.1:9"].iter().find_map(|to| {
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect(to).ok()?;
+        let ip = s.local_addr().ok()?.ip();
+        noscat_core::services::check_lan_host(ip).is_ok().then_some(ip)
+    })
+}
+
+#[test]
+fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
+    use noscat_client::ServiceAccess;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let url = rt.block_on(relay.url()).to_string();
+    let ids = [noscat_core::Identity::generate(), noscat_core::Identity::generate()];
+    let ports = [free_udp(), free_udp()];
+    let peers: Vec<_> = ids.iter().zip(ports).map(|(i, p)| (i.npub(), p)).collect();
+    let cfg = |i: usize, name: &str| ClientConfig {
+        identity: IdentitySource::Secret(ids[i].secret_hex()),
+        relays: Some(vec![url.clone()]),
+        listen: Some(ports[i]),
+        mesh_dir: Some(tmp(name)),
+        device_name: Some(name.into()),
+        lan_discovery: false,
+        static_peers: peers.clone(),
+        stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+        proxy_port: Some(0),
+        ..ClientConfig::default()
+    };
+    let mut host = Client::start(cfg(0, "Host")).unwrap();
+    let mut member = Client::start(cfg(1, "Member")).unwrap();
+    let _events = (host.events().unwrap(), member.events().unwrap());
+
+    // Only a private address on the network: never this device, the
+    // internet or a hostname.
+    let lan = |host_ip: &str, port: u16| Service { host: Some(host_ip.parse().unwrap()), ..Service::local("printer", port, ServiceKind::Web) };
+    for bad in ["127.0.0.1", "8.8.8.8", "::1"] {
+        assert!(host.add_service(lan(bad, 80)).is_err(), "{bad}");
+    }
+
+    host.create_mesh("home").unwrap();
+    let joiner = {
+        let c = member.clone();
+        let inviter = host.npub().to_string();
+        std::thread::spawn(move || c.join(&inviter, T))
+    };
+    wait_for("the join request", || host.join_requests().iter().any(|r| r.npub == member.npub()).then_some(()));
+    host.invite(member.npub()).unwrap();
+    joiner.join().unwrap().unwrap();
+
+    let Some(ip) = private_address() else {
+        eprintln!("no private address here: the LAN service is not opened");
+        return;
+    };
+    let printer = http_server_on(TcpListener::bind((ip, 0)).unwrap(), "printer");
+    host.add_service(Service { host: Some(ip), ..Service::local("printer", printer, ServiceKind::Web) }).unwrap();
+    assert_eq!(host.service_access("printer").unwrap(), ServiceAccess::Chosen(vec![]), "nobody until chosen");
+    assert_eq!(host.services()[0].host, Some(ip));
+    let own = wait_for("this device's entry", || host.mesh_services().into_iter().find(|m| m.this_device && m.service.name == "printer"));
+    assert_eq!(own.service.host, Some(ip));
+    for (c, dir) in [(&host, "lan-h"), (&member, "lan-m")] {
+        c.up(tmp(dir), None).unwrap();
+    }
+    let own = wait_for("its URL here", || host.mesh_services().into_iter().find(|m| m.this_device && m.service.name == "printer").and_then(|m| m.url));
+    assert_eq!(own, format!("http://{}", SocketAddr::new(ip, printer)), "opened on the network here");
+
+    // Members see it without its address or port.
+    let seen = wait_for("the LAN service", || member.mesh_services().into_iter().find(|m| m.service.name == "printer"));
+    assert_eq!((seen.service.port, seen.service.host), (0, None));
+    assert!(seen.service.on_lan());
+
+    let forward = |c: &Client, by_name: bool| {
+        let local = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let id = if by_name { c.forward_service(host.npub(), local, &seen.service) } else { c.forward_port(host.npub(), local, printer) };
+        wait_for("the forward to listen", || TcpStream::connect(local).ok().map(|_| ()));
+        (id, local)
+    };
+    let get = |local: SocketAddr| {
+        let mut s = TcpStream::connect(local).unwrap();
+        s.set_read_timeout(Some(T)).unwrap();
+        request(&mut s, "GET /p HTTP/1.1\r\nHost: x\r\n\r\n").map(|(code, _, body)| (code, body))
+    };
+    let (id, by_name) = forward(&member, true);
+    assert_eq!(member.list_forwards().iter().find(|f| f.id == id).and_then(|f| f.service.clone()).as_deref(), Some("printer"));
+    assert_eq!(get(by_name), None, "nobody chosen yet");
+
+    host.set_service_access("printer", &ServiceAccess::Chosen(vec![member.npub().to_string()])).unwrap();
+    let (code, body) = get(by_name).expect("a chosen member reaches it");
+    assert_eq!(code, 200);
+    assert!(body.starts_with("printer GET /p"), "{body}");
+    // Through the browser proxy too.
+    let url = wait_for("its URL", || member.mesh_services().into_iter().find(|m| m.service.name == "printer").and_then(|m| m.url));
+    assert_eq!(status(member.proxy_port().unwrap(), url_host(&url)), 200);
+    // Never by its port, the way an older member asks.
+    let (_, by_port) = forward(&member, false);
+    assert_eq!(get(by_port), None, "a port never reaches a LAN service");
+
+    drop((host, member));
     drop(relay);
 }

@@ -386,8 +386,9 @@ struct Admitted {
 enum ForwardTarget {
     /// Port 0: the default service (stdio or the bridge).
     Default,
-    /// A port on this device's loopback, and the saved service it is.
-    Local { port: u16, service: Option<String> },
+    /// A port on this device's loopback, or on a LAN device's address
+    /// (`host`), and the saved service it is.
+    Local { port: u16, host: Option<std::net::IpAddr>, service: Option<String> },
     /// Nothing this device serves.
     Missing,
 }
@@ -642,8 +643,11 @@ pub struct ForwardInfo {
     pub target: String,
     /// The local TCP address it listens on.
     pub local: SocketAddr,
-    /// Port on the member (0 = its default service).
+    /// Port on the member (0 = its default service, or a service opened
+    /// by name).
     pub remote_port: u16,
+    /// The member's service it opens by name ([`Client::forward_service`]).
+    pub service: Option<String>,
 }
 
 struct ForwardEntry {
@@ -1168,7 +1172,10 @@ impl Inner {
                             None => (None, s.bridge, None),
                         }
                     }
-                    ForwardTarget::Local { port, .. } => (None, None, Some(port)),
+                    // A LAN service is bridged to its address like the
+                    // bridge target is.
+                    ForwardTarget::Local { port, host: Some(ip), .. } => (None, Some(SocketAddr::new(ip, port)), None),
+                    ForwardTarget::Local { port, host: None, .. } => (None, None, Some(port)),
                     ForwardTarget::Missing => (None, None, None),
                 };
                 if let Some(tx) = stdio {
@@ -1203,24 +1210,26 @@ impl Inner {
     fn forward_target(&self, port: u16, name: Option<&str>) -> ForwardTarget {
         let saved = self.services.lock().map(|v| v.clone()).unwrap_or_default();
         let quick = self.serving.lock().map(|s| s.ports.clone()).unwrap_or_default();
+        // A port names a service on this device only: a LAN service is
+        // opened by name, never by a port an older member asks for.
+        let on_port = |p: u16| saved.iter().find(|s| s.port == p && s.host.is_none());
         match name {
             Some(name) => {
                 if let Some(s) = saved.iter().find(|s| s.name == name) {
-                    return ForwardTarget::Local { port: s.port, service: Some(s.name.clone()) };
+                    return ForwardTarget::Local { port: s.port, host: s.host, service: Some(s.name.clone()) };
                 }
                 // A quick expose goes by its port number.
                 match name.parse::<u16>() {
-                    Ok(p) if p != 0 && quick.contains(&p) => match saved.iter().find(|s| s.port == p) {
-                        Some(s) => ForwardTarget::Local { port: p, service: Some(s.name.clone()) },
-                        None => ForwardTarget::Local { port: p, service: None },
-                    },
+                    Ok(p) if p != 0 && quick.contains(&p) => {
+                        ForwardTarget::Local { port: p, host: None, service: on_port(p).map(|s| s.name.clone()) }
+                    }
                     _ => ForwardTarget::Missing,
                 }
             }
             None if port == 0 => ForwardTarget::Default,
-            None => match saved.iter().find(|s| s.port == port) {
-                Some(s) => ForwardTarget::Local { port, service: Some(s.name.clone()) },
-                None if quick.contains(&port) => ForwardTarget::Local { port, service: None },
+            None => match on_port(port) {
+                Some(s) => ForwardTarget::Local { port, host: None, service: Some(s.name.clone()) },
+                None if quick.contains(&port) => ForwardTarget::Local { port, host: None, service: None },
                 None => ForwardTarget::Missing,
             },
         }
@@ -1343,7 +1352,7 @@ impl Inner {
         quick.sort_unstable();
         for port in quick {
             if !out.iter().any(|s| s.port == port) {
-                out.push(Service { name: port.to_string(), port, kind: ServiceKind::Web });
+                out.push(Service::local(port.to_string(), port, ServiceKind::Web));
             }
         }
         out
@@ -1506,6 +1515,10 @@ impl Inner {
     ) -> Result<(String, SendStream, RecvStream), ClientError> {
         let pk = parse_target(target)?;
         if !self.device.opens_by_name(&pk) {
+            // Port 0 would be its default service, not this one.
+            if service.port == 0 {
+                return Err(ClientError::Invalid(format!("this member's Noscat is too old to open {}", service.name)));
+            }
             return self.open_forward(target, service.port).await;
         }
         let c = self.conn(pk).await?;
@@ -2318,10 +2331,18 @@ impl Client {
         if service.port == 0 {
             return Err(ClientError::Invalid("port 0 cannot be a service".into()));
         }
+        if let Some(ip) = service.host {
+            noscat_core::services::check_lan_host(ip).map_err(ClientError::Invalid)?;
+        }
+        let lan = service.host.is_some();
         {
             let mut v = self.inner.services.lock().map_err(|_| ClientError::Invalid("services unavailable".into()))?;
-            if let Some(other) = v.iter().find(|s| s.port == service.port && s.name != service.name) {
-                return Err(ClientError::Invalid(format!("port {} is already the service {}", service.port, other.name)));
+            if let Some(other) = v.iter().find(|s| s.port == service.port && s.host == service.host && s.name != service.name) {
+                let what = match service.host {
+                    Some(ip) => format!("{}", SocketAddr::new(ip, service.port)),
+                    None => format!("port {}", service.port),
+                };
+                return Err(ClientError::Invalid(format!("{what} is already the service {}", other.name)));
             }
             let mut next = v.clone();
             match next.iter_mut().find(|s| s.name == service.name) {
@@ -2335,6 +2356,11 @@ impl Client {
                 let mut a = self.inner.access.lock().map_err(|_| ClientError::Mesh("access settings unavailable".into()))?;
                 match &rule {
                     Some(r) => a.set_service_rule(&name, r.clone())?,
+                    // A new LAN service is for nobody until devices are
+                    // chosen: it reaches past this device.
+                    None if !existed && lan => {
+                        a.set_service_rule(&name, noscat_core::access::ServiceRule::Chosen { devices: std::collections::BTreeSet::default() })?;
+                    }
                     // A new service never inherits a rule left by an old one.
                     None if !existed => a.forget_service(&name)?,
                     None => {}
@@ -2525,6 +2551,17 @@ impl Client {
     /// Like [`Client::forward`], to a port the member serves
     /// ([`Client::serve_port`]).
     pub fn forward_port(&self, target: &str, local: SocketAddr, remote_port: u16) -> u64 {
+        self.forward_to(target, local, remote_port, None)
+    }
+
+    /// Like [`Client::forward`], to one of the member's services
+    /// ([`Client::mesh_services`]): opened by name, so its LAN services
+    /// work too, and by port with a member too old to open by name.
+    pub fn forward_service(&self, target: &str, local: SocketAddr, service: &Service) -> u64 {
+        self.forward_to(target, local, service.port, Some(service.clone()))
+    }
+
+    fn forward_to(&self, target: &str, local: SocketAddr, remote_port: u16, service: Option<Service>) -> u64 {
         let id = self.inner.next_forward_id.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(tokio::sync::Notify::new());
         {
@@ -2532,7 +2569,13 @@ impl Client {
             m.insert(
                 id,
                 ForwardEntry {
-                    info: ForwardInfo { id, target: target.to_string(), local, remote_port },
+                    info: ForwardInfo {
+                        id,
+                        target: target.to_string(),
+                        local,
+                        remote_port,
+                        service: service.as_ref().map(|s| s.name.clone()),
+                    },
                     cancel: cancel.clone(),
                 },
             );
@@ -2553,8 +2596,13 @@ impl Client {
                     };
                     let inner = inner.clone();
                     let target = target.clone();
+                    let service = service.clone();
                     conns.spawn(async move {
-                        match inner.open_forward(&target, remote_port).await {
+                        let opened = match &service {
+                            Some(svc) => inner.open_service(&target, svc).await,
+                            None => inner.open_forward(&target, remote_port).await,
+                        };
+                        match opened {
                             Ok((_, s, r)) => {
                                 let _ = apps::bridge(tcp, s, r).await;
                             }

@@ -156,8 +156,12 @@ enum Command {
         bind: IpAddr,
         /// A port the member serves (one of its services, `noscat expose list`)
     /// [default: its default service].
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, conflicts_with = "service")]
         remote_port: u16,
+        /// One of the member's services, by name (`noscat expose list`):
+        /// the way to reach a service on the member's network.
+        #[arg(long, value_name = "NAME")]
+        service: Option<String>,
     },
     /// Open a shell on a member, in this terminal. The member asks its user
     /// first unless it already allows this device `control`; exits with
@@ -238,17 +242,21 @@ struct UpArgs {
 #[derive(Subcommand)]
 enum ExposeCommand {
     /// Save a service: members see it by name and may connect to the local
-    /// port, as the services access group and the service's own rule
-    /// allow. Without --allow, --everyone or --nobody it is for everyone
-    /// the services group allows (as before 0.10.0); adding a name again
-    /// replaces it and keeps its rule.
+    /// port, or to a device on this device's network, as the services
+    /// access group and the service's own rule allow. Without --allow,
+    /// --everyone or --nobody it is for everyone the services group allows
+    /// (as before 0.10.0), and a network device's is for nobody yet; adding
+    /// a name again replaces it and keeps its rule.
     Add {
         /// Lowercase letters, digits and '-' (it is part of a URL).
         #[arg(id = "service_name", value_name = "NAME")]
         name: String,
         /// The port on this device's loopback (127.0.0.1, or ::1 when
-        /// nothing answers there).
-        port: u16,
+        /// nothing answers there), or ADDRESS:PORT of a device on this
+        /// device's network (a private IP address, never a hostname; nobody
+        /// may use it until chosen).
+        #[arg(value_name = "PORT | ADDRESS:PORT")]
+        at: String,
         /// Not for browsers (SSH, a database): members forward a local port
         /// to it instead of opening a URL.
         #[arg(long)]
@@ -512,6 +520,18 @@ enum StunCommand {
         #[arg(required = true)]
         servers: Vec<String>,
     },
+}
+
+/// `expose add`'s PORT or ADDRESS:PORT: a port on this device, or one
+/// on a LAN device (`[fd00::5]:80` for IPv6).
+fn service_at(at: &str) -> Result<(Option<IpAddr>, u16), String> {
+    if let Ok(port) = at.parse::<u16>() {
+        return Ok((None, port));
+    }
+    match at.parse::<SocketAddr>() {
+        Ok(a) => Ok((Some(a.ip()), a.port())),
+        Err(_) => Err(format!("{at:?} is neither a port nor ADDRESS:PORT (an IP address: hostnames are not used)")),
+    }
 }
 
 fn default_dir() -> PathBuf {
@@ -974,7 +994,8 @@ fn main() -> Result<()> {
         }
         Command::Expose { cmd: Some(cmd), .. } => {
             let op = match cmd {
-                ExposeCommand::Add { name, port, tcp, allow, everyone, nobody } => {
+                ExposeCommand::Add { name, at, tcp, allow, everyone, nobody } => {
+                    let (host, port) = service_at(&at).map_err(anyhow::Error::msg)?;
                     let rule = if !allow.is_empty() {
                         Some("chosen")
                     } else if everyone {
@@ -984,7 +1005,7 @@ fn main() -> Result<()> {
                     } else {
                         None
                     };
-                    Op::ServiceAdd { name, port, tcp, rule: rule.map(str::to_string), allow }
+                    Op::ServiceAdd { name, port, host, tcp, rule: rule.map(str::to_string), allow }
                 }
                 ExposeCommand::List => Op::Services,
                 ExposeCommand::Allow { name, device } => Op::ServiceChoose { name, who: device, allow: true },
@@ -1026,8 +1047,8 @@ fn main() -> Result<()> {
             anyhow::ensure!(!text.is_empty(), "the clipboard is empty");
             run_op(&dir, d, Op::Text { target, text, clipboard: true })?;
         }
-        Command::Forward { target, port, bind, remote_port } => {
-            run_op(&dir, d, Op::Forward { target, local: SocketAddr::new(bind, port), remote_port })?;
+        Command::Forward { target, port, bind, remote_port, service } => {
+            run_op(&dir, d, Op::Forward { target, local: SocketAddr::new(bind, port), remote_port, service })?;
         }
         Command::Name { name } => {
             let name = name.join(" ");
