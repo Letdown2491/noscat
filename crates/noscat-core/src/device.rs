@@ -1766,7 +1766,7 @@ impl Device {
             match staged {
                 Ok(out) => {
                     match self.commit(out).await {
-                        Ok(_) => tracing::info!(device = %device.to_hex(), "readmitted a member"),
+                        Ok(_) => tracing::debug!(device = %device.to_hex(), "readmitted a member"),
                         Err(e) => tracing::warn!(device = %device.to_hex(), "readmission not published: {e}"),
                     }
                     return;
@@ -1832,7 +1832,7 @@ impl Device {
                 Ok(wrap) => {
                     let relays = self.inbox_relays(&m).await;
                     if let Err(e) = self.publish(&wrap, &relays).await {
-                        tracing::info!(device = %m.to_hex(), "rejoin request not delivered: {e}");
+                        tracing::debug!(device = %m.to_hex(), "rejoin request not delivered: {e}");
                     }
                 }
                 Err(e) => tracing::warn!("rejoin request: {e}"),
@@ -1897,7 +1897,7 @@ impl Device {
                     }
                 }
                 Change::LeaveRequested(who) => {
-                    tracing::info!(device = %who.to_hex(), "member asked to leave");
+                    tracing::debug!(device = %who.to_hex(), "member asked to leave");
                     let dev = self.clone();
                     tokio::spawn(async move {
                         // Spread out so members rarely commit it at once.
@@ -2036,6 +2036,11 @@ impl Device {
             .filter(|d| *d != me)
             .collect();
         self.inner.streams.retain_members(&others).await;
+        // What departed members' adverts said goes with them; a member
+        // added back sends a new advert.
+        for set in [&self.inner.reachable, &self.inner.controls, &self.inner.opens] {
+            set.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|d| others.contains(d));
+        }
         let members: Vec<Member> = others
             .into_iter()
             .map(|device| Member {
