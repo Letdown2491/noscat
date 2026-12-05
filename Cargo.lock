@@ -2649,7 +2649,7 @@ dependencies = [
 
 [[package]]
 name = "noscat"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "noscat-client"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "listeners",
  "noscat-core",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "noscat-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.11.0",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "noscat-ffi"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "noscat-client",
  "noscat-core",
