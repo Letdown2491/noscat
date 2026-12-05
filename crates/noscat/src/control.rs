@@ -44,7 +44,13 @@ pub enum Op {
     Leave { timeout_secs: u64 },
     Send { path: PathBuf, target: String },
     Text { target: String, text: String, clipboard: bool },
-    Forward { target: String, local: SocketAddr, remote_port: u16 },
+    Forward {
+        target: String,
+        local: SocketAddr,
+        remote_port: u16,
+        #[serde(default)]
+        service: Option<String>,
+    },
     Pipe { target: String },
     /// Open a terminal on a member; the connection then carries terminal
     /// frames (like `Pipe`, after `done`).
@@ -74,7 +80,16 @@ pub enum Op {
     /// Save a service (a name again replaces it), with who may use it:
     /// `everyone`, `chosen` (the `allow` members) or `nobody`; `None` keeps
     /// a saved service's rule and gives a new one everyone.
-    ServiceAdd { name: String, port: u16, tcp: bool, rule: Option<String>, allow: Vec<String> },
+    ServiceAdd {
+        name: String,
+        port: u16,
+        /// A LAN device's address; none for this device.
+        #[serde(default)]
+        host: Option<std::net::IpAddr>,
+        tcp: bool,
+        rule: Option<String>,
+        allow: Vec<String>,
+    },
     ServiceRemove { name: String },
     /// Add a member to a service's chosen devices, or take it off.
     ServiceChoose { name: String, who: String, allow: bool },
@@ -473,10 +488,19 @@ pub async fn exec(
                 .map_err(|_| "no answer from the member".to_string())??;
             line(out, format!("delivered to {npub}"));
         }
-        Op::Forward { target, local, remote_port } => {
+        Op::Forward { target, local, remote_port, service } => {
             let mut rx = ctx.events.subscribe();
-            let id = ctx.client.forward_port(&target, local, remote_port);
-            let to = if remote_port == 0 { "its default service".to_string() } else { format!("port {remote_port}") };
+            let (id, to) = if let Some(name) = service {
+                let (all, members) = ctx.blocking(|c| Ok((c.mesh_services(), c.members()))).await?;
+                let npub = crate::ui::resolve(&members, &target)?;
+                let Some(m) = all.into_iter().find(|m| m.npub == npub && m.service.name == name) else {
+                    return Err(format!("{} offers no service named {name} (`noscat expose list`)", crate::ui::label(&members, &npub)));
+                };
+                (ctx.client.forward_service(&npub, local, &m.service), name)
+            } else {
+                let to = if remote_port == 0 { "its default service".to_string() } else { format!("port {remote_port}") };
+                (ctx.client.forward_port(&target, local, remote_port), to)
+            };
             line(out, format!("forwarding tcp/{local} to {target} ({to}); Ctrl-C stops"));
             let stopped = async {
                 loop {
@@ -505,7 +529,13 @@ pub async fn exec(
                     .await?;
                 for (s, rule) in saved.iter().zip(rules) {
                     let who = rule.map_or_else(String::new, |r| format!(", {}", service_rule_text(&r, &members)));
-                    line(out, format!("  {:<20} port {:<5} {}{who}", s.name, s.port, s.kind));
+                    match s.host {
+                        Some(ip) => line(
+                            out,
+                            format!("  {:<20} {} on the network, {}{who}", s.name, SocketAddr::new(ip, s.port), s.kind),
+                        ),
+                        None => line(out, format!("  {:<20} port {:<5} {}{who}", s.name, s.port, s.kind)),
+                    }
                 }
                 for p in &quick {
                     line(out, format!("  {:<20} port {:<5} quick expose, while its command runs", p, p));
@@ -520,18 +550,19 @@ pub async fn exec(
                     let how = match (&m.url, m.service.kind) {
                         (Some(url), _) => url.clone(),
                         (None, noscat_client::ServiceKind::Tcp) => {
-                            format!("tcp: noscat forward {} --remote-port {} --port <local port>", m.npub, m.service.port)
+                            format!("tcp: noscat forward {} --service {} --port <local port>", m.npub, m.service.name)
                         }
                         (None, _) => "web: run `noscat up` for its browser URL".to_string(),
                     };
-                    line(out, format!("  {who}{off}: {} ({}) {how}", m.service.name, m.service.port));
+                    let at = if m.service.on_lan() { "on its network".to_string() } else { format!("port {}", m.service.port) };
+                    line(out, format!("  {who}{off}: {} ({at}) {how}", m.service.name));
                 }
             }
             if proxy.is_none() && all.iter().any(|m| !m.this_device && m.service.kind == noscat_client::ServiceKind::Web) {
                 line(out, "browser URLs work while `noscat up` runs (it serves them on 127.0.0.1:7080)");
             }
         }
-        Op::ServiceAdd { name, port, tcp, rule, allow } => {
+        Op::ServiceAdd { name, port, host, tcp, rule, allow } => {
             use noscat_client::ServiceAccess;
             let kind = if tcp { noscat_client::ServiceKind::Tcp } else { noscat_client::ServiceKind::Web };
             let members = ctx.blocking(|c| Ok(c.members())).await?;
@@ -547,11 +578,15 @@ pub async fn exec(
             let n = name.clone();
             let rule = ctx
                 .blocking(move |c| {
-                    c.add_service_with(noscat_client::Service { name: n.clone(), port, kind }, access.as_ref())?;
+                    c.add_service_with(noscat_client::Service { name: n.clone(), port, kind, host }, access.as_ref())?;
                     c.service_access(&n)
                 })
                 .await?;
-            line(out, format!("members now see {name} (local port {port}, {kind}); {}", service_rule_text(&rule, &members)));
+            let at = match host {
+                Some(ip) => format!("{} on this device's network", SocketAddr::new(ip, port)),
+                None => format!("local port {port}"),
+            };
+            line(out, format!("members now see {name} ({at}, {kind}); {}", service_rule_text(&rule, &members)));
         }
         Op::ServiceChoose { name, who, allow } => {
             use noscat_client::ServiceAccess;

@@ -236,6 +236,15 @@ fn cli_end_to_end() {
     assert!(!rig.ok(&a, &["access"]).contains("blocked"));
     rig.ok(&a, &["expose", "remove", "db"]);
 
+    // A device on the network: a private address only, nobody until chosen.
+    let lan = rig.ok(&a, &["expose", "add", "printer", "192.168.1.50:80"]);
+    assert!(lan.contains("192.168.1.50:80 on this device's network") && lan.contains("none yet"), "{lan}");
+    assert!(rig.ok(&a, &["expose", "list"]).contains("192.168.1.50:80 on the network"));
+    for bad in ["8.8.8.8:80", "127.0.0.1:80", "printer.lan:80"] {
+        assert!(!rig.cmd(&a, &["expose", "add", "out", bad]).output().unwrap().status.success(), "{bad} is refused");
+    }
+    rig.ok(&a, &["expose", "remove", "printer"]);
+
     // B (not running) sends to A.
     let said = rig.ok(&b, &["chat", &a.npub, "hello", "from", "b"]);
     assert!(said.contains("delivered"), "{said}");

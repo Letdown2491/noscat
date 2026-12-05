@@ -205,7 +205,12 @@ impl Proxy {
             return None;
         }
         if entry.this_device {
-            return Some(format!("http://localhost:{}", service.port));
+            // A LAN service is opened where it is, on the network.
+            return match service.host {
+                Some(ip) => Some(format!("http://{}", std::net::SocketAddr::new(ip, service.port))),
+                None if service.port == 0 => None,
+                None => Some(format!("http://localhost:{}", service.port)),
+            };
         }
         Some(format!("http://{}.{}.localhost:{}", service.name, entry.label, self.port))
     }

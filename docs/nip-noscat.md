@@ -311,7 +311,7 @@ application message whose inner event is:
 |---|---|
 | kind | `21195` |
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
-| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below) |
+| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
 
 A member is online while its latest advert is under 10 minutes old.
 Members feed the FIPS advert to their data plane; it is how they learn
@@ -347,6 +347,24 @@ Devices before 0.8.0 ignore the tag.
 A member that advertises `["open", "1"]` is opened by service name
 (Open, tag 5), so it applies the rule of the service asked for; to a
 member without it, openers use Forward by the service's port.
+
+Since Noscat 0.10.0 a device may also offer a service on another device
+on its network: one private IP address and port it connects to for its
+members (in Noscat, `10/8`, `172.16/12`, `192.168/16`, `169.254/16` or
+IPv6 `fc00::/7`; never a hostname, a subnet, loopback or a public
+address). Its advert tag names no address and no port:
+
+```
+["lan-service", "<name>", "<kind>"]
+```
+
+with name and kind as above, and the same limit of 32 and unique names
+across both tags. It is opened by name only (Open, tag 5): a Forward by
+port never reaches it, so a device that predates the tag, which ignores
+it, cannot open a different service on the same port by mistake. The
+device bridges each stream to the address as it bridges a loopback
+port; the LAN device sees the offering device's address, not the
+member's.
 
 Noscat gives members' web services browser URLs on each device: a proxy on
 `127.0.0.1:7080` routes `http://<service>.<device>.localhost:7080` by the
@@ -484,8 +502,8 @@ then raw bytes both ways until either side finishes
 
 Since Noscat 0.10.0. A forward to the accepter's service called `name`
 (a DNS label as in Services; a name of only digits is the quick expose
-of that port), bridged as Forward bridges a port; `1` when it offers no
-such service. Openers send it only to members whose adverts carry
+of that port), bridged as Forward bridges a port, or to the address of
+a LAN service; `1` when it offers no such service. Openers send it only to members whose adverts carry
 `["open", "1"]`: a member that predates it ends a stream with a tag it
 does not know instead of answering. A malformed name ends the stream.
 

@@ -78,7 +78,8 @@ def main():
     mode = sys.argv[1]
     port = int(sys.argv[2])
     if mode == "serve":
-        srv = Server(("127.0.0.1", port), Handler)
+        # A fourth argument binds another address (a LAN device).
+        srv = Server((sys.argv[4] if len(sys.argv) > 4 else "127.0.0.1", port), Handler)
         srv.tag = sys.argv[3]
         srv.serve_forever()
     host = sys.argv[3]

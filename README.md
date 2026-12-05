@@ -342,6 +342,15 @@ A rule that stops allowing a member ends what it has open on that service. Remov
 Each is a port on that device's loopback: `127.0.0.1`, or `::1` when
 nothing answers there (Vite's default on many systems).
 
+A device can also offer a service on another device on its network, such as a printer or a NAS, by its address and port:
+
+```
+noscat expose add printer 192.168.1.50:80 --allow laptop   # a web page on the network
+noscat expose add nas 192.168.1.20:22 --tcp                  # nobody may use it yet
+```
+
+The address must be a private IP address on this network (`10.x`, `172.16` to `172.31`, `192.168.x`, `169.254.x`, or IPv6 `fc00::/7`), never a hostname, so a change in DNS cannot send members somewhere else. Without a flag nobody may use it until you choose devices. Reserve the device's address on your router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it. Members see such a service without its address, and open it by name; members on Noscat before 0.10.0 do not see it.
+
 On another member running `noscat up`, open
 `http://grafana.home-server.localhost:7080` (`http://localhost:7080` lists
 them all; `--proxy-port` moves it); a quick expose at
@@ -351,12 +360,14 @@ pages; other web sites and other members' services are refused. A TCP
 service is forwarded instead:
 
 ```
-noscat forward <npub> --port 15432 --remote-port 5432
+noscat forward <npub> --port 15432 --service db
 ```
+
+`--remote-port 5432` reaches the same service by its port, but only a service on the member itself; a service on its network is reached by name.
 
 Safari has not been tested with `*.localhost` URLs. Where a browser does
 not open one, forward the service the same way (`--port 13000
---remote-port 3000` for grafana above) and open `http://localhost:13000`.
+--service grafana` for grafana above) and open `http://localhost:13000`.
 A site that depends on its address may behave differently there.
 
 Who may connect is the member's services access group (`noscat access`) and the service's own rule (`noscat expose list`).

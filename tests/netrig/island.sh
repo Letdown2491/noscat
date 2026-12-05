@@ -25,7 +25,9 @@
 #           the service by name, the quick expose by its port, an upgraded
 #           connection echoing, a 404 page for an unknown name, a 403 for
 #           another site's Origin, and after A's rename the new name and a
-#           redirect from the old one.
+#           redirect from the old one. Then a LAN service: L, a device on a
+#           private network only A reaches, offered by A by its address;
+#           B gets it by name once A chooses B, and never reaches L itself.
 #
 # env: DUMP=<a|b|c|d|e> (print that device's log at the end), RUST_LOG
 set -eu
@@ -193,6 +195,29 @@ services)
   svc_says b "308 location=http://site.alpha-two.localhost:7080/x" get 7080 site.a.localhost:7080 || fail "the old name does not redirect"
   cli b expose list 2>&1 | grep -q "http://site.alpha-two.localhost:7080" || fail "b's expose list lacks a's URL"
   echo "ok: expose list on b shows a's URL"
+
+  echo "=== a LAN service: A offers L's page (192.168.50.10:8080) on a network only A reaches"
+  ip netns add l
+  ip link add v-l type veth peer name eth1 netns a
+  ip link set v-l netns l
+  ns a ip addr add 192.168.50.1/24 dev eth1
+  ns a ip link set eth1 up
+  ns l ip addr add 192.168.50.10/24 dev v-l
+  ns l ip link set v-l up
+  ns l ip link set lo up
+  svc l serve 8080 printer 0.0.0.0 > /logs/svc-printer.log 2>&1 &
+  sleep 1
+  cli a expose add printer 192.168.50.10:8080 > /logs/a-lan.log 2>&1 || fail "expose add printer: $(cat /logs/a-lan.log)"
+  grep -q "none yet" /logs/a-lan.log || fail "a new LAN service is not for nobody: $(cat /logs/a-lan.log)"
+  lan_listed() { cli b expose list 2>&1 | grep -q "printer (on its network)"; }
+  until_ok 60 "b sees the LAN service without its address" lan_listed
+  cli b expose list 2>&1 | grep -q "192.168.50" && fail "b's list shows the LAN address"
+  svc_says b "502" get 7080 printer.alpha-two.localhost:7080 || fail "b opened the LAN service before it was chosen"
+  echo "ok: nobody until chosen"
+  cli a expose allow printer "$(npub b)" > /dev/null || fail "expose allow printer"
+  until_ok 30 "b opens the LAN service by name" svc_says b "200 printer /x" get 7080 printer.alpha-two.localhost:7080
+  ns b timeout 5 python3 -c "import socket; socket.create_connection(('192.168.50.10', 8080), 3)" 2> /dev/null && fail "b reaches L directly"
+  echo "ok: b never reaches L itself"
   ;;
 linear)
   echo "=== island with no relay: C, D cut off; A adds E and removes D; heal"
