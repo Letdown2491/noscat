@@ -125,6 +125,22 @@ protocol and host below are built after it.
       mouse, long press as right click, pinch to zoom, on-screen keyboard
       with a key bar (Esc, Ctrl, Alt).
 
+## Carried over from the 0.10.0 audit
+
+Found in the audit before 0.10.0 and left for this release (the notes are in the maintainer's audit file). Each is small; do them alongside phase 1.
+
+- [ ] Privacy: stop advertising services set to nobody, and advertise a chosen-devices service only to the devices chosen (today every member sees its name).
+- [ ] Privacy: move the info logs that carry npubs and LAN addresses to debug.
+- [ ] Performance: take the Activity and service saves (sealed writes with fsync) off the async workers and out from under their locks; coalesce `AccessRefused` events from one member in a burst; let the `opens` set forget departed members.
+- [ ] Licence: apply `docs/upstream/patches/0003` to `third_party/nvpn-fips-core`, so glibc Linux builds no longer pull in GPL `rustables` through the FIPS gateway (list it in `third_party/README.md`).
+- [ ] Shared names: consider `Clear-Site-Data` when a name moves to another host (service workers are already refused).
+- [ ] Tests: `open_service` fallbacks, a quick expose and a saved service on one port.
+- [ ] CI: pin the GitHub Actions in all repos by commit SHA.
+- [ ] Android toolchain: AGP, Kotlin and the target SDK are behind; bump them in noscat-android.
+- [ ] Relay: bump the indirect Go modules (pion/dtls among them) in noscat-relay.
+- [ ] Website: `site/index.html` still lags the 0.10.0 features (service rules, LAN services, suggestions, shared names).
+- [ ] Upstream-blocked, watch only: the unsound heapless and lru under nostr and FIPS, the unmaintained crates under nostr-sdk 0.44, openmls and GPUI.
+
 ## Phase 4: release
 
 - [ ] Settings in both apps' Access section and the CLI (off, view only, view and
