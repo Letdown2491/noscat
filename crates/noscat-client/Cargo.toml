@@ -21,6 +21,14 @@ serde_json = { workspace = true }
 # Hosting a terminal (0.6): computers only; phones are viewers.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 portable-pty = "0.9"
+# Suggested services (0.10.0): what devices on the network announce
+# (the mDNS crate FIPS already uses, BSD fixes included).
+mdns-sd = { package = "nvpn-mdns-sd", version = "0.19.2" }
+
+# Suggested services: listening ports and their programs. Linux reads
+# /proc itself (it also gives each socket's owner).
+[target.'cfg(not(any(target_os = "linux", target_os = "android", target_os = "ios")))'.dependencies]
+listeners = "0.6"
 
 [dev-dependencies]
 nostr-relay-builder = "0.44"

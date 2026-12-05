@@ -245,6 +245,14 @@ fn cli_end_to_end() {
     }
     rig.ok(&a, &["expose", "remove", "printer"]);
 
+    // Suggestions: a port this test listens on is offered, with the
+    // command that shares it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let suggested = rig.ok(&a, &["expose", "suggest"]);
+    assert!(suggested.contains(&format!(" {port}")) && suggested.contains("noscat expose add"), "{suggested}");
+    drop(listener);
+
     // B (not running) sends to A.
     let said = rig.ok(&b, &["chat", &a.npub, "hello", "from", "b"]);
     assert!(said.contains("delivered"), "{said}");

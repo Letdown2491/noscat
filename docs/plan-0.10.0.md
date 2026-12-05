@@ -59,12 +59,14 @@ Decided 2026-12-04:
 
 ## Phase 4: suggested services
 
-- [ ] Desktop app and CLI (`noscat expose suggest`, name to be settled): list the ports this computer listens on, on Linux, Windows, macOS (desktop app in 0.12.0) and FreeBSD, without root. Name each by its program or a well-known port, otherwise "Unknown service on port N". **Share** opens the share dialog with its access choice, set to chosen devices; nothing is shared until then. **Not now** and **Don't ask again** stay on the device.
-- [ ] While the desktop app is open, offer a dev server when its port opens (the "later" of #21).
-- [ ] Never suggest Noscat's own ports, the Docker API or debugging ports. Warn about services that often have no login (databases, Redis, some AI model servers) and about services another user runs. Hide system services unless asked to show everything.
-- [ ] No Docker socket. No requests to an unknown port, except when the user asks to check one, on this computer, one port at a time.
-- [ ] The list stays out of logs and bug reports.
-- [ ] With phase 3: services other LAN devices announce (DNS-SD), as suggestions under the same rules.
+- [x] Desktop app and CLI (`noscat expose suggest [--all] [--network]`): list the ports this computer listens on, on Linux, Windows, macOS (desktop app in 0.12.0) and FreeBSD, without root. Name each by its program or a well-known port, otherwise "Unknown service on port N". **Share** opens the share dialog with its access choice, set to chosen devices; nothing is shared until then. **Not now** and **Don't ask again** stay on the device.
+- [x] While the desktop app is open, offer a dev server when its port opens (the "later" of #21).
+- [x] Never suggest Noscat's own ports, the Docker API or debugging ports. Warn about services that often have no login (databases, Redis, some AI model servers) and about services another user runs. Hide system services unless asked to show everything.
+- [x] No Docker socket. No requests to an unknown port, except when the user asks to check one, on this computer, one port at a time.
+- [x] The list stays out of logs and bug reports.
+- [x] With phase 3: services other LAN devices announce (DNS-SD), as suggestions under the same rules.
+
+Decisions: Linux reads `/proc/net/tcp` and `/proc/net/tcp6` itself, which lists every listening socket with its owner without root, and finds programs in `/proc/<pid>/fd`; the other systems use the `listeners` crate, which sees only sockets whose process this user may read, so "another user runs it" is Linux only. Suggestions name the program first and the port second, except for runtimes such as `node` and `python`, where the port says more (5173 is Vite). Checking an unknown port on request is left out: nothing in phase 4 contacts a port. Network suggestions use the mDNS crate FIPS already uses, offer the first private IPv4 address (an IPv6 link-local address needs its interface, which a saved address cannot keep), and run only when asked, since they send queries. Android has no suggestions: a phone offers no services yet. The desktop keeps Don't ask again in `settings.json` (`never_suggest`), and Not now until it restarts.
 
 ## Phase 5: backup hosts
 

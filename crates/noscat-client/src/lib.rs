@@ -46,10 +46,12 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use noscat_core::{pairing_uri, parse_pairing_relays, parse_pairing_target};
 mod proxy;
+mod suggest;
 mod terminal;
 
 pub use noscat_core::services::{Service, ServiceKind};
 pub use proxy::DEFAULT_PROXY_PORT;
+pub use suggest::Suggestion;
 
 /// A stream whose header (a text message whole) has not arrived in this
 /// long is dropped.
@@ -2296,6 +2298,36 @@ impl Client {
         let mut v: Vec<u16> = self.inner.serving.lock().map(|s| s.ports.iter().copied().collect()).unwrap_or_default();
         v.sort_unstable();
         v
+    }
+
+    /// Services this computer could share (0.10.0): the TCP ports it
+    /// listens on, on loopback or every address, named by program or
+    /// well-known port, without those already shared, Noscat's own, the
+    /// Docker API and debugging ports. `all` adds system services (ports
+    /// below 1024, root's, known daemons). Nothing is sent anywhere and no
+    /// port is probed; keep the list out of logs. Blocking (it reads the
+    /// system's socket tables); empty on a phone.
+    #[must_use]
+    pub fn suggest_services(&self, all: bool) -> Vec<Suggestion> {
+        let saved = self.services();
+        let mut skip: Vec<u16> = saved.iter().filter(|s| s.host.is_none()).map(|s| s.port).collect();
+        skip.extend(self.served_ports());
+        skip.extend(self.proxy_port());
+        let taken: Vec<String> = saved.into_iter().map(|s| s.name).collect();
+        suggest::local(&skip, &taken, all)
+    }
+
+    /// Services devices on this computer's network announce (DNS-SD:
+    /// web pages, printers, SSH, file shares, screens), gathered for
+    /// `wait`, each at a private address, without those already shared,
+    /// ready to offer as LAN services (0.10.0). Only when the user asks:
+    /// it sends mDNS queries. Blocking for `wait`; empty on a phone.
+    #[must_use]
+    pub fn suggest_network_services(&self, wait: Duration) -> Vec<Suggestion> {
+        let saved = self.services();
+        let skip: Vec<(std::net::IpAddr, u16)> = saved.iter().filter_map(|s| s.host.map(|h| (h, s.port))).collect();
+        let taken: Vec<String> = saved.into_iter().map(|s| s.name).collect();
+        suggest::network(wait, &skip, &taken)
     }
 
     /// This device's saved services, in the order added.

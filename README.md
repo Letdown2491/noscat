@@ -349,6 +349,16 @@ noscat expose add printer 192.168.1.50:80 --allow laptop   # a web page on the n
 noscat expose add nas 192.168.1.20:22 --tcp                  # nobody may use it yet
 ```
 
+To see what this computer could share, ask for suggestions. Each comes with the command that shares it, and nothing is shared until you run one:
+
+```
+noscat expose suggest                      # programs listening here, named by program or port
+noscat expose suggest --all                # system services too
+noscat expose suggest --network            # also what devices on the network announce (printers, NAS)
+```
+
+Suggestions read the system's own list of listening ports and never contact a port. Noscat's own ports, the Docker API and debugging ports are never suggested, and services that often have no login (Redis, MongoDB, Ollama and similar) carry a warning.
+
 The address must be a private IP address on this network (`10.x`, `172.16` to `172.31`, `192.168.x`, `169.254.x`, or IPv6 `fc00::/7`), never a hostname, so a change in DNS cannot send members somewhere else. Without a flag nobody may use it until you choose devices. Reserve the device's address on your router, or it may later belong to another device. The LAN device sees this device's address, not the member's, so Noscat's rules are the only check on who uses it. Members see such a service without its address, and open it by name; members on Noscat before 0.10.0 do not see it.
 
 On another member running `noscat up`, open
