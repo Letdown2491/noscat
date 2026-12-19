@@ -163,7 +163,7 @@ is their contract:
   directly (from crates.io; during a release's development, from a local
   checkout through `[patch.crates-io]`, removed at release).
 
-- `~/Documents/noscat-relay`: a members-only relay (Go, khatru) for one
+- `~/Documents/noscat-relay`: a members-only relay (Rust since 0.5.0) for one
   mesh. It reads its member list from `noscat mesh members` output (the
   first word of each line, an npub or hex key), so keep each member's
   npub first on its line; it serves only the

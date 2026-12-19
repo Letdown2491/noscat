@@ -147,8 +147,8 @@ sudo loginctl enable-linger "$USER"     # keep your services running when you lo
 ```
 
 **Check:** `journalctl --user -u noscat-relay -n 20` shows
-`Relay listening on 127.0.0.1:3340 for wss://relay.example.com` and
-`STUN on udp [::]:3478`. `members: source listed nobody` is expected:
+`listening on 127.0.0.1:3340 for wss://relay.example.com` and
+`STUN on udp [::]:3478`. `members: the source listed nobody` is expected:
 there is no mesh yet.
 
 ## Step 4: Put HTTPS in front of the relay
@@ -262,7 +262,7 @@ directly).
 - **Removing a lost or sold device**: on the server (or any member with
   the command line), `noscat mesh remove <its npub>`; `noscat mesh
   members` lists the npubs. Its key no longer opens anything in the mesh,
-  and the relay refuses it at once. (The apps cannot remove other devices
+  and the relay refuses it within a minute. (The apps cannot remove other devices
   yet; a phone or computer leaving on its own uses **Forget mesh** in its
   Settings.)
 - **Terminals and access**: each device decides what the others may do
@@ -348,12 +348,12 @@ build both yourself:
 - **Noscat**, with a Rust toolchain: `cargo install --locked noscat`
   (other ways in [`INSTALL.md`](../INSTALL.md)). It installs to
   `~/.cargo/bin`, so use that path in `MEMBERS_COMMAND`.
-- **The relay**, with Go 1.26 or later:
+- **The relay**, with Rust 1.89 or later and a C compiler:
 
   ```bash
   git clone https://github.com/Letdown2491/noscat-relay ~/noscat-relay
   cd ~/noscat-relay
-  go build -trimpath -ldflags="-s -w" -o noscat-relay .
+  cargo build --release --locked && cp target/release/noscat-relay .
   cp .env.example .env
   ```
 

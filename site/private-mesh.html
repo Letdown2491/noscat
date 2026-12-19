@@ -232,7 +232,7 @@ cp noscat-relay.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now noscat-relay
 sudo loginctl enable-linger "$USER"     # keep your services running when you log out</pre><button type="button">copy</button></div>
-        <div class="callout"><strong>Check:</strong> <code>journalctl --user -u noscat-relay -n 20</code> shows <code>Relay listening on 127.0.0.1:3340 for wss://relay.example.com</code> and <code>STUN on udp [::]:3478</code>. <code>members: source listed nobody</code> is expected: there is no mesh yet.</div>
+        <div class="callout"><strong>Check:</strong> <code>journalctl --user -u noscat-relay -n 20</code> shows <code>listening on 127.0.0.1:3340 for wss://relay.example.com</code> and <code>STUN on udp [::]:3478</code>. <code>members: the source listed nobody</code> is expected: there is no mesh yet.</div>
       </div>
 
       <div class="step" id="s4">
@@ -304,7 +304,7 @@ noscat mesh stun add 203.0.113.10:3478</pre><button type="button">copy</button><
         <div class="prose">
           <ul>
             <li><strong>Adding a device</strong>: step 6 again, with any member's pairing code (in the apps: <strong>Invite a device</strong>).</li>
-            <li><strong>Removing a lost or sold device</strong>: <code>noscat mesh remove &lt;its npub&gt;</code> on any member with the command line; <code>noscat mesh members</code> lists the npubs. Its key no longer opens anything in the mesh, and the relay refuses it at once. (The apps cannot remove other devices yet; a phone or computer leaving on its own uses <strong>Forget mesh</strong> in its Settings.)</li>
+            <li><strong>Removing a lost or sold device</strong>: <code>noscat mesh remove &lt;its npub&gt;</code> on any member with the command line; <code>noscat mesh members</code> lists the npubs. Its key no longer opens anything in the mesh, and the relay refuses it within a minute. (The apps cannot remove other devices yet; a phone or computer leaving on its own uses <strong>Forget mesh</strong> in its Settings.)</li>
             <li><strong>Terminals and access</strong>: each device decides what the others may do to it. The server has no app to ask you, so it refuses terminals until you allow a device: <code>noscat allow laptop control</code>.</li>
             <li><strong>Updating</strong>: rerun the install line from step 2 and <code>noscat service install</code> with the same options as in step 5. For the relay: read its <a href="https://github.com/Letdown2491/noscat-relay/blob/main/CHANGELOG.md">changelog</a>, then run the lines below (a running program cannot be downloaded over, so the new one replaces it). The two can restart in either order. The apps update like any app.</li>
           </ul>
@@ -364,11 +364,11 @@ journalctl --user -u noscat-relay -f     # the relay</pre><button type="button">
         <div class="prose">
           <p>Every release ships prebuilt binaries with <code>SHA256SUMS</code>, but you can build both yourself.</p>
           <p><strong>Noscat</strong>, with a Rust toolchain: <code>cargo install --locked noscat</code> (other ways on the <a href="./#install">install page</a>). It installs to <code>~/.cargo/bin</code>, so use that path in <code>MEMBERS_COMMAND</code>.</p>
-          <p><strong>The relay</strong>, with Go 1.26 or later, then carry on from "Open <code>.env</code>" in step 3:</p>
+          <p><strong>The relay</strong>, with Rust 1.89 or later and a C compiler, then carry on from "Open <code>.env</code>" in step 3:</p>
         </div>
         <div class="snippet"><pre>git clone https://github.com/Letdown2491/noscat-relay ~/noscat-relay
 cd ~/noscat-relay
-go build -trimpath -ldflags="-s -w" -o noscat-relay .
+cargo build --release --locked &amp;&amp; cp target/release/noscat-relay .
 cp .env.example .env</pre><button type="button">copy</button></div>
       </div>
 

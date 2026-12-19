@@ -48,14 +48,10 @@ what happens from the tag on, in order.
 Before noscat, so the relay features a release uses are out first. The
 repository has no CI:
 
-1. In the `golang:1.26` container: `go test -race ./...`, then build
-   `noscat-relay-linux-amd64` and `noscat-relay-linux-arm64`
-   (`CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath
-   -ldflags="-s -w"`) and write `SHA256SUMS` for both. The private mesh
-   guide downloads them by these names.
+1. In the `noscat-dev` container: `cargo test --release`, `cargo clippy --all-targets -- -D warnings` and `cargo audit`. Build the exporter for the Go versions' database for each architecture in the `golang:1.26` container, in `migrate/` (`CGO_ENABLED=0 GOOS=linux GOARCH=<arch> go build -trimpath -buildvcs=false -ldflags="-s -w"`). Then build both binaries in the `messense/cargo-zigbuild` container (`rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl`, then `NOSCAT_RELAY_EXPORT=<the exporter for this architecture> cargo zigbuild --release --locked --target <target>` for each): the exporter goes inside, and without it a relay updated from 0.4 does not start. Name them `noscat-relay-linux-amd64` and `noscat-relay-linux-arm64`, which the private mesh guide downloads, and write `SHA256SUMS`. Check the move from 0.4 with the ignored test in `tests/upgrade.rs`.
 2. Check the date of the version's section in `CHANGELOG.md`.
 3. Push `main`, tag, push the tag, and create the GitHub release with the
-   three files and that section as its notes. Put changes that need the
+   binaries, `SHA256SUMS` and that section as its notes. Put changes that need the
    operator to act first.
 
 ## 1. noscat

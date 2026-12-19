@@ -76,6 +76,8 @@ FIPS lands in; reviewed with the rest of this plan):
       go-nostr's `NEG-ERROR` label (the spec says `NEG-ERR`), and both
       are left as they are until this replaces them.
 
+  Ported ahead of this release as noscat-relay 0.5.0 (2026-12-19), as a library with a thin binary so noscat can embed it. Not on nostr-relay-builder: its policies see only a socket address, never the key that logged in, and COUNT and NEG-OPEN skip them. Left for this release: running it inside noscat.
+
 ## Release
 
 - [ ] Docs in all three repos (README, API, man page for `join` and

@@ -1157,7 +1157,7 @@ impl Device {
     /// or held back events it named. A refusal for want of login is tried
     /// once more after the login and is not remembered as "no NIP-77". So
     /// is silence from a relay this device logs in to: khatru relays (go-nostr
-    /// v0.52.3, noscat-relay among them) label their refusals `NEG-ERROR`
+    /// v0.52.3, noscat-relay up to 0.4 among them) label their refusals `NEG-ERROR`
     /// instead of NIP-77's `NEG-ERR`, which nostr-sdk cannot read, so there a
     /// refusal before the login looks like silence. To not wait that out on
     /// every start (the first NEG-OPEN often goes out before the login),
