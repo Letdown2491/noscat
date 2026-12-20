@@ -161,8 +161,8 @@ That is all: both are relays, both answer STUN, and pairing codes name both.
 
 Nobody joins again. Update every device, in any order, and the mesh switches to its own devices as relays by itself once the last one is updated and a reachable device is confirmed from another network.
 
-- **Keep your noscat-relay running until then.** Before the switch, `noscat mesh relays` and the apps' Settings > Network say which devices the mesh is waiting for. After it, `noscat mesh relays` says `built in`, and the apps list your old relays as no longer needed.
-- **After the switch** the old relays are only a last resort, for a device that has reached no member for a few minutes. Keep your noscat-relay for that if you like. To do without it, run `noscat mesh relays remove wss://relay.example.com` and stop it. With it go its domain name, certificate and web server, unless you use them for something else.
+- **Keep your noscat-relay running until then.** Before the switch, `noscat mesh relays` and the apps' Settings > Network say which devices the mesh is waiting for. After it, `noscat mesh relays` says `built in`, and the apps show your relay as a fallback relay.
+- **After the switch** the old relays are only a last resort, for a device that has reached no member for a few minutes. Keep your noscat-relay for that if you like, but it helps only if it runs on another machine than your reachable device: when that server is down, so is the relay. To do without it, run `noscat mesh relays remove wss://relay.example.com` and stop it. With it go its domain name, certificate and web server, unless you use them for something else.
 - **A device that stays on an older version** keeps the whole mesh on the old relays. Update it, or remove it with `noscat mesh remove <its npub>`.
 
 Guides for setting up noscat-relay itself are in [its README](https://github.com/Letdown2491/noscat-relay).
