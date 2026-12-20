@@ -39,7 +39,7 @@ Every Noscat device runs its own relay. A mesh no longer needs a separate relay,
 - [x] A mesh with no reachable device stays on its relays.
 - [x] After the switch, an old version cannot be added: the app says to update it first.
 - [x] The last resort: a device that reaches no member for a few minutes asks the old relays, until it finds one.
-- [x] The Relays page shows "Built in" after the switch, and which devices it is waiting for before it.
+- [x] The apps show which devices the mesh is waiting for before the switch, and after it only old relays that are left (changed 2026-12-20: no "Built in" row, since there is nothing to do about it).
 
 ## Phase 4: reachable devices
 
@@ -75,7 +75,7 @@ Every Noscat device runs its own relay. A mesh no longer needs a separate relay,
 ## Phase 8: release
 
 - [x] Docs, API.md, the man page and the site in all repos, with the private mesh guide rewritten.
-- [ ] Release notes that start with what to do: update every device, and do not turn off noscat-relay until the Relays page says "Built in".
+- [ ] Release notes that start with what to do: update every device, and do not turn off noscat-relay until the apps list it as no longer needed, or `noscat mesh relays` says `built in`.
 - [ ] Lockstep 0.11.0 per `docs/releasing.md`, with noscat-relay 0.5.0.
 
 ## Known limit

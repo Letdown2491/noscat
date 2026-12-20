@@ -283,7 +283,7 @@ noscat mesh join 'noscat:npub1...'</pre><button type="button">copy</button></div
         <div class="prose"><p>Nobody joins again. Update every device, in any order, and the mesh switches to its own devices as relays by itself once the last one is updated and a reachable device is confirmed from another network.</p></div>
         <div class="prose">
           <ul>
-            <li><strong>Keep your noscat-relay running until then.</strong> <code>noscat mesh relays</code>, or the Relays page in the apps, says <code>built in</code> when the mesh has switched, and which devices it is waiting for before that.</li>
+            <li><strong>Keep your noscat-relay running until then.</strong> Before the switch, <code>noscat mesh relays</code> and the apps' Settings &gt; Network say which devices the mesh is waiting for. After it, <code>noscat mesh relays</code> says <code>built in</code>, and the apps list your old relays as no longer needed.</li>
             <li><strong>After the switch</strong> the old relays are only a last resort, for a device that has reached no member for a few minutes. Keep your noscat-relay for that if you like. To do without it, run <code>noscat mesh relays remove wss://relay.example.com</code> and stop it. With it go its domain name, certificate and web server, unless you use them for something else.</li>
             <li><strong>A device that stays on an older version</strong> keeps the whole mesh on the old relays. Update it, or remove it with <code>noscat mesh remove &lt;its npub&gt;</code>.</li>
           </ul>
