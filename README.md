@@ -189,7 +189,7 @@ Every member can invite and remove:
 ```
 noscat mesh members            # who is in, names, presence, who is still joining
 noscat mesh remove <npub>
-noscat mesh leave              # this device leaves (waits up to 2 minutes; --timeout changes it)
+noscat mesh leave              # this device leaves (waits up to 2 minutes; --timeout changes it; --force leaves without telling the others)
 ```
 
 Changes to the mesh reach the devices that are connected at once, and the others when they come back. If two devices change it at the same moment, one change wins, every device settles on that one, and the other device says so, so you can make the change again. In a mesh still on outside relays, a change needs one of those relays; with none reachable it fails with "no relay reachable" and nothing changes. Connections between members go on.
@@ -237,7 +237,7 @@ Blocking a member refuses it everything, whatever its rules, and ends what it ha
 
 A mesh whose devices are ever on different networks needs at least one member the others can reach from the internet: a home server with a forwarded UDP port, a VPS, anything with a public IPv6 address. Start it with `--reachable`, which learns the address by itself, or `--reachable <ip:port>` to give it. It listens on UDP 41641 unless `--listen` says otherwise, and that one port is all it needs open. Besides connecting the others, it tells them their own public address (STUN), so they can connect to each other directly. Members behind NAT do that where they can, and go through a reachable member otherwise.
 
-Two reachable devices are better than one: the mesh stays connected while either is off. `noscat mesh members` says when there is none or only one, what to change on this computer to make it reachable, and whether a device on another network has confirmed it. Phones are never reachable devices.
+Two reachable devices are better than one: the mesh stays connected while either is off. `noscat mesh relays` says when there is none or only one, and what to change on this computer to make it reachable. `noscat mesh members` marks one that no device on another network has confirmed yet. Phones are never reachable devices.
 
 Members on the same LAN find each other by mDNS (`--no-lan` turns that
 off), and `--peer <npub>@<ip:port>` (repeatable) gives a device's known

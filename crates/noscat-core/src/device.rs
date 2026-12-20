@@ -122,6 +122,8 @@ const REJOIN_STEP: Duration = Duration::from_secs(10);
 /// A member handles one device's rejoin requests at most this often (a
 /// device waiting in `join` repeats its request every 15 seconds).
 const REJOIN_ANSWER_GAP: Duration = Duration::from_secs(2 * 60);
+/// How long a catch-up waits for members' relays.
+const SLOW_MEMBER_WAIT: Duration = Duration::from_secs(5);
 const SUB_GROUP: &str = "noscat-group";
 const SUB_INBOX: &str = "noscat-inbox";
 /// Wait before subscribing again after an own relay refused (see
@@ -344,6 +346,10 @@ struct SyncState {
     /// this device already has, for NIP-77 catch-up.
     #[serde(default)]
     items: HashMap<String, u64>,
+    /// Events from before this were forgotten, there being too many: asked
+    /// for what is older, relays would send all of it again.
+    #[serde(default)]
+    forgotten: u64,
     /// Each relay's last NIP-77 answer, by relay key: whether it reconciled,
     /// and when it was asked.
     #[serde(default)]
@@ -354,6 +360,37 @@ struct SyncState {
     /// Members that run a relay themselves (npub, hex).
     #[serde(default)]
     hosts: BTreeSet<String>,
+}
+
+impl SyncState {
+    fn note(&mut self, id: String, at: u64, expires: Option<u64>) {
+        // Members' relays are asked for all they keep, not only what is new:
+        // an event can take days to reach one of them.
+        let keep_from = now().saturating_sub(NEG_HORIZON_SECS);
+        if let Some(t) = expires {
+            self.expire.insert(id.clone(), t);
+        }
+        // Its own time, even from the future: reconciliation compares
+        // ranges of the relay's (id, time) pairs with these.
+        self.items.insert(id, at);
+        let Self { items, expire, .. } = self;
+        expire.retain(|id, t| {
+            let keep = *t >= now();
+            if !keep {
+                items.remove(id);
+            }
+            keep
+        });
+        items.retain(|_, t| *t >= keep_from);
+        if items.len() > SYNC_ITEMS_MAX {
+            let mut times: Vec<u64> = items.values().copied().collect();
+            times.sort_unstable();
+            let cut = times[times.len() - SYNC_ITEMS_MAX];
+            items.retain(|_, t| *t >= cut);
+            self.forgotten = self.forgotten.max(cut);
+        }
+        expire.retain(|id, _| items.contains_key(id));
+    }
 }
 
 struct Inner {
@@ -419,7 +456,11 @@ struct Inner {
     /// which a one-shot `send`, `forward` or `shell` needs. The cost is one
     /// reply advert per member per start (the 2026-11-28 audit; fine at
     /// today's mesh sizes, see the relay-only idea in the 0.9.0 plan).
+    /// Built-in relays open one by one: each gets its own `hello` besides
+    /// (see [`Device::spawn_relay_watcher`]).
     greeted: std::sync::atomic::AtomicBool,
+    /// When this run began (Unix seconds).
+    started: u64,
     /// Newest join request time per device, so relays replaying the inbox
     /// do not repeat a prompt.
     join_requests: StdMutex<HashMap<PublicKey, JoinSeen>>,
@@ -428,6 +469,9 @@ struct Inner {
     readmitting: StdMutex<HashMap<PublicKey, std::time::Instant>>,
     /// When this device last asked for readmission.
     last_rejoin: StdMutex<Option<std::time::Instant>>,
+    /// When a member's relay last made this device publish a fresh key
+    /// package (see [`Device::offer_fresh_key_package`]).
+    last_fresh_package: StdMutex<Option<std::time::Instant>>,
     /// Digests of readmissions this device committed on its own: one that
     /// loses a race is not the user's change undone.
     auto_commits: StdMutex<std::collections::VecDeque<[u8; 32]>>,
@@ -436,8 +480,8 @@ struct Inner {
     /// While joining a private mesh: its relays (from the pairing code),
     /// used instead of this device's own.
     join_relays: StdMutex<Vec<String>>,
-    /// A resubscription after a refusal is scheduled.
-    retry_pending: std::sync::atomic::AtomicBool,
+    /// Relays a resubscription after a refusal is scheduled for.
+    retry_pending: StdMutex<BTreeSet<String>>,
     /// Refusals per relay since that relay last sent an event (the
     /// backoff): "auth-required" ones and the others. Another relay's
     /// events say nothing about this one.
@@ -817,13 +861,15 @@ impl Device {
             last_reply: StdMutex::new(HashMap::new()),
             reply_pending: std::sync::atomic::AtomicBool::new(false),
             greeted: std::sync::atomic::AtomicBool::new(false),
+            started: now(),
             join_requests: StdMutex::new(HashMap::new()),
             readmitting: StdMutex::new(HashMap::new()),
             last_rejoin: StdMutex::new(None),
+            last_fresh_package: StdMutex::new(None),
             auto_commits: StdMutex::new(std::collections::VecDeque::new()),
             login,
             join_relays: StdMutex::new(join_relays),
-            retry_pending: std::sync::atomic::AtomicBool::new(false),
+            retry_pending: StdMutex::new(BTreeSet::new()),
             refusals: StdMutex::new(HashMap::new()),
             batching: std::sync::atomic::AtomicBool::new(false),
             sync_unsaved: std::sync::atomic::AtomicBool::new(false),
@@ -856,11 +902,11 @@ impl Device {
             }
         }));
         // Links to members can be made while the relays are tried.
-        dev.apply_roster().await?;
+        dev.apply_roster_at_start().await?;
         dev.spawn_loop();
         dev.sync_relays(true).await;
         phase("relays connected and caught up");
-        dev.apply_roster().await?;
+        dev.apply_roster_at_start().await?;
         phase("roster applied");
         // In the background: a slow relay must not hold up the start.
         let d = dev.clone();
@@ -1058,6 +1104,22 @@ impl Device {
             return self.inner.join_relays.lock().unwrap_or_else(|p| p.into_inner()).clone();
         }
         Vec::new()
+    }
+
+    /// [`Self::apply_roster`], tried again when the data plane is too busy
+    /// to answer in time (a slow or overloaded machine): that must not stop
+    /// the device from starting.
+    async fn apply_roster_at_start(&self) -> Result<(), DeviceError> {
+        let mut tries = 0;
+        loop {
+            match self.apply_roster().await {
+                Err(e) if tries < 3 && e.to_string().contains("timed out") => {
+                    tries += 1;
+                    tracing::warn!("applying the roster: {e}; trying again");
+                }
+                r => return r,
+            }
+        }
     }
 
     /// Whether every other member runs a relay itself.
@@ -1433,11 +1495,26 @@ impl Device {
             .filter(|(_, r)| r.status() == RelayStatus::Connected)
             .map(|(u, _)| relay_key(u.as_str()))
             .collect();
-        let pages = relays.iter().filter(|r| up.contains(&relay_key(r))).map(|r| self.fetch_relay(r, ids, since));
+        let up: Vec<&String> = relays.iter().filter(|r| up.contains(&relay_key(r))).collect();
+        // The relay watcher asks each member's relay too: one that is slow
+        // to answer does not hold up the rest for long.
+        let mut needed = up.iter().filter(|r| ordinary(r)).count();
+        let mut pages: futures_util::stream::FuturesUnordered<_> =
+            up.into_iter().map(|r| async move { (ordinary(r), self.fetch_relay(r, ids, since).await.0) }).collect();
         let mut events: HashMap<EventId, Event> = HashMap::new();
-        for (evs, _) in futures_util::future::join_all(pages).await {
-            events.extend(evs.into_iter().map(|e| (e.id, e)));
+        let late = tokio::time::sleep(SLOW_MEMBER_WAIT);
+        tokio::pin!(late);
+        loop {
+            tokio::select! {
+                page = pages.next() => {
+                    let Some((outside, evs)) = page else { break };
+                    needed -= usize::from(outside);
+                    events.extend(evs.into_iter().map(|e| (e.id, e)));
+                }
+                () = &mut late, if needed == 0 => break,
+            }
         }
+        drop(pages);
         let mut events: Vec<Event> = events.into_values().collect();
         events.sort_by_key(|e| (e.created_at, e.id));
         if !events.is_empty() {
@@ -1477,6 +1554,10 @@ impl Device {
     }
 
     fn nip77_worth_trying(&self, relay: &str) -> bool {
+        // Every member's relay speaks it: a failure there is a bad moment.
+        if crate::embed::device_of(relay).is_some() {
+            return true;
+        }
         let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
         match s.nip77.get(&relay_key(relay)) {
             Some((false, asked)) => now() >= asked.saturating_add(NEG_RECHECK_SECS),
@@ -1489,6 +1570,9 @@ impl Device {
     /// may have been a refusal nostr-sdk could not read (see
     /// [`Self::reconcile_relay`]) or a slow moment.
     fn note_nip77(&self, relay: &str, works: bool, silent: bool) {
+        if crate::embed::device_of(relay).is_some() {
+            return;
+        }
         let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
         let key = relay_key(relay);
         if silent && matches!(s.nip77.get(&key), Some((true, _))) {
@@ -1639,31 +1723,9 @@ impl Device {
 
     /// Remember a group event as received, for NIP-77 catch-up (saved with
     /// the sync point).
-    fn note_item(&self, event: &Event) {
+fn note_item(&self, event: &Event) {
         let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
-        // Its own time, even from the future: reconciliation compares
-        // ranges of the relay's (id, time) pairs with these.
-        s.items.insert(event.id.to_hex(), event.created_at.as_secs());
-        // Members' relays are asked for all they keep, not only what is new:
-        // an event can take days to reach one of them.
-        let keep_from = now().saturating_sub(NEG_HORIZON_SECS);
-        if let Some(t) = event.tags.expiration() {
-            s.expire.insert(event.id.to_hex(), t.as_secs());
-        }
-        let gone: Vec<String> = s.expire.iter().filter(|(_, t)| **t < now()).map(|(id, _)| id.clone()).collect();
-        for id in gone {
-            s.expire.remove(&id);
-            s.items.remove(&id);
-        }
-        s.items.retain(|_, t| *t >= keep_from);
-        if s.items.len() > SYNC_ITEMS_MAX {
-            let mut times: Vec<u64> = s.items.values().copied().collect();
-            times.sort_unstable();
-            let cut = times[times.len() - SYNC_ITEMS_MAX];
-            s.items.retain(|_, t| *t >= cut);
-        }
-        let SyncState { items, expire, .. } = &mut *s;
-        expire.retain(|id, _| items.contains_key(id));
+        s.note(event.id.to_hex(), event.created_at.as_secs(), event.tags.expiration().map(|t| t.as_secs()));
     }
 
     /// Every group event one relay has since `since`. Each page asks for
@@ -1757,14 +1819,19 @@ impl Device {
             let g = self.inner.group.lock().await;
             if g.has_unsaved() { Some(g.snapshot()) } else { None }
         };
+        let mut saved = true;
         match snapshot {
             None => {}
-            Some(Err(e)) => tracing::warn!("saving the mesh state: {e}"),
+            Some(Err(e)) => {
+                tracing::warn!("saving the mesh state: {e}");
+                saved = false;
+            }
             Some(Ok(snap)) => {
                 let written = tokio::task::spawn_blocking(move || snap.write()).await;
                 if !matches!(written, Ok(Ok(()))) {
                     tracing::warn!("saving the mesh state failed; trying again at the next flush");
                     self.inner.group.lock().await.mark_unsaved();
+                    saved = false;
                 }
             }
         }
@@ -1772,7 +1839,9 @@ impl Device {
         if e.addresses_unsaved.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.save_addresses().await;
         }
-        if let Some(s) = sync {
+        if sync.is_some() && !saved {
+            self.inner.sync_unsaved.store(true, std::sync::atomic::Ordering::SeqCst);
+        } else if let Some(s) = sync {
             let dir = self.inner.cfg.dir.clone();
             let _ = tokio::task::spawn_blocking(move || save_sync(&dir, &s)).await;
         }
@@ -1884,9 +1953,12 @@ impl Device {
         if !self.logs_in_to(relay) {
             return;
         }
-        if self.inner.retry_pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let key = relay_key(relay);
+        if !self.inner.retry_pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone()) {
             return;
         }
+        // Once may be a member that has not heard of this device yet.
+        let mut stranded = false;
         let wait = {
             let mut all = self.inner.refusals.lock().unwrap_or_else(|p| p.into_inner());
             let n = all.entry(relay_key(relay)).or_default();
@@ -1896,6 +1968,7 @@ impl Device {
                 (AUTH_RETRY * 2u32.pow(k)).min(CLOSED_RETRY)
             } else {
                 let k = n.closed.min(6);
+                stranded = k > 0 && sub == SUB_GROUP && reason.contains(noscat_relay::NOT_A_MEMBER) && crate::embed::device_of(relay).is_some();
                 n.closed = n.closed.saturating_add(1);
                 (CLOSED_RETRY * 2u32.pow(k)).min(CLOSED_RETRY_MAX)
             }
@@ -1903,8 +1976,11 @@ impl Device {
         tracing::debug!(relay, sub, reason, ?wait, "subscription refused; trying again");
         let dev = self.clone();
         let h = tokio::spawn(async move {
+            if stranded {
+                dev.offer_fresh_key_package().await;
+            }
             tokio::time::sleep(wait).await;
-            dev.inner.retry_pending.store(false, std::sync::atomic::Ordering::SeqCst);
+            dev.inner.retry_pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             dev.subscribe_inbox().await;
             dev.resubscribe_group(true).await;
         });
@@ -1920,14 +1996,28 @@ impl Device {
         let h = tokio::spawn(async move {
             let mut opened = transport.opened.subscribe();
             let mut done: HashMap<PublicKey, (u64, Vec<[u8; 32]>)> = HashMap::new();
+            let mut greeted: BTreeSet<PublicKey> = BTreeSet::new();
             let mut last = now();
-            let mut wait = Duration::from_secs(1);
+            let mut next = tokio::time::Instant::now() + Duration::from_secs(1);
+            // Each on its own: one that is slow to answer holds up no other.
+            let mut asking = futures_util::stream::FuturesUnordered::new();
+            let mut busy: BTreeSet<PublicKey> = BTreeSet::new();
             loop {
-                if let Ok(Ok(())) = tokio::time::timeout(wait, opened.changed()).await {
+                tokio::select! {
+                    Some((d, n, ids, whole)) = asking.next(), if !asking.is_empty() => {
+                        busy.remove(&d);
+                        if whole {
+                            done.insert(d, (n, ids));
+                        } else {
+                            next = next.min(tokio::time::Instant::now() + Duration::from_secs(5));
+                        }
+                        continue;
+                    }
                     // Its login finishes just after it connects.
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok(()) = opened.changed() => tokio::time::sleep(Duration::from_secs(1)).await,
+                    () = tokio::time::sleep_until(next) => {}
                 }
-                wait = Duration::from_secs(30);
+                next = tokio::time::Instant::now() + Duration::from_secs(30);
                 if now().abs_diff(last) > RECHECK_SECS {
                     last = now();
                     done.clear();
@@ -1936,23 +2026,25 @@ impl Device {
                 let ids = dev.inner.group.lock().await.routing_ids();
                 let up = dev.connected().await;
                 done.retain(|d, _| opened.iter().any(|(o, _)| o == d));
-                let behind = opened.into_iter().filter(|(d, n)| {
-                    !ids.is_empty() && done.get(d).is_none_or(|x| *x != (*n, ids.clone()))
+                let new = opened.iter().map(|(d, _)| *d).filter(|d| {
+                    *d != dev.device() && !greeted.contains(d) && up.contains(&crate::embed::url_of(d))
                 });
-                // Together: one that is slow to answer holds up no other.
-                let asked = futures_util::future::join_all(behind.map(|(d, n)| {
-                    let (dev, up) = (&dev, &up);
-                    async move {
-                        let relay = crate::embed::url_of(&d);
-                        (d, n, up.contains(&relay) && dev.catch_up_late(&relay).await)
+                greeted.extend(dev.greet(new.collect()).await);
+                for (d, n) in opened {
+                    if ids.is_empty() || busy.contains(&d) || done.get(&d).is_some_and(|x| *x == (n, ids.clone())) {
+                        continue;
                     }
-                }));
-                for (d, n, whole) in asked.await {
-                    if whole {
-                        done.insert(d, (n, ids.clone()));
-                    } else {
-                        wait = Duration::from_secs(5);
+                    let relay = crate::embed::url_of(&d);
+                    if !up.contains(&relay) {
+                        next = next.min(tokio::time::Instant::now() + Duration::from_secs(5));
+                        continue;
                     }
+                    busy.insert(d);
+                    let (dev, ids) = (dev.clone(), ids.clone());
+                    asking.push(async move {
+                        let whole = dev.catch_up_late(&relay).await;
+                        (d, n, ids, whole)
+                    });
                 }
                 // A device that was not added in time is let go.
                 let over = dev.inner.embed.pending.lock().unwrap_or_else(|p| p.into_inner()).values().any(|until| *until <= now());
@@ -1971,7 +2063,8 @@ impl Device {
             let g = self.inner.group.lock().await;
             (g.routing_ids(), g.joined_at())
         };
-        let (mut events, whole) = self.fetch_relay(relay, &ids, 0).await;
+        let since = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).forgotten;
+        let (mut events, whole) = self.fetch_relay(relay, &ids, since).await;
         let _one = self.inner.catching_up.lock().await;
         events.sort_by_key(|e| (e.created_at, e.id));
         if !events.is_empty() {
@@ -2395,7 +2488,8 @@ impl Device {
             return;
         }
         let req = match marmot::transport::unwrap_join_request(self.inner.identity.keys(), event) {
-            Ok(Some(r)) => r,
+            // Its clock may run ahead.
+            Ok(Some(r)) => marmot::transport::JoinRequest { created_at: r.created_at.min(now()), ..r },
             Ok(None) => return,
             Err(e) => {
                 tracing::debug!("gift wrap ignored: {e}");
@@ -2627,6 +2721,25 @@ impl Device {
         }
     }
 
+    /// A member links with this device and yet takes it for no member: the
+    /// change that added it may have lost to another one, and the member
+    /// that made it, adding it again, waits for a fresh key package. Or that
+    /// member is only behind: then the package costs nothing. Nobody is
+    /// asked, so no screen shows a request.
+    async fn offer_fresh_key_package(&self) {
+        {
+            let mut last = self.inner.last_fresh_package.lock().unwrap_or_else(|p| p.into_inner());
+            if last.is_some_and(|t| t.elapsed() < REJOIN_REPEAT) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        tracing::debug!("a member's relay takes this device for no member: offering a fresh key package");
+        if let Err(e) = self.publish_key_package().await {
+            tracing::debug!("fresh key package: {e}");
+        }
+    }
+
     /// Ask the members to readmit this device (ADR 0009): publish a fresh
     /// key package and send each member a rejoin request naming this
     /// device's branch. Members ahead of it answer; ones on its branch
@@ -2716,7 +2829,8 @@ impl Device {
                     roster = true;
                     let _ = self.inner.events.send(DeviceEvent::Removed);
                 }
-                Change::Superseded { own, digest } => {
+                Change::Superseded { own: true, digest: _, added } if !added.is_empty() => self.add_again(added),
+                Change::Superseded { own, digest, .. } => {
                     let auto = self.inner.auto_commits.lock().unwrap_or_else(|p| p.into_inner()).contains(&digest);
                     if own && !auto {
                         let _ = self.inner.events.send(DeviceEvent::Superseded);
@@ -2812,8 +2926,11 @@ impl Device {
         // cannot echo); the age-based case is debounced.
         let hello = ev.tag("hello") == Some("1");
         let ago = now().saturating_sub(ev.created_at);
-        if hello && ago < 60 {
-            self.inner.embed.transport.restarted(&device, Duration::from_secs(ago + 5));
+        if hello {
+            // Connections from before it started are dead. Counted by how
+            // long it runs, not by its clock.
+            let runs = ev.tags.iter().find(|t| t.first().is_some_and(|n| n == "hello")).and_then(|t| t.get(2)?.parse::<u64>().ok());
+            self.inner.embed.transport.restarted(&device, Duration::from_secs(runs.unwrap_or(0).saturating_add(ago).saturating_add(5)));
         }
         let stale = hello
             || self
@@ -3133,6 +3250,24 @@ impl Device {
         }
     }
 
+    /// Tell members whose relays just opened that this device started: they
+    /// may hold connections from its last run. Returns who has it.
+    async fn greet(&self, who: Vec<PublicKey>) -> Vec<PublicKey> {
+        if who.is_empty() || !self.built_in() {
+            return Vec::new();
+        }
+        let Some(ev) = self.advert(true, None).await else { return Vec::new() };
+        let sent = who.into_iter().map(|d| {
+            let ev = &ev;
+            async move {
+                let relay = crate::embed::url_of(&d);
+                let sent = publish_one(&self.inner.client, ev, &relay);
+                matches!(tokio::time::timeout(Duration::from_secs(5), sent).await, Ok(Ok(()))).then_some(d)
+            }
+        });
+        futures_util::future::join_all(sent).await.into_iter().flatten().collect()
+    }
+
     /// This device's advert. `keep`: how long relays keep it, when not as
     /// usual.
     async fn advert(&self, hello: bool, keep: Option<Duration>) -> Option<Event> {
@@ -3159,7 +3294,7 @@ impl Device {
             &self.name(),
             self.is_reachable(),
             self.control_offered(),
-            hello,
+            hello.then(|| now().saturating_sub(self.inner.started)),
             &self.offered_services(),
             more,
             keep,
@@ -3368,6 +3503,29 @@ impl Device {
         r
     }
 
+    /// This device added these, and another change made at the same moment
+    /// won. They may think they are in, and nobody else knows them.
+    fn add_again(&self, devices: Vec<PublicKey>) {
+        let dev = self.clone();
+        let h = tokio::spawn(async move {
+            for d in devices {
+                let wanted = {
+                    let g = dev.inner.group.lock().await;
+                    g.in_mesh() && g.removed_at(&d).is_none() && !g.members().unwrap_or_default().iter().any(|m| m.device == d)
+                };
+                if !wanted {
+                    continue;
+                }
+                tracing::info!(device = %d.to_hex(), "adding a device again: another change was made at the same moment");
+                if let Err(e) = dev.invite_inner(d).await {
+                    tracing::warn!(device = %d.to_hex(), "adding a device again: {e}");
+                    let _ = dev.inner.events.send(DeviceEvent::Superseded);
+                }
+            }
+        });
+        self.keep(h);
+    }
+
     async fn invite_inner(&self, device: PublicKey) -> Result<Invited, DeviceError> {
         // On an island the key package fetch would find nothing and blame
         // the device.
@@ -3561,7 +3719,10 @@ impl Device {
                 offered.insert(r);
             }
         }
-        self.ask_to_join(inviter).await;
+        // Often that was all it took.
+        if !self.in_mesh().await {
+            self.ask_to_join(inviter).await;
+        }
     }
 
     async fn join_inner(&self, inviter: PublicKey, relays: &[String], timeout: Duration) -> Result<(), DeviceError> {
@@ -3654,8 +3815,13 @@ impl Device {
         }
         // This device's own relay tells nobody.
         let own = crate::embed::url_of(&self.device());
-        if self.built_in() && !self.connected().await.iter().any(|r| *r != own) {
-            return Err(DeviceError::Other("no other device of the mesh can be reached to tell it: try again when one is online".into()));
+        // A device that just started links within seconds.
+        let end = tokio::time::Instant::now() + timeout.min(Duration::from_secs(15));
+        while self.built_in() && !self.connected().await.iter().any(|r| *r != own) {
+            if tokio::time::Instant::now() >= end {
+                return Err(DeviceError::Other("no other device of the mesh can be reached to tell it: try again when one is online".into()));
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         if admin {
             let out = self.inner.group.lock().await.step_down()?;
@@ -3683,7 +3849,9 @@ impl Device {
         Ok(())
     }
 
-    async fn forget(&self) -> Result<(), DeviceError> {
+    /// Forget the mesh without telling anyone: the others list this device
+    /// until one of them removes it. For when none will be reached again.
+    pub async fn forget(&self) -> Result<(), DeviceError> {
         self.inner.group.lock().await.forget()?;
         self.note_mode().await;
         self.sync_relays(false).await;
@@ -3709,7 +3877,8 @@ impl Device {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), h).await;
         }
         self.flush().await;
-        self.inner.streams.close();
+        // Told, the members need not find out that it is gone.
+        self.inner.streams.close().await;
         let _ = self.inner.dp.shutdown().await;
         self.inner.client.shutdown().await;
     }
@@ -3717,6 +3886,21 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
+    /// Too many events to remember: the oldest are not asked for again.
+    #[test]
+    fn what_was_forgotten_is_not_fetched_again() {
+        let (mut s, t) = (super::SyncState::default(), super::now() - 100_000);
+        for i in 0..super::SYNC_ITEMS_MAX as u64 {
+            s.note(format!("a{i}"), t + i, None);
+        }
+        assert_eq!(s.forgotten, 0);
+        for i in 0..10 {
+            s.note(format!("b{i}"), t + 50_000 + i, (i == 0).then_some(1));
+        }
+        assert_eq!((s.items.len(), s.forgotten), (super::SYNC_ITEMS_MAX, t + 9));
+        assert!(s.items.values().all(|at| *at >= s.forgotten) && s.expire.is_empty());
+    }
+
     /// nostr-sdk announces an event once, on whichever subscription brings
     /// it first. One a fetch brought first must still be handled when the
     /// live subscription brings it, and only once.

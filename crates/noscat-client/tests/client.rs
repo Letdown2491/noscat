@@ -103,7 +103,16 @@ fn roundtrip(local: SocketAddr, msg: &[u8]) -> Vec<u8> {
 
 #[test]
 fn two_clients_end_to_end() {
-    watchdog("two_clients_end_to_end", 180);
+    end_to_end(false);
+}
+
+#[test]
+fn two_clients_end_to_end_on_built_in_relays() {
+    end_to_end(true);
+}
+
+fn end_to_end(built_in: bool) {
+    watchdog("end_to_end", 180);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
@@ -114,7 +123,7 @@ fn two_clients_end_to_end() {
     let dir_b = tmp("bravo");
     let cfg = |id: &noscat_core::Identity, listen, name: &str, dir: PathBuf| ClientConfig {
         identity: IdentitySource::Secret(id.secret_hex()),
-        relays: Some(vec![url.clone()]),
+        relays: Some(if built_in { Vec::new() } else { vec![url.clone()] }),
         listen: Some(listen),
         mesh_dir: Some(dir),
         device_name: Some(name.into()),
@@ -129,11 +138,11 @@ fn two_clients_end_to_end() {
     let (ea, eb) = (a.events().unwrap(), b.events().unwrap());
 
     // Mesh.
-    a.create_mesh_on_relays("home").unwrap();
+    if built_in { a.create_mesh("home") } else { a.create_mesh_on_relays("home") }.unwrap();
     assert_eq!(a.mesh_name().as_deref(), Some("home"));
     let joiner = {
         let b = b.clone();
-        let inviter = a.npub().to_string();
+        let inviter = if built_in { a.pairing_uri() } else { a.npub().to_string() };
         std::thread::spawn(move || b.join(&inviter, T))
     };
     asked(&a, b.npub());

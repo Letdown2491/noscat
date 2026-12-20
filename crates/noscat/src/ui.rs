@@ -374,3 +374,56 @@ mod printable_tests {
         assert_eq!(super::printable("a\u{1b}]52;c;Zm9v\u{7}b"), "a\\u{1b}]52;c;Zm9v\\u{7}b");
     }
 }
+
+#[cfg(test)]
+mod relay_tests {
+    use noscat_client::{Member, MemberState, OwnAddress, RelayStatus};
+
+    fn member(name: &str, this_device: bool, reachable: bool, reached: bool) -> Member {
+        Member {
+            npub: format!("npub1{name}"),
+            name: Some(name.into()),
+            admin: true,
+            this_device,
+            online: true,
+            last_seen_secs: Some(1),
+            reachable,
+            reached,
+            control: false,
+            connected: true,
+            state: MemberState::Active,
+            services: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn advice_on_reachable_devices() {
+        let home = OwnAddress { public: None, direct: false, local: Some("192.168.1.5".parse().unwrap()) };
+        let says = |m: &[Member]| super::reachable_lines(m, &home);
+        let (me, phone) = (member("me", true, false, false), member("phone", false, false, false));
+        let server = |name: &str, reached| member(name, false, true, reached);
+        assert!(says(std::slice::from_ref(&me)).is_empty(), "nobody to find");
+
+        let none = says(&[me.clone(), phone]);
+        assert!(none[0].starts_with("no device"), "{none:?}");
+        assert!(none[1].contains("41641 on your router to 192.168.1.5"), "{none:?}");
+        assert!(says(&[me.clone(), server("a", true)])[0].starts_with("only one"));
+        assert_eq!(says(&[member("me", true, true, true), server("a", false)]).len(), 1);
+        let unsure = says(&[me.clone(), server("a", false), server("b", false)]);
+        assert!(unsure.len() == 1 && unsure[0].contains("confirmed yet"), "{unsure:?}");
+        assert!(says(&[me, server("a", true), server("b", true)]).is_empty());
+    }
+
+    #[test]
+    fn what_the_relays_command_says() {
+        let members = [member("me", true, false, false), member("old", false, false, false)];
+        let mut s = RelayStatus { outside: vec!["wss://r".into()], waiting_for: vec!["npub1old".into()], ..Default::default() };
+        assert!(super::relay_lines(&s, true, &members).last().unwrap().ends_with("waiting for old"));
+        s.waiting_for.clear();
+        assert!(super::relay_lines(&s, true, &members).last().unwrap().contains("confirmed from another network"));
+        s.built_in = true;
+        assert_eq!(super::relay_lines(&s, true, &members).len(), 3, "the last resort is listed");
+        s.outside.clear();
+        assert_eq!(super::relay_lines(&s, true, &members), ["relays: built in (every device of this mesh is one)"]);
+    }
+}

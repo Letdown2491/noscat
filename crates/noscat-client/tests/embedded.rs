@@ -286,3 +286,58 @@ fn the_device_whose_code_was_scanned_gets_the_request() {
     let asked = |e: &Receiver<Event>| e.try_iter().filter(|e| matches!(e, Event::JoinRequest { .. })).count();
     assert_eq!((asked(&ea), asked(&eb)), (1, 0), "prompts at a and at b");
 }
+
+/// Two parts of a mesh change it apart, and the part that added a device
+/// loses: the device ends up in the mesh all the same.
+#[test]
+fn a_device_whose_addition_lost_gets_in() {
+    let (da, db, dc, dd) = (dev("a"), dev("b"), dev("c"), dev("d"));
+    let all = [&da, &db, &dc, &dd];
+    let (a, ea) = start(&da, &all);
+    let (b, eb) = start(&db, &all);
+    let (c, ec) = start(&dc, &all);
+    a.create_mesh("home").unwrap();
+    join(&a, &b);
+    join(&a, &c);
+    until("c in every list", || b.members().len() == 3);
+    chat(&b, &c, &ec, "hi c");
+    drop((a, ea));
+    for i in 1..=6 {
+        b.set_mesh_stun(&[format!("203.0.113.1:{i}")]).unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    chat(&c, &b, &eb, "hi b");
+    drop((b, eb, c, ec));
+
+    let (a, _ea) = start(&da, &all);
+    let (d, ed) = start(&dd, &all);
+    join(&a, &d);
+    let (b, _eb) = start(&db, &all);
+    let (c, _ec) = start(&dc, &all);
+    until("all to follow b", || [&a, &b, &c, &d].iter().all(|x| x.mesh_stun() == ["203.0.113.1:6"]));
+    until("all to list four", || [&a, &b, &c, &d].iter().all(|x| x.members().len() == 4));
+    chat(&b, &d, &ed, "hi d");
+}
+
+/// A device that just started links first.
+#[test]
+fn leaving_right_after_a_start_and_without_the_others() {
+    let (da, db) = (dev("a"), dev("b"));
+    let all = [&da, &db];
+    let (a, ea) = start(&da, &all);
+    let (b, eb) = start(&db, &all);
+    a.create_mesh("home").unwrap();
+    join(&a, &b);
+    drop((b, eb));
+    let (b, eb) = start(&db, &all);
+    b.leave(T).unwrap();
+    until("a to be alone", || a.members().len() == 1);
+
+    join(&a, &b);
+    drop((a, ea));
+    assert!(b.leave(Duration::from_secs(1)).is_err(), "nobody heard of it");
+    assert!(b.in_mesh());
+    b.forget_mesh().unwrap();
+    assert!(!b.in_mesh());
+    drop(eb);
+}

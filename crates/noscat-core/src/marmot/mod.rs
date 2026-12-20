@@ -172,7 +172,8 @@ pub enum Change {
     /// rolled back (named by its commit digest). `own`: it was ours, and the
     /// change it made did not happen and may be retried. Not for a removal:
     /// that is made again ([`MeshGroup::removals_to_redo`]).
-    Superseded { digest: [u8; 32], own: bool },
+    /// `added`: the devices it had added (readmissions aside).
+    Superseded { digest: [u8; 32], own: bool, added: Vec<PublicKey> },
     /// A member asked to leave; committing it is pending (see
     /// [`MeshGroup::commit_pending`]).
     LeaveRequested(PublicKey),
@@ -294,6 +295,9 @@ struct Applied {
     /// The devices it added, readmissions aside.
     #[serde(default)]
     added: Vec<[u8; 32]>,
+    /// The key packages it used (hex refs).
+    #[serde(default)]
+    used: Vec<String>,
     /// The commit itself, as [`MeshGroup::timed`].
     #[serde(default)]
     message: String,
@@ -1573,7 +1577,7 @@ impl MeshGroup {
         let adds = g.pending_commit().map(|c| added_by(c, &self.provider.crypto)).unwrap_or_default();
         let Some(moves) = g.pending_commit().map(|c| Moves::of(g, c, &adds)) else {
             // Its group was replaced meanwhile: it did not happen.
-            return Ok(vec![Change::Superseded { digest, own: true }]);
+            return Ok(vec![Change::Superseded { digest, own: true, added: Vec::new() }]);
         };
         let privileged = g.pending_commit().is_some_and(is_privileged);
         let before = Some(self.before());
@@ -1590,6 +1594,7 @@ impl MeshGroup {
             removed: moves.removed,
             only_removed: moves.only_removed,
             added: moves.added,
+            used: adds.iter().map(|(r, _)| hex::encode(r)).collect(),
             message,
             before,
         });
@@ -2106,6 +2111,8 @@ impl MeshGroup {
         let Some((trial, group)) = self.open_welcome(gift_wrap, &[], Some(&gid))? else {
             return Ok(None);
         };
+        let owed = std::mem::take(&mut self.meta.owed_welcomes);
+        let mut unseen = std::mem::take(&mut self.meta.unseen);
         let keep = Meta {
             slot: std::mem::take(&mut self.meta.slot),
             key_packages: std::mem::take(&mut self.meta.key_packages),
@@ -2118,8 +2125,24 @@ impl MeshGroup {
         self.pending = None;
         self.adopt(trial, group)?;
         self.check_removals(Undone::Maybe);
+        // Devices this one added and still owes their invitation: some are
+        // in the mesh it came back to, the others were added on a branch
+        // that is gone.
+        let roster: BTreeSet<String> = self.roster().iter().map(PublicKey::to_hex).collect();
+        let (here, gone): (Vec<_>, Vec<_>) = owed.into_iter().partition(|o| roster.contains(&o.invitee));
+        for o in &here {
+            if let Some(since) = unseen.remove(&o.invitee) {
+                self.meta.unseen.insert(o.invitee.clone(), since);
+            }
+        }
+        self.meta.owed_welcomes = here;
         self.save()?;
-        Ok(Some(vec![Change::Roster(self.roster())]))
+        let mut changes = vec![Change::Roster(self.roster())];
+        let added: Vec<PublicKey> = gone.iter().filter_map(|o| PublicKey::from_hex(&o.invitee).ok()).collect();
+        if !added.is_empty() {
+            changes.push(Change::Superseded { digest: [0; 32], own: true, added });
+        }
+        Ok(Some(changes))
     }
 
     // ---- inbound group traffic -----------------------------------------
@@ -2365,6 +2388,7 @@ impl MeshGroup {
                     removed: moves.removed,
                     only_removed: moves.only_removed,
                     added: moves.added,
+                    used: adds.iter().map(|(r, _)| hex::encode(r)).collect(),
                     message,
                     before,
                 });
@@ -2513,15 +2537,16 @@ impl MeshGroup {
         name: &str,
         reachable: bool,
         control: bool,
-        hello: bool,
+        hello: Option<u64>,
         services: &[crate::services::Service],
         more: Vec<Vec<String>>,
         keep: Option<std::time::Duration>,
     ) -> Result<Event, MeshError> {
         let mut tags = more;
-        if hello {
-            // This device just started: members answer with their adverts.
-            tags.push(vec!["hello".to_string(), "1".to_string()]);
+        if let Some(runs) = hello {
+            // This device started so many seconds ago: members answer with
+            // their adverts.
+            tags.push(vec!["hello".to_string(), "1".to_string(), runs.to_string()]);
         }
         if !name.is_empty() {
             tags.push(vec!["name".to_string(), name.to_string()]);

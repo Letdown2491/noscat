@@ -147,7 +147,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
 - `docs/plan-0.15.0.md`: macOS (desktop app), with the screen and Bluetooth there.
 - `docs/plan-no-dns.md`: the earlier plan for private meshes with no DNS, which 0.11.0 replaced.
 - `docs/releasing.md`: the release checklist across the repos, from the
-  tag on (crates.io first, then the desktop drops its git patch, then the
+  tag on (crates.io first, then the desktop drops its local patches, then the
   Android release APK).
 - `docs/upstream/`: drafts of issues and patches for FIPS. Never post them
   without the user's approval.

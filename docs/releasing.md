@@ -61,7 +61,7 @@ noscat's CI builds against the published ones, so this comes before its push is 
 
 1. When `third_party/nvpn-fips-core` changed, its version is raised, in its `Cargo.toml` and in the root one.
 2. Push noscat's `main`, then `gh workflow run deps.yml -f relay_tag=v0.5.0` (without the tag when noscat-relay did not change). It skips what is already there. The crates.io token must allow both names.
-3. Run CI again if it started before they were there.
+3. That push's CI fails while noscat builds from the checkout beside it, which CI does not have. Now remove the development patches and mounts (see Before tagging), update the lock files, commit and push: this push's CI must be green.
 
 ## 1. noscat
 

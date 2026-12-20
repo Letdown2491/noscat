@@ -187,7 +187,7 @@ The server is a full member of your mesh, so it deserves the same care as your l
 - **Your hosting provider** sees the server's traffic: which IP addresses talk to it, when, and how much. Not what is said.
 - **Anyone who scans your server** can find that something answers on UDP 41641. Only your devices can use it.
 - **The server is a full member.** Anyone who takes it over can do what any member can: invite a device, remove others, see who is in the mesh, use whatever your other devices allow it. See [Locking the server down](#locking-the-server-down).
-- **Pairing codes** hold the addresses of up to three reachable devices. They let nobody in by themselves, but don't post them in public.
+- **Pairing codes** hold the addresses of the device that shows them and up to three reachable ones. They let nobody in by themselves, but don't post them in public.
 - **Installing** downloads from GitHub once. After that, running the mesh needs no outside site at all.
 
 ## Replacing a lost server

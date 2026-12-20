@@ -128,7 +128,8 @@ pub struct ClientConfig {
     pub device_name: Option<String>,
     /// This device is directly reachable (port forward, VPS, public IPv6).
     /// `Some(None)` learns the public address by STUN; `Some(Some(addr))`
-    /// advertises `addr`. Every mesh needs at least one reachable member.
+    /// advertises `addr`. A mesh that spans
+    /// networks needs at least one.
     pub reachable: Option<Option<SocketAddr>>,
     /// Find members on the same LAN by mDNS.
     pub lan_discovery: bool,
@@ -199,7 +200,7 @@ pub struct Member {
     /// Seconds since its last advert; `None` = never seen.
     pub last_seen_secs: Option<u64>,
     /// Reachable from the internet, per its latest advert (this device:
-    /// per its own config). Every mesh needs one.
+    /// per its own config). A mesh that spans networks needs one.
     pub reachable: bool,
     /// It is reachable, and a member on another network got through to it.
     /// Until then show a reachable device as not confirmed yet.
@@ -226,7 +227,8 @@ pub struct Member {
 /// How a mesh's devices find each other ([`Client::relay_status`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RelayStatus {
-    /// The mesh's devices are its relays: show "Built in".
+    /// The mesh's devices are its relays: nothing to show, unless `outside`
+    /// has some left.
     pub built_in: bool,
     /// Members (npubs) that have not said they run a relay themselves: they
     /// need an update, or were not online since theirs. Empty once switched.
@@ -2095,6 +2097,14 @@ impl Client {
     /// Leave the mesh, waiting up to `timeout` for a member to confirm.
     pub fn leave(&self, timeout: Duration) -> Result<(), ClientError> {
         self.inner.rt().block_on(self.inner.device.leave(timeout))?;
+        Ok(())
+    }
+
+    /// Forget the mesh without telling the others, who list this device
+    /// until one of them removes it. For when [`Self::leave`] fails because
+    /// none can be reached, and none will be.
+    pub fn forget_mesh(&self) -> Result<(), ClientError> {
+        self.inner.rt().block_on(self.inner.device.forget())?;
         Ok(())
     }
 

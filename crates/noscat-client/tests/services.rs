@@ -141,6 +141,15 @@ fn drain(rx: &Receiver<Event>) {
 
 #[test]
 fn a_members_web_service_opens_through_the_proxy() {
+    through_the_proxy(false);
+}
+
+#[test]
+fn a_members_web_service_opens_on_built_in_relays() {
+    through_the_proxy(true);
+}
+
+fn through_the_proxy(built_in: bool) {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
@@ -149,7 +158,7 @@ fn a_members_web_service_opens_through_the_proxy() {
     let peers = vec![(ida.npub(), pa), (idb.npub(), pb)];
     let cfg = |id: &noscat_core::Identity, listen, name: &str| ClientConfig {
         identity: IdentitySource::Secret(id.secret_hex()),
-        relays: Some(vec![url.clone()]),
+        relays: Some(if built_in { Vec::new() } else { vec![url.clone()] }),
         listen: Some(listen),
         mesh_dir: Some(tmp(name)),
         device_name: Some(name.into()),
@@ -162,10 +171,10 @@ fn a_members_web_service_opens_through_the_proxy() {
     let mut host = Client::start(cfg(&ida, pa, "Alpha")).unwrap();
     let mut viewer = Client::start(cfg(&idb, pb, "viewer")).unwrap();
     let (_eh, ev) = (host.events().unwrap(), viewer.events().unwrap());
-    host.create_mesh_on_relays("home").unwrap();
+    if built_in { host.create_mesh("home") } else { host.create_mesh_on_relays("home") }.unwrap();
     let joiner = {
         let v = viewer.clone();
-        let inviter = host.npub().to_string();
+        let inviter = if built_in { host.pairing_uri() } else { host.npub().to_string() };
         std::thread::spawn(move || v.join(&inviter, T))
     };
     wait_for("the join request", || host.join_requests().iter().any(|r| r.npub == viewer.npub()).then_some(()));

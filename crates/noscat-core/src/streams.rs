@@ -649,8 +649,10 @@ impl Streams {
         }
     }
 
-    /// Close every connection and stop accepting.
-    pub fn close(&self) {
+    /// Close every connection and stop accepting. Returns once the other
+    /// ends were told, as far as that goes quickly.
+    pub async fn close(&self) {
         self.endpoint.close(0u32.into(), b"bye");
+        let _ = tokio::time::timeout(Duration::from_millis(300), self.endpoint.wait_idle()).await;
     }
 }

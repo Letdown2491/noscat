@@ -89,7 +89,7 @@ fn create_invite_and_talk() {
     // Every device is an admin.
     assert!(b.g.members().unwrap().iter().all(|m| m.admin));
 
-    let ev = b.g.send_advert(Some(r#"{"x":1}"#), "laptop", true, false, false, &[], Vec::new(), None).unwrap();
+    let ev = b.g.send_advert(Some(r#"{"x":1}"#), "laptop", true, false, None, &[], Vec::new(), None).unwrap();
     assert_eq!(ev.kind, Kind::Custom(GROUP_KIND));
     let got = a.g.process(&ev).unwrap();
     let got = apps(&got);
@@ -428,7 +428,7 @@ fn a_new_member_is_pending_until_it_speaks() {
     // And on a member that only saw the Add.
     assert_eq!(state_of(&b, &c), MemberState::Pending);
     // Its first message makes it active.
-    let ev = c.g.send_advert(None, "phone", false, false, false, &[], Vec::new(), None).unwrap();
+    let ev = c.g.send_advert(None, "phone", false, false, None, &[], Vec::new(), None).unwrap();
     a.g.process(&ev).unwrap();
     b.g.process(&ev).unwrap();
     assert_eq!(state_of(&a, &c), MemberState::Active);
@@ -478,7 +478,7 @@ fn owed_welcomes_back_off_and_end_when_the_member_shows_up() {
     assert_ne!(gw1.id, gw2.id);
     b.g.join(&gw2, &[a.pk()]).unwrap().unwrap();
     // B speaks: nothing is owed any more.
-    let ev = b.g.send_advert(None, "laptop", false, false, false, &[], Vec::new(), None).unwrap();
+    let ev = b.g.send_advert(None, "laptop", false, false, None, &[], Vec::new(), None).unwrap();
     a.g.process(&ev).unwrap();
     assert!(a.g.due_welcomes().is_empty());
     assert!(a.g.meta.owed_welcomes.is_empty());
@@ -1389,4 +1389,47 @@ fn readmission_refuses_an_older_version() {
     let tags = kp.tags.iter().map(|t| nostr::prelude::Tag::parse(t.as_slice().iter().filter(|v| **v != id).cloned().collect::<Vec<_>>()).unwrap());
     let old = EventBuilder::new(kp.kind, kp.content.clone()).tags(tags).finalize(b.id.keys()).unwrap();
     assert!(a.g.readmit(&old).is_err() && a.g.readmit(&kp).is_ok());
+}
+
+/// The change that added a device lost to another one: whoever made it is
+/// told which device, and the key package is good for adding it again.
+#[test]
+fn an_addition_that_lost_can_be_made_again() {
+    let (mut a, mut b) = mesh_of_two();
+    let mut d = Dev::new("d");
+    let kp = d.g.key_package_event().unwrap();
+    let out = a.g.add(std::slice::from_ref(&kp)).unwrap();
+    a.g.confirm().unwrap();
+    let theirs = own_commits(&mut b, 4);
+    let mut changes = Vec::new();
+    for ev in &theirs {
+        changes.extend(a.g.process(ev).unwrap());
+    }
+    assert_eq!(a.g.branch(), b.g.branch());
+    let told = |c: &Change| matches!(c, Change::Superseded { own: true, added, .. } if *added == [d.pk()]);
+    assert!(changes.iter().any(told), "{changes:?}");
+    let again = a.g.add(std::slice::from_ref(&kp)).unwrap();
+    a.g.confirm().unwrap();
+    b.g.process(&again.commit).unwrap();
+    // Hearing of the lost one once more changes nothing.
+    b.g.process(&out.commit).unwrap();
+    assert!(a.g.add(std::slice::from_ref(&kp)).is_err(), "used now");
+    assert_eq!(a.roster(), b.roster());
+    assert_eq!(a.roster().len(), 3);
+}
+
+/// A readmitted device still brings in the one it had added on a branch
+/// that is gone.
+#[test]
+fn a_readmitted_device_remembers_whom_it_added() {
+    let (mut a, mut b) = mesh_of_two();
+    let mut d = Dev::new("d");
+    let out = a.g.add(&[d.g.key_package_event().unwrap()]).unwrap();
+    a.g.confirm().unwrap();
+    a.g.owe_welcomes(&out.welcomes).unwrap();
+    own_commits(&mut b, MAX_REWIND as usize + 2);
+    let back = b.g.readmit(&a.g.key_package_event().unwrap()).unwrap();
+    b.g.confirm().unwrap();
+    let got = a.g.accept_readmission(&b.g.wrap_welcome(&back.welcomes[0]).unwrap()).unwrap().unwrap();
+    assert!(got.iter().any(|c| matches!(c, Change::Superseded { own: true, added, .. } if *added == [d.pk()])), "{got:?}");
 }

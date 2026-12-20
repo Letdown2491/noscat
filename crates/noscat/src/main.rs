@@ -59,9 +59,10 @@ struct DeviceArgs {
     #[arg(long, global = true)]
     name: Option<String>,
     /// This device is reachable from the internet (port forward, server,
-    /// public IPv6). Give the public address, or nothing to learn it by STUN
-    /// (the mesh's STUN servers; a private mesh without any needs the address).
-    /// Every mesh needs at least one reachable member.
+    /// public IPv6). Give its public address, or nothing to learn it from the
+    /// mesh's other reachable devices or a public STUN server (a private mesh
+    /// on outside relays asks no public server: give the address there).
+    /// A mesh that spans networks needs at least one reachable member.
     #[arg(long, global = true, num_args = 0..=1, default_missing_value = "")]
     reachable: Option<String>,
     /// A known address of a device, `<npub>@<ip:port>` (repeatable).
@@ -74,9 +75,9 @@ struct DeviceArgs {
     /// machine's browsers [default: 7080].
     #[arg(long, global = true)]
     proxy_port: Option<u16>,
-    /// STUN server, `host:port` (repeatable). Overrides the mesh's own
-    /// (`mesh stun`); without it a shared mesh with none uses public STUN
-    /// servers and a private mesh uses none.
+    /// STUN server for learning this device's public address, `host:port`
+    /// (repeatable), instead of the mesh's reachable devices and its own
+    /// list (`mesh stun`).
     #[arg(long = "stun", global = true)]
     stun: Vec<String>,
 }
@@ -452,8 +453,12 @@ enum MeshCommand {
         /// The member (npub or noscat: URI).
         target: String,
     },
-    /// Leave the mesh.
+    /// Leave the mesh. Another device completes it.
     Leave {
+        /// Forget the mesh without telling the other devices: they list this
+        /// one until you remove it on one of them.
+        #[arg(long)]
+        force: bool,
         /// Wait this long for another member to complete it.
         #[arg(long, default_value_t = 120)]
         timeout: u64,
@@ -481,6 +486,7 @@ enum MeshCommand {
     /// Make the mesh private: its devices use only the mesh's relays, log
     /// in to them (NIP-42) and leave the public ones. For a members-only
     /// relay such as noscat-relay; add it with `mesh relays add` first.
+    /// Refused on a mesh with built-in relays, which is private already.
     Private,
     /// Make the mesh shared again: its devices use their own relays too.
     Shared,
@@ -1179,7 +1185,7 @@ fn main() -> Result<()> {
                     Op::Join { inviter, timeout_secs: timeout }
                 }
                 MeshCommand::Remove { target } => Op::Remove { target },
-                MeshCommand::Leave { timeout } => Op::Leave { timeout_secs: timeout },
+                MeshCommand::Leave { timeout, force } => Op::Leave { timeout_secs: timeout, force },
                 MeshCommand::Members => Op::Members,
                 MeshCommand::Requests => return requests(&dir, d),
                 MeshCommand::Qr => Op::Qr,

@@ -46,4 +46,9 @@ jobs:
             fi
           }
           publish_if_missing third_party/nvpn-fips-core --no-default-features
-          if [ -d relay ]; then publish_if_missing relay ""; fi
+          # Out of this checkout: inside it, cargo takes it for a member of the
+          # workspace and refuses.
+          if [ -d relay ]; then
+            mv relay "$RUNNER_TEMP/noscat-relay"
+            publish_if_missing "$RUNNER_TEMP/noscat-relay" ""
+          fi

@@ -181,7 +181,7 @@
             <li><strong>Your devices</strong>: Linux, macOS or Windows computers, Raspberry Pis, and Android phones, all on Noscat 0.11.0 or newer.</li>
           </ul>
         </div>
-        <div class="prose"><p>Throughout this guide, replace <code>203.0.113.10</code> with your server's public IPv4 address. Steps 1 and 2 run <strong>on the server</strong>, over SSH, as your normal user (not root). <code>sudo</code> is used only where needed.</p></div>
+        <div class="prose"><p>Throughout this guide, replace <code>203.0.113.10</code> with your server's public IPv4 address.</p></div>
       </div>
 
       <div class="step" id="s1">
@@ -313,7 +313,7 @@ noscat deny everyone services</pre><button type="button">copy</button></div>
             <li><strong>Your hosting provider</strong> sees the server's traffic: which IP addresses talk to it, when, and how much. Not what is said.</li>
             <li><strong>Anyone who scans your server</strong> can find that something answers on UDP 41641. Only your devices can use it.</li>
             <li><strong>The server is a full member.</strong> Anyone who takes it over can do what any member can: invite a device, remove others, see who is in the mesh, use whatever your other devices allow it. See <a href="#lockdown" style="color: var(--accent)">Locking the server down</a>.</li>
-            <li><strong>Pairing codes</strong> hold the addresses of up to three reachable devices. They let nobody in by themselves, but don't post them in public.</li>
+            <li><strong>Pairing codes</strong> hold the addresses of the device that shows them and up to three reachable ones. They let nobody in by themselves, but don't post them in public.</li>
             <li><strong>Installing</strong> downloads from GitHub once. After that, running the mesh needs no outside site at all.</li>
           </ul>
         </div>

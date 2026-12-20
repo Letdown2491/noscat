@@ -339,6 +339,9 @@ removal.
 Leave the mesh. Another member completes it;
 .B \-\-timeout <secs>
 waits for that (default 120). The last member just forgets the mesh.
+With built-in relays it fails when no other device can be reached.
+.B \-\-force
+forgets the mesh without telling the others, which list this device until you remove it on one of them.
 .TP
 .B mesh requests
 List the devices that asked to join in the last 15 minutes and are not members yet, each with its short code. In a terminal, ask y/n for each and add it on y: answer y only if the new device shows the same code. Works next to a running service.

@@ -199,6 +199,8 @@ Two consequences:
 
 With built-in relays there are no islands without a relay: a device that reaches no other member commits on its own relay, and the branches meet when the devices do.
 
+An addition that lost leaves its device with a Welcome into a branch nobody follows. The device whose commit it was SHOULD add it again by itself, with the same key package if that was not used yet, otherwise with a fresh one. A member's relay refuses the stranded device's requests for group events, and after the second refusal it publishes a fresh key package (at most every 10 minutes), which the member adding it again takes. It asks nobody: a member that is only behind refuses it too.
+
 A removal MUST NOT be undone by the way two branches meet, so in a mesh with built-in relays a device remembers the last removals it applied: who, by whom, and when. When another branch or a readmission replaces its state and the removed device is a member again, it refuses that device on its data plane at once, and:
 
 - after another branch won, it makes the removal again, unless that branch added the device after the removal. The members that know of it take turns, 3 seconds apart, in the order used for readmission (below).
@@ -366,7 +368,7 @@ application message whose inner event is:
 |---|---|
 | kind | `21195` |
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
-| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["relay", "1"]` when the device runs a relay of its own (since Noscat 0.11.0); `["reaches", "<npub>", ...]`, the reachable members this device got through to from another network (at most 16, see below); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
+| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1", "<seconds>"]` on the first advert a device publishes after it starts, and on the first it gives each member's relay (the seconds since it started, since Noscat 0.11.0: a member closes the connections to it that are older); `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["relay", "1"]` when the device runs a relay of its own (since Noscat 0.11.0); `["reaches", "<npub>", ...]`, the reachable members this device got through to from another network (at most 16, see below); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
 
 A member is online while its latest advert is under 10 minutes old.
 Members feed the FIPS advert to their data plane; it is how they learn
@@ -380,6 +382,8 @@ advert at once instead of at its next tick: always for `hello` (answers
 never carry it, so it cannot echo), and for the second case at most once
 per 10 seconds per member. Devices that predate `hello` ignore it, and only answer the
 second case.
+
+Members' relays open one after the other, so with built-in relays a device also gives each its `hello` when that relay first opens. The seconds in it say which connections are left from the run before (the receiver adds the advert's age, and a few seconds for the way), without comparing the two devices' clocks.
 
 ### Reached members
 

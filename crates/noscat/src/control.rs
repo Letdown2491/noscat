@@ -45,7 +45,7 @@ pub enum Op {
     Invite { target: String },
     Join { inviter: String, timeout_secs: u64 },
     Remove { target: String },
-    Leave { timeout_secs: u64 },
+    Leave { timeout_secs: u64, force: bool },
     Send { path: PathBuf, target: String },
     Text { target: String, text: String, clipboard: bool },
     Forward {
@@ -324,7 +324,7 @@ pub async fn exec(
                 line(out, l);
             }
             // Looking costs seconds: only when there is something to say.
-            if members.iter().filter(|m| m.reachable).count() < 2 && members.len() > 1 {
+            if members.iter().filter(|m| m.reached).count() < 2 && members.len() > 1 {
                 let here = ctx.blocking(|c| Ok(c.own_address())).await?;
                 for l in crate::ui::reachable_lines(&members, &here) {
                     line(out, l);
@@ -487,8 +487,14 @@ pub async fn exec(
             let uri = ctx.blocking(|c| Ok(c.open_pairing())).await?;
             let _ = out.send(Reply::Qr { uri });
         }
-        Op::Leave { timeout_secs } => {
-            ctx.blocking(move |c| c.leave(Duration::from_secs(timeout_secs))).await?;
+        Op::Leave { force: true, .. } => {
+            ctx.blocking(|c| c.forget_mesh()).await?;
+            line(out, "forgot the mesh; its other devices list this one until you remove it on one of them");
+        }
+        Op::Leave { timeout_secs, .. } => {
+            ctx.blocking(move |c| c.leave(Duration::from_secs(timeout_secs))).await.map_err(|e| {
+                if e.contains("can be reached to tell it") { format!("{e}, or forget the mesh without telling anyone (`noscat mesh leave --force`)") } else { e }
+            })?;
             line(out, "left the mesh");
         }
         Op::Send { path, target } => {

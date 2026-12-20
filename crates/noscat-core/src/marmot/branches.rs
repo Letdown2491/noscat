@@ -365,6 +365,8 @@ impl MeshGroup {
         self.meta.sides.retain(|s| taken.iter().all(|t| t.applied.digest != s.applied.digest));
 
         let mut lost = self.meta.history.split_off(at);
+        // Packages only they used are fresh again.
+        self.meta.used_key_packages.retain(|u| !lost.iter().any(|a| a.used.contains(u)));
         let fork = taken[0].applied.parent_epoch;
         let here = dump(&self.provider.storage);
         let mut state = lost.first().map_or_else(|| here.clone(), |a| a.snapshot.clone());
@@ -376,7 +378,8 @@ impl MeshGroup {
                 let after = lost.get(i + 1).map_or_else(|| here.clone(), |next| next.snapshot.clone());
                 let applied = Applied { snapshot: Dump::new(), ..without_snapshot(&mut lost[i]) };
                 let words = self.meta.witnesses.remove(&(epoch + 1)).unwrap_or_default();
-                self.meta.sides.push(Side { applied, parent, key: Some(key), after, words, used: Vec::new(), heard: Vec::new() });
+                let used = applied.used.clone();
+                self.meta.sides.push(Side { applied, parent, key: Some(key), after, words, used, heard: Vec::new() });
             }
             self.bound_sides();
         }
@@ -420,7 +423,8 @@ impl MeshGroup {
             .iter()
             .map(|a| {
                 let again = a.only_removed && !a.removed.is_empty() && a.removed.iter().all(|d| held.contains(d));
-                Change::Superseded { digest: a.digest, own: a.own && !again }
+                let added = a.added.iter().filter_map(|d| nostr::key::PublicKey::from_slice(d).ok()).collect();
+                Change::Superseded { digest: a.digest, own: a.own && !again, added }
             })
             .collect();
         changes.push(Change::Roster(self.roster()));
