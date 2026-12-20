@@ -22,28 +22,16 @@ into one private mesh, wherever they are. Then you can:
 
 ## How it works
 
-Each device makes its own Nostr keypair, and its npub is its address: no
-email, phone number or account. Two separate layers do the rest:
+Each device makes its own Nostr keypair, and its npub is its address: no email, phone number or account. Two separate layers do the rest:
 
-- **Membership** is a [Marmot](https://github.com/marmot-protocol) group
-  (MLS, the IETF group-encryption standard) carried by Nostr relays.
-  Every member can check who is in the mesh, and any member can manage it.
-- **Data** goes device to device over
-  [FIPS](https://github.com/jmcorgan/fips), an end-to-end encrypted
-  overlay keyed by the same identities, with QUIC streams on top. When two
-  devices cannot connect directly, a reachable member passes their traffic
-  on without being able to read it.
+- **Membership** is a [Marmot](https://github.com/marmot-protocol) group (MLS, the IETF group-encryption standard) carried by Nostr relays. Since 0.11.0 those relays are your devices themselves: every device runs a small one that only the mesh's members can use. Every member can check who is in the mesh, and any member can manage it.
+- **Data** goes device to device over [FIPS](https://github.com/jmcorgan/fips), an end-to-end encrypted overlay keyed by the same identities, with QUIC streams on top. When two devices cannot connect directly, a reachable member passes their traffic on without being able to read it.
 
-Relays never see who is in a mesh, device names, addresses or data. They
-do see the traffic itself: which keys publish key packages and receive
-invitations, and when. Your own [members-only relay](#relays) keeps that
-off other people's servers.
+So a mesh needs no server of anyone else's, no domain name and no certificate. A mesh made before 0.11.0 starts out on [the relays it was made with](#relays) and stops needing them by itself.
 
 Think Tailscale, but:
 
-- no company runs the control plane: it is Marmot over any Nostr relays,
-  and you can host every piece yourself (a White Noise account can even be
-  invited into a mesh),
+- no company runs the control plane: your devices are the control plane,
 - there is no coordinator and no single owner: lose any device and the
   mesh carries on, as long as one that others can reach remains,
 - everything runs in userspace on Linux, macOS, Windows, FreeBSD and
@@ -80,26 +68,22 @@ and a man page.
 
 ## Quick start
 
-This uses public relays. For a mesh on your own server, follow the
-[private mesh guide](https://nos.cat/private-mesh.html) instead.
+For a mesh that is always there, put its first device on a small server: the [private mesh guide](https://nos.cat/private-mesh.html) goes through it step by step.
 
-1. On a device others can reach from the internet (a server, or one with
-   UDP 41641 forwarded to it), create the mesh and leave it running:
+1. On a device others can reach from the internet (a server, or one with UDP 41641 forwarded to it), create the mesh and leave it running. Devices that are all on one network need no `--reachable`.
 
    ```
    noscat mesh create home
    noscat up --reachable
    ```
 
-2. `up` prints a pairing code. On another device:
+2. `up` prints a pairing code. On another device, with the code in quotes:
 
    ```
-   noscat mesh join <pairing code>
+   noscat mesh join '<pairing code>'
    ```
 
-3. The first device prints an `invite npub1...` line. Check that the npub
-   matches the one on the new device, then type that line. The new device
-   is in.
+3. Both devices now show the same short code, such as `QQG6-HG29`. If the codes match, type the `invite` line the first device prints. The new device is in.
 
 4. Run `noscat up` on the new device too, then try it from there:
 
@@ -122,10 +106,6 @@ This uses public relays. For a mesh on your own server, follow the
 
 Neither app can create a mesh yet: a device running the CLI does that.
 Once in, the apps approve join requests like any member.
-
-To keep a mesh off public relays, run
-**[noscat-relay](https://github.com/Letdown2491/noscat-relay)**, a
-members-only relay for one mesh.
 
 ## Using the CLI
 
@@ -177,11 +157,6 @@ Homebrew's `brew services start noscat` runs a plain `noscat up`.
 
 ### A mesh
 
-For a mesh that touches no third-party server at all (your own relay and
-STUN on a small server), follow the step-by-step guide:
-**[`docs/private-mesh.md`](docs/private-mesh.md)**. The quick version, on
-public relays:
-
 On the first device:
 
 ```
@@ -192,33 +167,22 @@ noscat up --reachable          # this one has UDP 41641 forwarded, or a public a
 On each new device:
 
 ```
-noscat mesh join <pairing code or npub of a device in the mesh>
+noscat mesh join '<pairing code>'
 ```
 
-The pairing code is what `noscat mesh qr` (or `up`) prints on a member:
-`noscat:<npub>`, plus the mesh's relays in a private mesh. `mesh join` prints the new
-device's npub and QR, sends the device it names a join request and waits. On that device, `up` prints
+The pairing code is what `noscat mesh qr` (or `up`) prints on a member. It names that member and up to three reachable ones, with their addresses, so the new device can find the mesh without any server. `mesh join` asks that member to let it in, shows a short code and waits. On the member, `up` prints
 
 ```
-# 🙋 laptop (npub1...) asks to join; type `invite npub1...` to add it
+# 🙋 npub1... asks to join with code QQG6-HG29; if its screen shows the same code, type `invite npub1...` to add it
 ```
 
-Check that npub against the one on the new device, then type the
-`invite` line, and the new device is in. `noscat mesh invite <npub>` on any
-member adds it too. `mesh join` waits 10 minutes (`--timeout <secs>`
-changes it). On a phone you scan the QR instead
-of typing the npub. In the apps a request shows on the Devices tab with
-Approve and Decline.
+Compare the code with the one on the new device. If they are the same, type the `invite` line, and the new device is in. If they differ, somebody else is asking: don't add it. The code is made from both devices' keys and is slow to compute, so nobody can make a key that shows the same one. `mesh join` waits 10 minutes (`--timeout <secs>` changes it). On a phone you scan the QR, and in the apps a request shows on the Devices tab with its code, Approve and Decline.
 
-When `up` runs as a service there is no terminal to type into. Run
-`noscat mesh requests` instead: it lists the devices that asked in the
-last 15 minutes and asks y/n for each (a name is the device's own claim,
-so check the npub on its screen). Not in a terminal, it only lists them.
+The request comes up on the device that showed its pairing code last, even when the new device can only reach another member.
 
-To skip approving while you set up devices, run `noscat up --accept-joins`:
-every device that asks is invited. A join request only needs this
-device's npub, which is not secret (its key packages on relays carry it),
-so leave the flag off once your devices are in.
+When `up` runs as a service there is no terminal to type into. Run `noscat mesh requests` instead: it lists the devices that asked in the last 15 minutes with their codes and asks y/n for each. Not in a terminal, it only lists them.
+
+To skip approving while you set up devices, run `noscat up --accept-joins`: every device that asks is let in. Anyone who knows this device's npub and address can ask, so leave the flag off once your devices are in.
 
 Every member can invite and remove:
 
@@ -228,10 +192,7 @@ noscat mesh remove <npub>
 noscat mesh leave              # this device leaves (waits up to 2 minutes; --timeout changes it)
 ```
 
-Changing the mesh (its members, relays, STUN servers, or whether it is
-private) needs one of its relays. With none reachable, the change fails
-with "no relay reachable" and nothing changes; connections between
-members go on.
+Changes to the mesh reach the devices that are connected at once, and the others when they come back. If two devices change it at the same moment, one change wins, every device settles on that one, and the other device says so, so you can make the change again. In a mesh still on outside relays, a change needs one of those relays; with none reachable it fails with "no relay reachable" and nothing changes. Connections between members go on.
 
 A device that fell behind the mesh for good (offline past what the
 relays keep, or on the losing side of a split) is readmitted on its own:
@@ -274,13 +235,10 @@ Blocking a member refuses it everything, whatever its rules, and ends what it ha
 
 ### Reachability
 
-Every mesh needs at least one member the others can
-reach from the internet: a home server with a forwarded UDP port, a VPS,
-anything with a public IPv6 address. Start it with `--reachable` (learn
-the address by STUN) or `--reachable <ip:port>` (required in a private
-mesh without STUN servers of its own); it listens on UDP 41641
-unless `--listen` says otherwise. Members behind NAT reach
-each other directly where they can and through that member otherwise.
+A mesh whose devices are ever on different networks needs at least one member the others can reach from the internet: a home server with a forwarded UDP port, a VPS, anything with a public IPv6 address. Start it with `--reachable`, which learns the address by itself, or `--reachable <ip:port>` to give it. It listens on UDP 41641 unless `--listen` says otherwise, and that one port is all it needs open. Besides connecting the others, it tells them their own public address (STUN), so they can connect to each other directly. Members behind NAT do that where they can, and go through a reachable member otherwise.
+
+Two reachable devices are better than one: the mesh stays connected while either is off. `noscat mesh members` says when there is none or only one, what to change on this computer to make it reachable, and whether a device on another network has confirmed it. Phones are never reachable devices.
+
 Members on the same LAN find each other by mDNS (`--no-lan` turns that
 off), and `--peer <npub>@<ip:port>` (repeatable) gives a device's known
 address.
@@ -418,11 +376,7 @@ invite <npub>            # add a device that asked to join
 
 ### Names and presence
 
-Each device has a name (`noscat name <new name>` saves one, `--name`
-overrides it for a run, default the hostname; the desktop app uses the
-hostname and the Android app the phone model, both changeable in
-Settings) and sends it with its advert, inside the group, every two
-minutes. A rename goes out at once, so members see it within seconds,
+Each device has a name (`noscat name <new name>` saves one, `--name` overrides it for a run, default the hostname; the desktop app uses the hostname and the Android app the phone model, both changeable in Settings) and sends it, encrypted, to the members with its address. A rename goes out at once, so members see it within seconds,
 with no restart. A member is online while its latest advert is under ten minutes
 old, and connected while data can reach it (a direct link or a live
 connection; `noscat up` keeps one to every online member). Online but not
@@ -431,71 +385,37 @@ the internet.
 
 ### Relays
 
-**Run your own:** [noscat-relay](https://github.com/Letdown2491/noscat-relay)
-is a members-only relay for one mesh. It carries only Noscat's events and
-serves only your devices, so who is in the mesh, who gets invited and when
-each device is online stay off third-party relays. Put it on the server that
-runs your reachable member, then make the mesh private (below); the guide in
-[`docs/private-mesh.md`](docs/private-mesh.md) walks through all of it.
-Without one, Noscat uses public relays.
+Nostr relays carry the mesh's encrypted control messages: membership changes, invitations and where each device is. Files, chat and everything else go device to device.
 
-Relays carry only the mesh's encrypted control traffic (membership changes,
-invitations, key packages, relay lists and presence adverts); data goes
-device to device. By default Noscat uses three relays from different
-operators: `wss://relay.snort.social`, `wss://relay.ditto.pub` and
-`wss://nostr.mom`, chosen because each accepts every event kind Noscat uses
-from a brand-new key, completes a join on its own, and is reachable from
-mobile networks. A mesh also remembers the relays it was created with, and
-members use both sets.
+Since 0.11.0 every device is a relay for its own mesh. It runs inside Noscat, members reach it through the mesh itself, and it serves nobody else. Each device keeps what the mesh sent and passes it on when devices meet, so any of them can be off. There is nothing to set up, and `noscat mesh relays` says `built in`.
 
-`--relay <url>` (repeatable) replaces the defaults, for example with your own
-relay. Each relay connects in the background and is retried for as long as
-the device runs, so one being down at start, or dropping later, costs
-nothing: a publish goes to all of them and succeeds on the first that
-accepts. A device coming back after a while catches up with each relay by
-NIP-77 set reconciliation where the relay supports it (noscat-relay
-does), so nothing is missed however many events arrived at once; with
-other relays it pages back through history. Noscat sends each event once
-per relay (again only if that relay was not connected), and republishes the device's relay lists only when they
-change or once a week.
+**A mesh made before 0.11.0** keeps working on the relays it was made with while you update your devices. It switches by itself once every device runs 0.11.0 and one that can be reached from the internet is confirmed from another network. Until then `noscat mesh relays` says what it is waiting for. So:
 
-### A mesh's own relays, and private meshes
+- update every device, including the ones you rarely turn on,
+- leave your noscat-relay running until `noscat mesh relays` says `built in`,
+- after that, a device on an older version cannot be added: update it first. The switch cannot be undone.
 
-Any member can change the
-relays a mesh lists, and make it private:
+**The last resort.** After the switch the old relays are used only by a device that has reached no member for a few minutes, for example because every address it knew has changed. Any member can change that list:
 
 ```
-noscat mesh relays                         # the mesh's relays, and whether it is private
-noscat mesh relays add wss://relay.example
-noscat mesh relays remove wss://nostr.mom
-noscat mesh stun add 198.51.100.7:3478     # STUN from the mesh's own relay
-noscat mesh private                        # devices use only the mesh's relays
-noscat mesh shared                         # devices use their own relays too
+noscat mesh relays                             # built in or not, and the relays outside the mesh
+noscat mesh relays remove wss://nostr.mom      # with none left, there is no last resort
+noscat mesh relays add wss://relay.example     # or have one again
 ```
 
-In a private mesh every device uses only the mesh's relays, logs in to
-them with its device key (NIP-42), and drops its own and the public ones.
-That is meant for a members-only relay you run yourself, such as
-noscat-relay. Noscat never logs in to any other relay. Add the relay
-first and check members reach it, then go private. A private mesh's QR
-(`noscat mesh qr`, or the one `up` prints) names its relays
-(`noscat:<npub>?relay=wss%3A%2F%2F...`), so a new device that scans it
-joins through them alone: from its first moment it uses only those relays,
-so not even its key package reaches the public ones. (A `noscat up`
-already running when `mesh join` is called has used its relays since it
-started.)
+A new mesh has none. [noscat-relay](https://github.com/Letdown2491/noscat-relay), a members-only relay, makes a good one, since a public relay sees which keys are active and when, though never who is in the mesh or what is said.
 
-STUN (how a device behind NAT learns its public address) comes from the
-mesh too. noscat-relay answers it when started with `STUN_ADDR=":3478"`;
-add it with `noscat mesh stun add <its ip>:3478`. A private mesh without
-STUN servers of its own uses none, so no third party learns its devices'
-addresses: they connect through the reachable member instead. A shared
-mesh without any uses public STUN servers. Each device takes a new list
-at its next start; `--stun` overrides it.
+#### Before the switch
+
+A mesh that has not switched uses its own list of relays plus each device's: three public ones by default (`wss://relay.snort.social`, `wss://relay.ditto.pub` and `wss://nostr.mom`), or those given with `--relay <url>` (repeatable). `noscat mesh private` makes every device use only the mesh's relays and log in to them with its device key (NIP-42), which is meant for a members-only relay; `noscat mesh shared` undoes it. Noscat never logs in to any other relay. A mesh on built-in relays is always private, so both commands are refused there.
+
+### STUN
+
+STUN is how a device behind a router learns its public address. The mesh's reachable devices answer it on Noscat's own port, so no other server is needed. Two cases still use a public STUN server: a mesh that has not switched, is not private and lists no servers of its own, and a home computer that is the only reachable device and was started with `--reachable` without its address. `noscat mesh stun add <ip>:<port>` gives the mesh servers of its own (noscat-relay can be one), and `--stun` overrides them on one device.
 
 ## Development
 
-This is version 0.10.0. The protocol is specified in
+This is version 0.11.0. The protocol is specified in
 [`docs/nip-noscat.md`](docs/nip-noscat.md), the API the apps build on in
 [`API.md`](API.md), and the design decisions in [`docs/adr/`](docs/adr/).
 
@@ -527,10 +447,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" \
   -w /work localhost/noscat-dev cargo build --release -p noscat
 ```
 
-Without a container, building on glibc Linux needs the libdbus and libclang
-development packages (`libdbus-1-dev libclang-dev` on Debian and Ubuntu,
-`dbus-devel clang-devel` on Fedora): the FIPS data plane links them for
-its Bluetooth transport. macOS, Windows and musl builds need nothing extra.
+Without a container, a Rust toolchain and a C compiler are enough on every platform.
 
 Beyond `cargo test`, two harnesses check what unit tests cannot:
 `tests/netrig/run.sh` (NAT and packet loss in network namespaces) and

@@ -1,5 +1,8 @@
 use super::*;
 
+/// How many (member, local address) pairs are kept for the next network change.
+const MAX_LAN_SEEN: usize = 64;
+
 impl Node {
     /// Drain mDNS-discovered peers and initiate Noise IK handshakes. For
     /// active peers this is a non-disruptive alternate-path refresh: the
@@ -13,6 +16,29 @@ impl Node {
         };
         let events = runtime.drain_events().await;
         self.process_lan_discovery_events(events).await;
+    }
+
+    /// Dial the local addresses members were last seen at. Browse windows
+    /// are shared and a minute apart, so a device that comes home would
+    /// otherwise take the long way round until the next one. Elsewhere the
+    /// handshakes go unanswered.
+    pub(in crate::node) async fn redial_seen_lan_peers(&mut self) {
+        let seen = self.lan_seen.iter().rev().cloned();
+        let events = seen.map(crate::discovery::lan::LanEvent::Discovered).collect();
+        self.process_lan_discovery_events(events).await;
+    }
+
+    /// Keep an allowed peer's local address, the newest last.
+    fn remember_lan_peer(&mut self, peer: &crate::discovery::lan::LanDiscoveredPeer) {
+        if peer.addr.ip().is_loopback() {
+            return;
+        }
+        self.lan_seen
+            .retain(|seen| seen.npub != peer.npub || seen.addr != peer.addr);
+        self.lan_seen.push_back(peer.clone());
+        if self.lan_seen.len() > MAX_LAN_SEEN {
+            self.lan_seen.pop_front();
+        }
     }
 
     /// Apply one event batch from the LAN discovery runtime.
@@ -66,6 +92,7 @@ impl Node {
             {
                 continue;
             }
+            self.remember_lan_peer(&peer);
             if self.peers.contains_key(&peer_node_addr) {
                 let candidate = PeerAddress::new("udp", peer.addr.to_string()).learned();
                 if self.active_peer_candidate_is_fresh_enough_to_skip(

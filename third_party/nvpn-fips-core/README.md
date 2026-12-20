@@ -1,24 +1,10 @@
-# nvpn-fips-core
+# noscat-fips-core
 
-Core mesh protocol package from the independently evolved FIPS implementation
-used by [Nostr VPN](https://github.com/mmalmi/nostr-vpn).
+[Noscat](https://github.com/Letdown2491/noscat)'s copy of [`nvpn-fips-core`](https://crates.io/crates/nvpn-fips-core) 0.4.124, the core of the FIPS mesh, with fixes that its authors have not released yet. The [list of changes](https://github.com/Letdown2491/noscat/blob/main/third_party/README.md) says what each one is for.
 
-This crate contains the reusable mesh node, transport, discovery, routing,
-Noise session, endpoint, control, and TUN integration code used by FIPS-based
-applications.
+This is not an official FIPS package, and it goes away once a FIPS release has the fixes. Unless you are building Noscat, use the original:
 
-The package is named `nvpn-fips-core`; its Rust library and import name remains
-`fips_core` for source compatibility.
+- [FIPS](https://github.com/jmcorgan/fips), by Johnathan Corgan
+- [The Nostr VPN implementation](https://github.com/mmalmi/fips) this copy comes from
 
-```toml
-[dependencies]
-nvpn-fips-core = { version = "0.4.65" }
-```
-
-FIPS is under active development. APIs and wire behavior are not yet stable.
-
-## Projects
-
-- [Nostr VPN FIPS implementation](https://github.com/mmalmi/fips)
-- [Original FIPS project](https://github.com/jmcorgan/fips), maintained by
-  Johnathan Corgan
+The Rust library is named `fips_core`, as in the original. MIT licensed, like the original.

@@ -1,6 +1,10 @@
 //! Secret files sealed at rest with a storage key. Its own test binary:
 //! the key is process-wide.
 
+#[path = "../../noscat-core/tests/common/mod.rs"]
+mod common;
+use common::mock_relay;
+
 use std::path::PathBuf;
 
 use noscat_client::{Client, ClientConfig, IdentitySource};
@@ -30,7 +34,7 @@ fn sealed(path: PathBuf) -> bool {
 #[test]
 fn a_device_dir_is_sealed_migrates_and_refuses_without_the_key() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let dir = tmp("dev");
 
@@ -57,7 +61,7 @@ fn a_device_dir_is_sealed_migrates_and_refuses_without_the_key() {
     let before = std::fs::read(dir.join("identity.nsec")).unwrap();
     for key in [None, Some([1; 32])] {
         noscat_client::set_storage_key(key);
-        let err = Client::start(config(&dir, &url)).err().expect("must not start");
+        let err = Client::start(config(&dir, &url)).expect_err("must not start");
         assert!(err.to_string().contains("encrypted"), "{err}");
         assert_eq!(std::fs::read(dir.join("identity.nsec")).unwrap(), before);
     }

@@ -36,8 +36,8 @@ async fn dev() -> Dev {
 
 async fn pair() -> (Dev, Dev, Connection, Connection) {
     let (a, b) = (dev().await, dev().await);
-    a.dp.set_members(&[Member { device: b.id.public_key(), addresses: vec![b.addr] }]).await.unwrap();
-    b.dp.set_members(&[Member { device: a.id.public_key(), addresses: vec![a.addr] }]).await.unwrap();
+    a.dp.set_members(&[Member { device: b.id.public_key(), addresses: vec![b.addr], pending: false }]).await.unwrap();
+    b.dp.set_members(&[Member { device: a.id.public_key(), addresses: vec![a.addr], pending: false }]).await.unwrap();
     let bs = b.streams.clone();
     let accepted = tokio::spawn(async move { bs.accept().await.unwrap() });
     let ca = a.streams.connect(b.id.public_key(), T).await.unwrap();

@@ -307,6 +307,55 @@ async fn explicit_network_rebind_recovers_a_failed_configured_carrier() {
     candidate.stop_async().await.unwrap();
 }
 
+#[tokio::test]
+async fn stun_is_answered_on_the_same_port_only_when_asked_to() {
+    for on in [true, false] {
+        let (tx, mut rx) = packet_channel(100);
+        let config = UdpConfig { answer_stun: Some(on), ..make_config(0) };
+        let mut transport = UdpTransport::new(TransportId::new(1), None, config, tx);
+        transport.start_async().await.unwrap();
+        let client = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client.connect(transport.local_addr().unwrap()).await.unwrap();
+        let mut request = vec![0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42];
+        request.extend_from_slice(&[7; 12]);
+        client.send(&request).await.unwrap();
+        let mut buf = [0u8; 100];
+        let got = timeout(Duration::from_millis(500), client.recv(&mut buf)).await;
+        if on {
+            let n = got.unwrap().unwrap();
+            assert_eq!(n, 32);
+            assert_eq!(buf[8..20], [7; 12]);
+            let port = u16::from_be_bytes([buf[26] ^ 0x21, buf[27] ^ 0x12]);
+            assert_eq!(port, client.local_addr().unwrap().port());
+            assert_eq!([buf[28] ^ 0x21, buf[29] ^ 0x12, buf[30] ^ 0xa4, buf[31] ^ 0x42], [127, 0, 0, 1]);
+            // Anything else is traffic as before.
+            client.send(&[&request[..], &[0]].concat()).await.unwrap();
+        } else {
+            assert!(got.is_err());
+        }
+        assert!(timeout(Duration::from_secs(2), rx.recv()).await.unwrap().is_some());
+        transport.stop_async().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_network_change_keeps_the_port_the_system_picked() {
+    let (tx, _rx) = packet_channel(100);
+    let mut transport = UdpTransport::new(TransportId::new(1), None, make_config(0), tx);
+    transport.start_async().await.unwrap();
+    let port = transport.local_addr().unwrap().port();
+    assert!(prepare_and_rebind(&mut transport, None).await.unwrap());
+    assert_eq!(transport.local_addr().unwrap().port(), port);
+
+    // Taken by another program meanwhile: a new one.
+    transport.stop_async().await.unwrap();
+    let taken = std::net::UdpSocket::bind(("127.0.0.1", port)).unwrap();
+    transport.start_async().await.unwrap();
+    assert_ne!(transport.local_addr().unwrap().port(), port);
+    drop(taken);
+    transport.stop_async().await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn configured_rebind_apply_failure_rolls_back_live_socket() {

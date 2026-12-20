@@ -344,9 +344,9 @@ mod tests {
         let dir = tmpdir("secret");
         let path = dir.join("identity.nsec");
 
-        assert_eq!(create_secret_file(&path, "winner\n").unwrap(), true);
+        assert!(create_secret_file(&path, "winner\n").unwrap());
         // The loser's fresh key must NOT land in the file.
-        assert_eq!(create_secret_file(&path, "loser\n").unwrap(), false);
+        assert!(!create_secret_file(&path, "loser\n").unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "winner\n");
         std::fs::remove_dir_all(&dir).ok();
     }

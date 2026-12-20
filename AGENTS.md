@@ -5,10 +5,11 @@ Guidance for AI agents working in this repo.
 ## What this project is
 
 noscat: a Nostr-native, userspace device mesh. Membership is a Marmot (MLS)
-group carried by Nostr relays; data goes device to device over FIPS with QUIC
+group carried by Nostr relays, which since 0.11.0 are the devices themselves
+(ADR 0011); data goes device to device over FIPS with QUIC
 streams on top. Packaged as a Rust CLI (`crates/noscat`) and reusable client
-library (`crates/noscat-client`). Version 0.10.0; `docs/releasing.md` is the
-release checklist, `docs/plan-0.10.0.md` the plan 0.10 came from, and
+library (`crates/noscat-client`). Version 0.11.0; `docs/releasing.md` is the
+release checklist, `docs/plan-0.11.0.md` the plan 0.11 came from, and
 `docs/adr/` records why things are the way they are. Build/test in the
 podman container only; the host has no toolchain:
 
@@ -52,7 +53,7 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
 4. **Versioning for releases**: bump the workspace version in Cargo.toml before
    tagging; the crates.io publish step refuses a tag/workspace mismatch and is
    idempotent on reruns. The crates.io token allowlists `noscat`, `noscat-core`,
-   `noscat-client`, `noscat-ffi`; a new crate name needs a dashboard update
+   `noscat-client`, `noscat-ffi`, `noscat-fips-core`, `noscat-relay`; a new crate name needs a dashboard update
    before its first publish.
 5. **Tests are offline.** They run against an in-process relay
    (`nostr-relay-builder` `MockRelay`) and loopback FIPS. `tests/mdk-interop`
@@ -75,9 +76,12 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   semantics changed. The app-repo agents rely on it being current.
 
 - `crates/noscat-core`: `dataplane` (FIPS), `streams` (QUIC over FIPS),
-  `marmot` (the mesh group: `MeshGroup`, Marmot codecs, Nostr transport),
+  `marmot` (the mesh group: `MeshGroup`, Marmot codecs, Nostr transport;
+  `marmot/branches.rs`: agreeing again when two parts of a mesh changed it),
   `device` (the runtime tying them to relays, adverts, the mesh's STUN
-  servers), `apps` (file, text, forward, terminal: the stream protocols),
+  servers; `device/relays.rs`: the switch to built-in relays, the reach
+  check and the last resort), `embed` (this device's own relay, the
+  `noscat-relay` library, and members' relays reached through the mesh), `apps` (file, text, forward, terminal: the stream protocols),
   `access` (who may do what to this device: the send, services and control
   groups, rules in the device's sealed `access.json`).
 - `crates/noscat-client`: the reusable client: one `Client` per device,
@@ -121,13 +125,11 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   commit. A change to commands, install methods or the apps' features
   checks `site/index.html` too.
 - `third_party/`: dependencies carrying fixes upstream has not released
-  (now `nvpn-fips-core`: the hole punch fix and the BSD build fix); the
-  workspace's `[patch.crates-io]` uses them, and so do the apps' release
-  builds at the noscat tag. Its README lists each patch and when the copy
+  (now `nvpn-fips-core`, published as `noscat-fips-core`: the hole punch fix and the BSD build fix). Its README lists each patch and when the copy
   goes; never edit a copy without adding the change to that list.
 - `containers/noscat-dev.containerfile`: the dev image (Rust plus the
-  libdbus and libclang the published FIPS crate needs on glibc; the
-  workspace's patched copy needs neither).
+  libdbus and libclang the original FIPS crate needs on glibc; ours
+  needs neither).
 - `docs/plan-0.6.0.md`: shipped: access and privacy: access
   groups (three trust groups, control asked on first use), a terminal
   into members that allow it, pairing codes and
@@ -138,14 +140,12 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work:Z" -w /wo
   rejoin by readmission with splits and healing, NIP-77 catch-up.
 - `docs/plan-0.9.0.md`: shipped: less idle traffic, access rules that apply to what is open, members-only relaying, cleanup.
 - `docs/plan-0.10.0.md`: shipped: services opened by name with a rule each, the Access section in the apps, services on other local devices, suggested services, backup hosts.
-- `docs/plan-0.11.0.md`: viewing and controlling a member's screen on Linux and Android (our own Rust implementation, royalty-free codecs).
-- `docs/plan-0.12.0.md`: macOS (desktop app); the screen on macOS and Windows.
-- `docs/plan-0.13.0.md`: two-way pairing and a private mesh without DNS (no-dns phases 2 to 4).
-- `docs/plan-0.14.0.md`: Bluetooth on Linux, Android and macOS, relays through the mesh.
-- `docs/plan-0.15.0.md`: an internet proxy through a member you choose.
-- `docs/plan-no-dns.md`: private meshes with no DNS, no certificates and
-  no URLs (QR carries npubs and addresses, relay over FIPS); phases 2 to 4
-  are 0.13.0.
+- `docs/plan-0.11.0.md`: a relay in every device: meshes without outside relays, DNS or certificates, existing meshes that switch by themselves, pairing by one scan and a code.
+- `docs/plan-0.12.0.md`: viewing and controlling a member's screen on Linux and Android (our own Rust implementation, royalty-free codecs).
+- `docs/plan-0.13.0.md`: Bluetooth on Linux and Android.
+- `docs/plan-0.14.0.md`: an internet proxy through a member you choose.
+- `docs/plan-0.15.0.md`: macOS (desktop app), with the screen and Bluetooth there.
+- `docs/plan-no-dns.md`: the earlier plan for private meshes with no DNS, which 0.11.0 replaced.
 - `docs/releasing.md`: the release checklist across the repos, from the
   tag on (crates.io first, then the desktop drops its git patch, then the
   Android release APK).
@@ -164,7 +164,8 @@ is their contract:
   checkout through `[patch.crates-io]`, removed at release).
 
 - `~/Documents/noscat-relay`: a members-only relay (Rust since 0.5.0) for one
-  mesh. It reads its member list from `noscat mesh members` output (the
+  mesh, and the library every device's own relay is made of (`noscat-core`
+  depends on it, so a change there is a change here). It reads its member list from `noscat mesh members` output (the
   first word of each line, an npub or hex key), so keep each member's
   npub first on its line; it serves only the
   event kinds noscat uses (445, 1059, 30443, 10050, 10002, and 5 for

@@ -20,6 +20,7 @@ pub mod activity;
 pub mod apps;
 pub mod dataplane;
 pub mod device;
+pub mod embed;
 pub mod fsutil;
 pub mod identity;
 pub mod marmot;
@@ -170,9 +171,43 @@ pub fn default_device_name() -> String {
     "noscat".to_string()
 }
 
+/// The code two screens show while `joiner` joins through the code it
+/// scanned on `inviter`: eight characters such as `K7QM-2XPA`. The same code
+/// on both means the request comes from the device in your hand.
+///
+/// It stands for the joiner's key, so someone else's request shows another.
+/// Finding a key with a given code takes about 2^40 tries, each slow (scrypt,
+/// 64 MB): over a thousand years of one processor core. Takes a moment
+/// here too: not for a UI thread.
+#[must_use]
+pub fn pairing_code(joiner: &nostr::prelude::PublicKey, inviter: &nostr::prelude::PublicKey) -> String {
+    // No I, L, O or U: nothing to confuse, and no words.
+    const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let keys = [joiner.to_bytes(), inviter.to_bytes()].concat();
+    let mut out = [0u8; 10];
+    let cost = scrypt::Params::new(16, 8, 1, out.len()).expect("valid scrypt parameters");
+    scrypt::scrypt(&keys, b"noscat-pairing-code-v1", &cost, &mut out).expect("a valid output length");
+    let bits = out[..5].iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
+    let letter = |i: u64| char::from(LETTERS[(bits >> (35 - 5 * i) & 31) as usize]);
+    let half = |from: u64| (from..from + 4).map(letter).collect::<String>();
+    format!("{}-{}", half(0), half(4))
+}
+
 #[cfg(test)]
 mod pairing_target_tests {
     use super::*;
+
+    #[test]
+    fn a_pairing_code_stands_for_both_keys() {
+        let key = |b: u8| nostr::prelude::Keys::new(nostr::prelude::SecretKey::from_slice(&[b; 32]).unwrap()).public_key();
+        let (a, b, c) = (key(1), key(2), key(3));
+        let code = pairing_code(&a, &b);
+        // Part of the protocol: both sides may run different versions.
+        assert_eq!(code, "J1X6-VBJX");
+        assert_ne!(code, pairing_code(&c, &b));
+        assert_ne!(code, pairing_code(&a, &c));
+        assert_ne!(code, pairing_code(&b, &a));
+    }
 
     fn ok(s: &str) -> String {
         parse_pairing_target(s).unwrap().to_string()

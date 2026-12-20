@@ -1830,6 +1830,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "noscat-fips-core"
+version = "0.1.0"
+dependencies = [
+ "async-wsocket",
+ "base64",
+ "bluer",
+ "bytes",
+ "dirs",
+ "futures",
+ "hex",
+ "hkdf 0.12.4",
+ "if-addrs",
+ "libc",
+ "netlink-packet-core",
+ "netlink-packet-netfilter",
+ "netlink-sys",
+ "nostr",
+ "nostr-sdk",
+ "nvpn-fips-identity",
+ "nvpn-mdns-sd",
+ "nvpn-webrtc",
+ "portable-atomic",
+ "procfs",
+ "rand 0.10.1",
+ "ring",
+ "rtnetlink",
+ "rustables",
+ "rustls",
+ "secp256k1 0.30.0",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.10.9",
+ "simple-dns",
+ "socket2 0.6.5",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-socks",
+ "tokio-tungstenite 0.29.0",
+ "tracing",
+ "tun",
+ "uuid",
+ "windows-sys 0.61.2",
+ "wintun",
+ "zeroize",
+]
+
+[[package]]
 name = "nostr"
 version = "0.44.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1986,55 +2035,6 @@ dependencies = [
  "webrtc-util",
  "x25519-dalek",
  "x509-parser",
-]
-
-[[package]]
-name = "nvpn-fips-core"
-version = "0.4.124"
-dependencies = [
- "async-wsocket",
- "base64",
- "bluer",
- "bytes",
- "dirs",
- "futures",
- "hex",
- "hkdf 0.12.4",
- "if-addrs",
- "libc",
- "netlink-packet-core",
- "netlink-packet-netfilter",
- "netlink-sys",
- "nostr",
- "nostr-sdk",
- "nvpn-fips-identity",
- "nvpn-mdns-sd",
- "nvpn-webrtc",
- "portable-atomic",
- "procfs",
- "rand 0.10.1",
- "ring",
- "rtnetlink",
- "rustables",
- "rustls",
- "secp256k1 0.30.0",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2 0.10.9",
- "simple-dns",
- "socket2 0.6.5",
- "tempfile",
- "thiserror 2.0.18",
- "tokio",
- "tokio-socks",
- "tokio-tungstenite 0.29.0",
- "tracing",
- "tun",
- "uuid",
- "windows-sys 0.61.2",
- "wintun",
- "zeroize",
 ]
 
 [[package]]

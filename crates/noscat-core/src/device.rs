@@ -43,6 +43,9 @@ use crate::relay::{self, Presence};
 use crate::services::Service;
 use crate::streams::{Streams, StreamsError};
 
+mod relays;
+pub use relays::MeshRelays;
+
 /// How often a device re-sends its advert to the group. Well inside
 /// [`relay::PRESENCE_TTL_SECS`].
 pub const ADVERT_INTERVAL: Duration = Duration::from_secs(120);
@@ -76,6 +79,10 @@ const FLUSH_EVERY: Duration = Duration::from_secs(60);
 /// [`Device::reconcile_relay`]): 50 members' adverts for six hours are
 /// 9000 events, under what relays build a set from.
 const NEG_WINDOW_SECS: u64 = 6 * 3600;
+/// The smallest window, for a relay that refuses a larger one for having
+/// [`TOO_MANY`] events in it (noscat-relay's words).
+const NEG_WINDOW_MIN_SECS: u64 = 60;
+const TOO_MANY: &str = "too many results";
 /// How far back NIP-77 catch-up looks at most (noscat-relay keeps 30 days).
 const NEG_HORIZON_SECS: u64 = 35 * 24 * 3600;
 /// A reply advert waits this long (plus up to a second) for other members
@@ -84,6 +91,14 @@ const ADVERT_REPLY_GATHER: Duration = Duration::from_secs(1);
 /// Join requests from devices outside the mesh remembered (and reported)
 /// at once, at most.
 const JOIN_REQUESTS_KEEP: usize = 64;
+/// New devices that call this one, taken for join requests within
+/// [`JOIN_REQUEST_TTL_SECS`]: in all, and from one address.
+const STRANGERS_MAX: usize = 64;
+const STRANGERS_PER_ADDRESS: usize = 16;
+/// How often the member whose code was scanned is told of the same one.
+const STRANGER_REPEAT: Duration = Duration::from_secs(60);
+/// How long a refused device must keep trying to count as asking to join.
+const STRANGER_WAIT: Duration = Duration::from_secs(3);
 const SYNC_FILE: &str = "relay-sync.json";
 /// A device that has fallen behind asks again for readmission this often
 /// while it stays behind (ADR 0009).
@@ -93,6 +108,14 @@ const REJOIN_REPEAT: Duration = Duration::from_secs(10 * 60);
 /// A member none of whose adverts has opened for this long has gone
 /// quiet (two and a half advert intervals; see [`readmission_wanted`]).
 const MEMBER_QUIET_SECS: u64 = 5 * 60;
+/// How long each member waits for the ones before it to make an undone
+/// removal again.
+const REDO_STEP: Duration = Duration::from_secs(3);
+/// How long a question about a removal waits for a member that knows.
+const REMOVAL_WAIT: Duration = Duration::from_secs(3600);
+/// How often members' relays are asked for anything missed, besides when
+/// they connect.
+const RECHECK_SECS: u64 = 15 * 60;
 /// Members answer a rejoin request in turns, this far apart (a rank from
 /// the requester's key and theirs), so they rarely commit it twice.
 const REJOIN_STEP: Duration = Duration::from_secs(10);
@@ -128,10 +151,6 @@ const NEG_INITIAL_WAIT: Duration = Duration::from_secs(5);
 const NEG_RECHECK_SECS: u64 = 24 * 3600;
 /// Event ids per fetch once NIP-77 has named the missing ones.
 const NEG_FETCH_BATCH: usize = 250;
-/// Group events received are remembered (their id and time, for NIP-77)
-/// back to this far before the sync point: catch-up starts
-/// [`RESUME_OVERLAP_SECS`] before it, and the rest is margin.
-const SYNC_ITEMS_KEEP_SECS: u64 = 2 * RESUME_OVERLAP_SECS;
 /// At most this many remembered events; the oldest go first. Past it,
 /// NIP-77 names the forgotten ones as missing and they are fetched again
 /// (duplicates are dropped), so the bound costs traffic, not events.
@@ -191,6 +210,24 @@ pub struct DeviceConfig {
     pub peer_addresses: HashMap<PublicKey, Vec<std::net::SocketAddr>>,
 }
 
+/// How often a computer looks at its own addresses.
+const NETWORK_WATCH: Duration = Duration::from_secs(3);
+
+/// This computer's addresses, without the ones that never carry mesh
+/// traffic between machines. `None` when the system cannot say.
+fn local_addresses() -> Option<std::collections::BTreeSet<std::net::IpAddr>> {
+    let addrs = if_addrs::get_if_addrs().ok()?;
+    Some(addrs.into_iter().map(|i| i.ip()).filter(mesh_address).collect())
+}
+
+/// Not loopback, not IPv6 link-local.
+fn mesh_address(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => !v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => !v6.is_loopback() && (v6.segments()[0] & 0xffc0) != 0xfe80,
+    }
+}
+
 /// What a member looks like from this device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberStatus {
@@ -205,6 +242,8 @@ pub struct MemberStatus {
     /// Its latest advert says it is reachable from the internet (run with
     /// `--reachable`); every mesh needs one such member.
     pub reachable: bool,
+    /// It is reachable, and a member on another network got through to it.
+    pub reached: bool,
     /// Its latest advert offers control (a terminal); whether this device
     /// may use it is the member's decision.
     pub control: bool,
@@ -216,6 +255,28 @@ pub struct MemberStatus {
     pub services: Vec<Service>,
     /// Whether it has shown up since it was added.
     pub state: MemberState,
+}
+
+/// The relay this device runs, and what it needs to reach others'.
+struct Embed {
+    host: Arc<crate::embed::Host>,
+    transport: Arc<crate::embed::MeshTransport>,
+    /// Members' last known public addresses.
+    addresses: StdMutex<HashMap<PublicKey, Vec<std::net::SocketAddr>>>,
+    /// Where members were last linked on a home network.
+    nearby: StdMutex<HashMap<PublicKey, Vec<std::net::SocketAddr>>>,
+    /// Either of these two changed.
+    addresses_unsaved: std::sync::atomic::AtomicBool,
+    /// Devices a member is about to add: they may use the relay, no more.
+    pending: StdMutex<HashMap<PublicKey, u64>>,
+    /// Who announced each of them.
+    pending_by: StdMutex<HashMap<PublicKey, PublicKey>>,
+    /// While joining: the mesh's devices the pairing code named.
+    joining: StdMutex<HashMap<PublicKey, Vec<std::net::SocketAddr>>>,
+    /// Where devices asking to join were last heard from.
+    asking: StdMutex<HashMap<PublicKey, std::net::SocketAddr>>,
+    /// The port this device listens on.
+    port: Option<u16>,
 }
 
 /// What [`Device::invite`] did.
@@ -252,17 +313,22 @@ pub enum DeviceEvent {
     /// A device that is not a member asks to be invited (it scanned this
     /// device's QR and is waiting in [`Device::join`]). Only a prompt:
     /// nothing happens unless someone calls [`Device::invite`].
-    JoinRequest { device: PublicKey, name: Option<String> },
+    /// `code`: see [`crate::pairing_code`].
+    JoinRequest { device: PublicKey, name: Option<String>, code: String },
 }
 
 /// A device that asked to join and is not a member yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingJoin {
     pub device: PublicKey,
+    /// The member whose code it scanned, as far as known.
+    pub to: PublicKey,
     /// The name it gave (its own claim).
     pub name: Option<String>,
     /// When it asked (unix seconds).
     pub asked_at: u64,
+    /// What the device shows while it joins ([`crate::pairing_code`]).
+    pub code: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -282,9 +348,38 @@ struct SyncState {
     /// and when it was asked.
     #[serde(default)]
     nip77: HashMap<String, (bool, u64)>,
+    /// When short-lived events in `items` expire: nobody has them then.
+    #[serde(default)]
+    expire: HashMap<String, u64>,
+    /// Members that run a relay themselves (npub, hex).
+    #[serde(default)]
+    hosts: BTreeSet<String>,
 }
 
 struct Inner {
+    embed: Embed,
+    /// The mesh's devices are its relays ([`MeshGroup::built_in`]).
+    built_in: std::sync::atomic::AtomicBool,
+    /// No member was reached for a while: the relays the mesh had before
+    /// are asked too.
+    last_resort: std::sync::atomic::AtomicBool,
+    /// Joining a mesh whose code names no relay: this device's are used.
+    joining_open: std::sync::atomic::AtomicBool,
+    /// Reachable members this device reached from another network.
+    reaches: StdMutex<BTreeSet<PublicKey>>,
+    /// What each member's latest advert says it reached that way.
+    vouches: StdMutex<HashMap<PublicKey, BTreeSet<PublicKey>>>,
+    /// Pairing codes worked out ([`crate::pairing_code`]).
+    codes: Mutex<HashMap<(PublicKey, PublicKey), String>>,
+    /// When each member last showed its pairing code.
+    shown: StdMutex<HashMap<PublicKey, u64>>,
+    /// Wakes the task that tries reachable members.
+    reach_again: tokio::sync::Notify,
+    /// Wakes the task that makes undone removals again.
+    roster_changed: tokio::sync::Notify,
+    /// One roster is applied at a time, so the newest is applied last.
+    applying_roster: Mutex<()>,
+    changing_relays: Mutex<()>,
     identity: Identity,
     cfg: DeviceConfig,
     group: Mutex<MeshGroup>,
@@ -309,7 +404,7 @@ struct Inner {
     /// The services this device offers (set by its client).
     offered: StdMutex<Vec<Service>>,
     /// Accept a Welcome only from this device (set by [`Device::join`]).
-    expected_inviter: StdMutex<Option<PublicKey>>,
+    expected_inviters: StdMutex<Vec<PublicKey>>,
     subscribed: StdMutex<Vec<[u8; 32]>>,
     sync: StdMutex<SyncState>,
     /// When this device last answered each returning member with its
@@ -426,6 +521,8 @@ struct Refusals {
 struct JoinSeen {
     sent: u64,
     received: u64,
+    /// The member whose code it scanned.
+    to: PublicKey,
 }
 
 /// Send `event` to one relay. Re-sends only when the relay was not
@@ -521,6 +618,13 @@ impl FetchedFirst {
     }
 }
 
+/// [`DeviceError::NoRelay`], naming the relays a person can do something
+/// about.
+fn no_relay(relays: &[String]) -> DeviceError {
+    let outside: Vec<&str> = relays.iter().filter(|r| ordinary(r)).map(String::as_str).collect();
+    DeviceError::NoRelay(if outside.is_empty() { "no other device of the mesh answers".into() } else { outside.join(", ") })
+}
+
 /// Normal form of a relay URL for comparisons (nostr-sdk adds a slash).
 fn relay_key(url: &str) -> String {
     url.trim_end_matches('/').to_string()
@@ -543,14 +647,14 @@ impl Authenticator for OwnRelayAuth {
         challenge: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Event, nostr_sdk::prelude::Error>> + Send + 'a>> {
         Box::pin(async move {
-            let own = self
+            let own = crate::embed::device_of(relay_url.as_str()).is_some() || self
                 .allowed
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains(&relay_key(relay_url.as_str()));
             if !own {
                 tracing::debug!(relay = %relay_url, "not logging in: not this mesh's relay");
-                return Err(nostr_sdk::prelude::Error::other("noscat logs in only to its private mesh's relays"));
+                return Err(nostr_sdk::prelude::Error::other("noscat logs in only to its mesh's own relays"));
             }
             SignerAuthenticator::new(self.keys.clone()).make_auth_event(relay_url, challenge).await
         })
@@ -564,25 +668,72 @@ fn group_filter(ids: &[[u8; 32]]) -> Filter {
         .custom_tags(SingleLetterTag::from_char('h').expect("h is a single-letter tag"), ids.iter().map(hex::encode))
 }
 
-/// The STUN servers a device starts with. An explicit list (`--stun`)
-/// always wins. Otherwise: the mesh's own (`noscat.stun.v1`); a shared mesh
-/// without any falls back to [`crate::dataplane::PUBLIC_STUN`]; a private
-/// mesh without any uses none (its devices advertise no NAT address and
-/// connect through the reachable member), and so does a device in no mesh
-/// (it has nothing to advertise yet). FIPS takes the list when the data
-/// plane binds, so a change applies from the next start.
+/// The STUN servers a device uses. An explicit list (`--stun`) always wins.
+/// Then, with built-in relays, the mesh's reachable devices, `peers`, which
+/// answer on their own port; then the mesh's list (`noscat.stun.v1`). A
+/// shared mesh on relays without any falls back to
+/// [`crate::dataplane::PUBLIC_STUN`]; so does a reachable device that was not
+/// told its address and has nobody else to ask. Otherwise none: the device
+/// advertises no NAT address and connects through a reachable member, and so
+/// does a device in no mesh (it has nothing to advertise yet).
 #[must_use]
-pub fn effective_stun(explicit: Option<&[String]>, in_mesh: bool, private: bool, mesh_stun: &[String]) -> Vec<String> {
+pub fn effective_stun(explicit: Option<&[String]>, mesh: Option<&MeshStun<'_>>) -> Vec<String> {
     if let Some(list) = explicit {
         return list.to_vec();
     }
-    if !mesh_stun.is_empty() {
-        return mesh_stun.iter().map(|s| format!("stun:{s}")).collect();
+    let Some(m) = mesh else { return Vec::new() };
+    let mut own: Vec<String> = Vec::new();
+    if m.built_in {
+        own.extend(m.peers.iter().take(marmot::codec::MAX_STUN).map(|a| format!("stun:{a}")));
     }
-    if in_mesh && !private {
+    own.extend(m.listed.iter().map(|s| format!("stun:{s}")));
+    let public = if m.built_in { m.needs_address } else { !m.private };
+    if own.is_empty() && public {
         return crate::dataplane::PUBLIC_STUN.iter().map(|s| (*s).to_string()).collect();
     }
-    Vec::new()
+    own
+}
+
+/// What a mesh has to say about STUN (see [`effective_stun`]).
+#[derive(Debug, Default)]
+pub struct MeshStun<'a> {
+    pub built_in: bool,
+    pub private: bool,
+    /// The mesh's list.
+    pub listed: &'a [String],
+    /// Addresses of its reachable devices.
+    pub peers: Vec<std::net::SocketAddr>,
+    /// This device is reachable and was not told at which address.
+    pub needs_address: bool,
+}
+
+/// `rank` orders the devices to ask, best first; `None` is not asked.
+fn stun_of(
+    cfg: &DeviceConfig,
+    group: &MeshGroup,
+    addresses: &HashMap<PublicKey, Vec<std::net::SocketAddr>>,
+    me: &PublicKey,
+    rank: impl Fn(&PublicKey) -> Option<u8>,
+) -> Vec<String> {
+    let listed = group.stun();
+    let mesh = group.in_mesh().then(|| MeshStun {
+        built_in: group.built_in(),
+        private: group.is_private(),
+        listed: &listed,
+        peers: {
+            let of = addresses.iter().filter(|(d, _)| *d != me);
+            let mut all: Vec<_> = of.filter_map(|(d, a)| Some((rank(d)?, *a.first()?))).collect();
+            all.sort_unstable();
+            all.into_iter().map(|(_, a)| a).collect()
+        },
+        needs_address: matches!(cfg.dataplane.reachability, crate::dataplane::Reachability::Public { external_addr: None }),
+    });
+    effective_stun(cfg.dataplane.stun_servers.as_deref(), mesh.as_ref())
+}
+
+/// Whether `relay` is a relay outside the mesh's own devices.
+fn ordinary(relay: &String) -> bool {
+    crate::embed::device_of(relay).is_none()
 }
 
 fn union(a: &[String], b: &[String]) -> Vec<String> {
@@ -604,12 +755,12 @@ impl Device {
         let group = MeshGroup::open(&cfg.dir, &identity)?;
         phase("mesh state opened");
         let mut dp_cfg = cfg.dataplane.clone();
-        dp_cfg.stun_servers = Some(effective_stun(
-            cfg.dataplane.stun_servers.as_deref(),
-            group.in_mesh(),
-            group.is_private(),
-            &group.stun(),
-        ));
+        let addresses = crate::embed::load_addresses(&cfg.dir, crate::embed::ADDRESSES);
+        let stun = stun_of(&cfg, &group, &addresses, &identity.public_key(), |_| Some(0));
+        if matches!(cfg.dataplane.reachability, crate::dataplane::Reachability::Public { external_addr: None }) && stun.is_empty() && !group.built_in() {
+            return Err(DeviceError::Other("a reachable device without STUN servers needs its public address (--reachable <ip:port>)".into()));
+        }
+        dp_cfg.stun_servers = Some(stun);
         let dp = Arc::new(Dataplane::start(&identity, dp_cfg).await?);
         phase("data plane up");
         let streams = Arc::new(Streams::start(dp.clone()).await?);
@@ -621,7 +772,23 @@ impl Device {
             .unwrap_or_default();
         let (events, _) = broadcast::channel(256);
         let login = Arc::new(StdMutex::new(BTreeSet::new()));
+        let me = identity.public_key();
+        let host = Arc::new(crate::embed::Host::open(&cfg.dir, &me).map_err(|e| DeviceError::Other(format!("{e:#}")))?);
+        let embed = Embed {
+            transport: Arc::new(crate::embed::MeshTransport::new(me, host.clone(), streams.clone())),
+            host,
+            addresses: StdMutex::new(addresses),
+            nearby: StdMutex::new(crate::embed::load_addresses(&cfg.dir, crate::embed::NEARBY)),
+            addresses_unsaved: std::sync::atomic::AtomicBool::new(false),
+            pending: StdMutex::new(HashMap::new()),
+            pending_by: StdMutex::new(HashMap::new()),
+            joining: StdMutex::new(HashMap::new()),
+            asking: StdMutex::new(HashMap::new()),
+            port: dp.local_addrs().await.ok().and_then(|a| Some(a.first()?.port())),
+        };
+        let built_in = group.built_in();
         let client = Client::builder()
+            .websocket_transport(embed.transport.clone())
             .authenticator(OwnRelayAuth {
                 keys: identity.keys().clone(),
                 allowed: login.clone(),
@@ -644,7 +811,7 @@ impl Device {
             services: StdMutex::new(HashMap::new()),
             offered: StdMutex::new(Vec::new()),
             control_offered: std::sync::atomic::AtomicBool::new(false),
-            expected_inviter: StdMutex::new(None),
+            expected_inviters: StdMutex::new(Vec::new()),
             subscribed: StdMutex::new(Vec::new()),
             sync: StdMutex::new(sync),
             last_reply: StdMutex::new(HashMap::new()),
@@ -663,11 +830,33 @@ impl Device {
             going_private: std::sync::atomic::AtomicBool::new(false),
             catching_up: Mutex::new(()),
             publishing_key_package: Mutex::new(()),
+            embed,
+            built_in: std::sync::atomic::AtomicBool::new(built_in),
+            last_resort: std::sync::atomic::AtomicBool::new(false),
+            joining_open: std::sync::atomic::AtomicBool::new(false),
+            reaches: StdMutex::new(BTreeSet::new()),
+            vouches: StdMutex::new(HashMap::new()),
+            codes: Mutex::new(HashMap::new()),
+            shown: StdMutex::new(HashMap::new()),
+            reach_again: tokio::sync::Notify::new(),
+            roster_changed: tokio::sync::Notify::new(),
+            applying_roster: Mutex::new(()),
+            changing_relays: Mutex::new(()),
         });
         let dev = Self {
             inner,
             tasks: Arc::new(StdMutex::new(Vec::new())),
         };
+        dev.keep(tokio::spawn({
+            let relay = dev.inner.embed.host.relay.clone();
+            async move {
+                if let Err(e) = relay.background().await {
+                    tracing::warn!("own relay: {e:#}");
+                }
+            }
+        }));
+        // Links to members can be made while the relays are tried.
+        dev.apply_roster().await?;
         dev.spawn_loop();
         dev.sync_relays(true).await;
         phase("relays connected and caught up");
@@ -677,9 +866,16 @@ impl Device {
         let d = dev.clone();
         let h = tokio::spawn(async move { d.publish_profile().await });
         dev.tasks.lock().unwrap_or_else(|p| p.into_inner()).push(h);
+        dev.watch_network();
         dev.spawn_advert_ticker();
+        dev.spawn_relay_watcher();
+        dev.spawn_removal_redoer();
+        dev.spawn_stranger_watcher();
         dev.spawn_welcome_resender();
         dev.spawn_flusher();
+        dev.spawn_reach_checker();
+        dev.spawn_switcher();
+        dev.spawn_last_resort();
         Ok(dev)
     }
 
@@ -693,6 +889,38 @@ impl Device {
     #[must_use]
     pub fn dataplane(&self) -> &Arc<Dataplane> {
         &self.inner.dp
+    }
+
+    /// Watch this computer's addresses: paths made from addresses that are
+    /// gone would take a minute or two to time out. Phones are told by
+    /// their system instead, which costs no wakeups.
+    fn watch_network(&self) {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            return;
+        }
+        let dev = self.clone();
+        self.keep(tokio::spawn(async move {
+            let mut last = tokio::task::spawn_blocking(local_addresses).await.ok().flatten();
+            loop {
+                tokio::time::sleep(NETWORK_WATCH).await;
+                let Ok(Some(now)) = tokio::task::spawn_blocking(local_addresses).await else { continue };
+                if last.as_ref().is_some_and(|l| *l != now) {
+                    tracing::info!("this computer's addresses changed");
+                    if let Err(e) = dev.network_changed().await {
+                        tracing::debug!("network change: {e}");
+                    }
+                }
+                last = Some(now);
+            }
+        }));
+    }
+
+    /// The network changed (Wi-Fi to mobile data, sleep and wake). Computers
+    /// notice a change of address themselves.
+    pub async fn network_changed(&self) -> Result<(), DeviceError> {
+        self.inner.dp.network_changed().await?;
+        self.inner.reach_again.notify_one();
+        Ok(())
     }
 
     /// QUIC streams to members.
@@ -748,6 +976,7 @@ impl Device {
                     online: m.this_device || self.inner.presence.is_online(&hex),
                     last_seen_secs: if m.this_device { Some(0) } else { self.inner.presence.age_secs(&hex) },
                     reachable: if m.this_device { self.is_reachable() } else { reachable.contains(&m.device) },
+                    reached: self.was_reached(&m.device),
                     control: if m.this_device { self.control_offered() } else { controls.contains(&m.device) },
                     opens: m.this_device || opens.contains(&m.device),
                     services: if m.this_device {
@@ -768,26 +997,55 @@ impl Device {
 
     // ---- relays --------------------------------------------------------
 
-    /// The relays this device uses: a private mesh's own only; while
-    /// joining one, the relays its pairing code named; otherwise this
-    /// device's relays plus the mesh's.
-    async fn all_relays(&self) -> Vec<String> {
-        let (group, private) = {
-            let g = self.inner.group.lock().await;
-            (g.relays().unwrap_or_default(), g.is_private())
-        };
-        if private {
-            return union(&group, &[]);
-        }
-        let joining = self.inner.join_relays.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        if group.is_empty() && !joining.is_empty() {
-            return union(&joining, &[]);
-        }
-        union(&self.inner.cfg.relays, &group)
+    /// Whether the mesh's devices are its relays. Until then both those and
+    /// the relays it had before are used.
+    #[must_use]
+    pub fn built_in(&self) -> bool {
+        self.inner.built_in.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Relays this device logs in to (NIP-42): a private mesh's, or the
-    /// ones it is joining a private mesh through. None otherwise.
+    /// The relays this device uses. With built-in relays: its own and the
+    /// other members', and the relays the mesh had before while no member
+    /// can be reached. On a mesh that has not switched: a private mesh's
+    /// own only, otherwise this device's plus the mesh's, and the members'
+    /// that run one. While joining: those the pairing code named, or, when
+    /// it named none, this device's. Otherwise just its own.
+    async fn all_relays(&self) -> Vec<String> {
+        let own = vec![crate::embed::url_of(&self.device())];
+        let (members, group, private) = {
+            let g = self.inner.group.lock().await;
+            if !g.in_mesh() {
+                drop(g);
+                let joining = self.inner.join_relays.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                if !joining.is_empty() {
+                    return if joining.iter().any(ordinary) { union(&joining, &[]) } else { union(&own, &joining) };
+                }
+                return if self.inner.joining_open.load(std::sync::atomic::Ordering::SeqCst) { union(&self.inner.cfg.relays, &[]) } else { own };
+            }
+            let held = g.held_out();
+            let members: Vec<PublicKey> = g.members().unwrap_or_default().iter().map(|m| m.device).filter(|d| !held.contains(d)).collect();
+            (members, g.relays().unwrap_or_default(), g.is_private())
+        };
+        let built_in = self.built_in();
+        let hosts: Vec<String> = {
+            let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+            members.iter().filter(|d| built_in || s.hosts.contains(&d.to_hex())).map(crate::embed::url_of).collect()
+        };
+        let mut all = union(&own, &hosts);
+        if !built_in {
+            all = union(&all, &group);
+            if !private {
+                all = union(&all, &self.inner.cfg.relays);
+            }
+        } else if self.inner.last_resort.load(std::sync::atomic::Ordering::SeqCst) {
+            all = union(&all, &group);
+        }
+        all
+    }
+
+    /// Relays outside the mesh this device logs in to (NIP-42): a private
+    /// mesh's, or the ones it is joining a private mesh through. None
+    /// otherwise. It always logs in to members' own.
     async fn login_relays(&self) -> Vec<String> {
         let (group, private) = {
             let g = self.inner.group.lock().await;
@@ -802,10 +1060,30 @@ impl Device {
         Vec::new()
     }
 
+    /// Whether every other member runs a relay itself.
+    async fn all_hosts(&self) -> bool {
+        let me = self.device();
+        let members = self.inner.group.lock().await.members().unwrap_or_default();
+        let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+        members.iter().all(|m| m.device == me || s.hosts.contains(&m.device.to_hex()))
+    }
+
+    /// Whether `relay` having an event means the mesh can have it. On a mesh
+    /// that has not switched, this device's own relay proves nothing, and a
+    /// member's only once no member depends on the relays outside.
+    fn counts(&self, relay: &str, outside: bool, all_hosts: bool) -> bool {
+        self.built_in() || !outside || crate::embed::device_of(relay).is_none() || all_hosts && !self.is_own(relay)
+    }
+
     /// Where this device's key package and relay lists go: its own relays,
     /// or only the private mesh's (or the one being joined).
     async fn profile_relays(&self) -> Vec<String> {
-        if self.login_relays().await.is_empty() { self.inner.cfg.relays.clone() } else { self.all_relays().await }
+        let all = self.all_relays().await;
+        if !all.iter().any(ordinary) {
+            return all;
+        }
+        let mine = if !self.built_in() && self.login_relays().await.is_empty() { self.inner.cfg.relays.clone() } else { all };
+        mine.into_iter().filter(ordinary).collect()
     }
 
     /// Bring the relay pool in line with [`Self::all_relays`]: add the
@@ -815,6 +1093,8 @@ impl Device {
     /// (re)sent when anything changed or `force` is set: new relays do not
     /// inherit them.
     async fn sync_relays(&self, force: bool) {
+        // Two at a time could undo each other's: the later list holds.
+        let turn = self.inner.changing_relays.lock().await;
         let want = self.all_relays().await;
         let login: BTreeSet<String> = self.login_relays().await.iter().map(|r| relay_key(r)).collect();
         let flipped: BTreeSet<String> = {
@@ -835,6 +1115,8 @@ impl Device {
             }
         }
         changed |= wanted.iter().any(|r| !have.contains(r));
+        self.add_relays(&want).await;
+        drop(turn);
         self.ensure_relays(&want).await;
         if changed {
             self.subscribe_inbox().await;
@@ -848,13 +1130,22 @@ impl Device {
     /// the device (10 seconds, backing off to a minute), so a relay that is
     /// down at start joins later and a dropped one comes back.
     async fn ensure_relays(&self, relays: &[String]) {
+        self.add_relays(relays).await;
+        self.wait_for_relay(relays).await;
+    }
+
+    async fn add_relays(&self, relays: &[String]) {
         let have: BTreeSet<String> =
             self.inner.client.relays().await.keys().map(|u| u.as_str().trim_end_matches('/').to_string()).collect();
         for r in relays {
             if have.contains(r.trim_end_matches('/')) {
                 continue;
             }
-            if let Err(e) = self.inner.client.add_relay(r.as_str()).await {
+            let mut add = self.inner.client.add_relay(r.as_str());
+            if !ordinary(r) {
+                add = add.opts(crate::embed::relay_options());
+            }
+            if let Err(e) = add.await {
                 tracing::warn!(relay = %r, "cannot add relay: {e}");
                 continue;
             }
@@ -862,7 +1153,12 @@ impl Device {
                 tracing::warn!(relay = %r, "relay connect failed: {e}");
             }
         }
-        let wanted: BTreeSet<&str> = relays.iter().map(|r| r.trim_end_matches('/')).collect();
+    }
+
+    async fn wait_for_relay(&self, relays: &[String]) {
+        // This device's own is always up, and says nothing about the others.
+        let outside = relays.iter().any(ordinary);
+        let wanted: BTreeSet<&str> = relays.iter().filter(|r| self.built_in() || !outside || ordinary(r)).map(|r| r.trim_end_matches('/')).collect();
         let deadline = tokio::time::Instant::now() + RELAY_CONNECT_WAIT;
         loop {
             let up = self.inner.client.relays().await.iter().any(|(u, r)| {
@@ -883,7 +1179,8 @@ impl Device {
     async fn require_relay(&self) -> Result<(), DeviceError> {
         let relays = self.all_relays().await;
         self.ensure_relays(&relays).await;
-        let wanted: BTreeSet<String> = relays.iter().map(|r| relay_key(r)).collect();
+        let (outside, hosts) = (relays.iter().any(ordinary), self.all_hosts().await);
+        let wanted: BTreeSet<String> = relays.iter().filter(|r| self.counts(r, outside, hosts)).map(|r| relay_key(r)).collect();
         let up = self
             .inner
             .client
@@ -891,17 +1188,24 @@ impl Device {
             .await
             .iter()
             .any(|(u, r)| r.status() == RelayStatus::Connected && wanted.contains(&relay_key(u.as_str())));
-        if up { Ok(()) } else { Err(DeviceError::NoRelay(relays.join(", "))) }
+        if up { Ok(()) } else { Err(no_relay(&relays)) }
     }
 
-    /// Publish to `relays`; succeeds on the first relay that accepts it.
+    /// Publish to `relays`; succeeds on the first relay that accepts it and
+    /// [`Self::counts`].
     /// Each relay is sent to on its own task: the call returns as soon as one
     /// accepts (or every relay has answered, or [`PUBLISH_WAIT`] passes),
     /// and slower relays finish in the background. A relay is sent the event
     /// again only when it was not connected; one that is merely slow to
     /// answer is never re-sent to, and a rejection is final.
     async fn publish(&self, event: &Event, relays: &[String]) -> Result<(), DeviceError> {
-        let relays = relay::healthy_relays(&union(relays, &[]));
+        let (outside, members): (Vec<String>, Vec<String>) = union(relays, &[]).into_iter().partition(ordinary);
+        let mut relays = if outside.is_empty() { outside } else { relay::healthy_relays(&outside) };
+        // A member whose relay is away asks the others when it is back.
+        let up = self.connected().await;
+        relays.extend(members.into_iter().filter(|r| up.contains(&relay_key(r)) || self.is_own(r)));
+        let has_outside = relays.iter().any(ordinary);
+        let hosts = self.all_hosts().await;
         if relays.is_empty() {
             return Err(DeviceError::Publish("no relays".into()));
         }
@@ -921,7 +1225,8 @@ impl Device {
             let mut errors = Vec::new();
             while let Some((r, res)) = rx.recv().await {
                 match res {
-                    Ok(()) => return Ok(()),
+                    Ok(()) if self.counts(&r, has_outside, hosts) => return Ok(()),
+                    Ok(()) => {}
                     Err(e) => errors.push(format!("{r}: {e}")),
                 }
             }
@@ -934,26 +1239,54 @@ impl Device {
         }
     }
 
+    /// The relays connected now, by key.
+    async fn connected(&self) -> BTreeSet<String> {
+        let all = self.inner.client.relays().await;
+        all.iter().filter(|(_, r)| r.status() == RelayStatus::Connected).map(|(u, _)| relay_key(u.as_str())).collect()
+    }
+
+    fn is_own(&self, relay: &str) -> bool {
+        relay_key(relay) == crate::embed::url_of(&self.device())
+    }
+
     async fn fetch(&self, filter: Filter, relays: &[String]) -> Vec<Event> {
         let relays = union(relays, &[]);
         self.ensure_relays(&relays).await;
-        match self.inner.client.fetch_events(filter).timeout(relay::FETCH_WAIT).await {
-            Ok(evs) => evs.into_iter().collect(),
-            Err(e) => {
-                tracing::warn!("fetch failed: {e}");
-                Vec::new()
+        let up = self.connected().await;
+        let each = up.iter().map(|r| {
+            let wait = if ordinary(r) { relay::FETCH_WAIT } else { Duration::from_secs(5) };
+            self.inner.client.fetch_events(ReqTarget::single(r.as_str(), [filter.clone()])).timeout(wait)
+        });
+        let found = futures_util::future::join_all(each.map(std::future::IntoFuture::into_future)).await;
+        let mut all: HashMap<EventId, Event> = HashMap::new();
+        for f in found {
+            match f {
+                Ok(evs) => all.extend(evs.into_iter().map(|e| (e.id, e))),
+                Err(e) => tracing::debug!("fetch: {e}"),
             }
         }
+        all.into_values().collect()
     }
 
     /// Relay lists (when they changed or got old) and, outside a mesh, a
     /// key package, so others can invite this device.
     async fn publish_profile(&self) {
+        self.publish_relay_lists().await;
+        if !self.in_mesh().await
+            && let Err(e) = self.publish_key_package().await {
+                tracing::warn!("key package not published: {e}");
+            }
+    }
+
+    /// Say where this device takes invitations.
+    async fn publish_relay_lists(&self) {
         let keys = self.inner.identity.keys();
         let relays = self.profile_relays().await;
+        // Members' own relays need no list: they are where the members are.
+        let lists: &[u16] = if relays.iter().any(ordinary) { &[INBOX_RELAYS_KIND, RELAY_LIST_KIND] } else { &[] };
         let mut sorted = relays.clone();
         sorted.sort();
-        for kind in [INBOX_RELAYS_KIND, RELAY_LIST_KIND] {
+        for &kind in lists {
             let fresh = {
                 let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
                 s.relay_lists
@@ -973,11 +1306,6 @@ impl Device {
                     Err(e) => tracing::warn!(kind, "relay list not published: {e}"),
                 },
                 Err(e) => tracing::warn!("relay list: {e}"),
-            }
-        }
-        if !self.in_mesh().await {
-            if let Err(e) = self.publish_key_package().await {
-                tracing::warn!("key package not published: {e}");
             }
         }
     }
@@ -1062,8 +1390,24 @@ impl Device {
         } else {
             since
         };
-        let filter = group_filter(&ids).since(Timestamp::from_secs(live_since));
-        if let Err(e) = self.inner.client.subscribe(filter).with_id(id).await {
+        let filter = group_filter(&ids);
+        let each: Vec<(String, Vec<Filter>)> = relays
+            .iter()
+            .map(|r| {
+                let f = filter.clone();
+                let f = if ordinary(r) {
+                    f.since(Timestamp::from_secs(live_since))
+                } else if live_since > since || since == 0 {
+                    // A member's relay passes on what it learns late, however
+                    // old; what it holds already, the relay watcher asks for.
+                    f.limit(0)
+                } else {
+                    f
+                };
+                (r.clone(), vec![f])
+            })
+            .collect();
+        if let Err(e) = self.inner.client.subscribe(ReqTarget::from(each)).with_id(id).await {
             tracing::warn!("group subscription failed: {e}");
         }
     }
@@ -1091,7 +1435,7 @@ impl Device {
             .collect();
         let pages = relays.iter().filter(|r| up.contains(&relay_key(r))).map(|r| self.fetch_relay(r, ids, since));
         let mut events: HashMap<EventId, Event> = HashMap::new();
-        for evs in futures_util::future::join_all(pages).await {
+        for (evs, _) in futures_util::future::join_all(pages).await {
             events.extend(evs.into_iter().map(|e| (e.id, e)));
         }
         let mut events: Vec<Event> = events.into_values().collect();
@@ -1117,14 +1461,19 @@ impl Device {
     /// Every group event one relay has since `since`: by NIP-77 where the
     /// relay speaks it (only what this device lacks travels, and bursts of
     /// events within one second are no problem), otherwise by paging.
-    async fn fetch_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> Vec<Event> {
+    /// Also whether that is all of them.
+    async fn fetch_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> (Vec<Event>, bool) {
         if self.nip77_worth_trying(relay) {
             match self.reconcile_relay(relay, ids, since).await {
-                Ok(events) => return events,
+                Ok(events) => return (events, true),
                 Err(e) => tracing::debug!(relay, "NIP-77 catch-up failed, paging instead: {e}"),
             }
         }
         self.page_relay(relay, ids, since).await
+    }
+
+    fn logs_in_to(&self, relay: &str) -> bool {
+        crate::embed::device_of(relay).is_some() || self.inner.login.lock().unwrap_or_else(|p| p.into_inner()).contains(&relay_key(relay))
     }
 
     fn nip77_worth_trying(&self, relay: &str) -> bool {
@@ -1173,10 +1522,20 @@ impl Device {
         // since.
         let mut out = Vec::new();
         let mut from = since.max(now().saturating_sub(NEG_HORIZON_SECS));
+        // Members' relays answer for a month at once, unless that is too
+        // many events for them.
+        let mut window = if crate::embed::device_of(relay).is_some() { NEG_HORIZON_SECS } else { NEG_WINDOW_SECS };
         loop {
-            let until = from.saturating_add(NEG_WINDOW_SECS);
+            let until = from.saturating_add(window);
             let last = until >= now();
-            out.extend(self.reconcile_window(relay, ids, from, (!last).then_some(until)).await?);
+            match self.reconcile_window(relay, ids, from, (!last).then_some(until)).await {
+                Ok(events) => out.extend(events),
+                Err(e) if e.contains(TOO_MANY) && window > NEG_WINDOW_MIN_SECS => {
+                    window = (window.min(now().saturating_sub(from)) / 4).max(NEG_WINDOW_MIN_SECS);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             if last {
                 return Ok(out);
             }
@@ -1208,7 +1567,7 @@ impl Device {
             .initial_timeout(NEG_INITIAL_WAIT)
             .idle_timeout(relay::FETCH_WAIT)
             .dry_run();
-        let logs_in = self.inner.login.lock().unwrap_or_else(|p| p.into_inner()).contains(&relay_key(relay));
+        let logs_in = self.logs_in_to(relay);
         let mut retried = false;
         let mut relogins = 0;
         let summary = loop {
@@ -1241,7 +1600,7 @@ impl Device {
                         tokio::time::sleep(AUTH_RETRY * 2).await;
                         continue;
                     }
-                    if !auth {
+                    if !auth && !msg.contains(TOO_MANY) {
                         self.note_nip77(relay, false, silent);
                     }
                     return Err(msg);
@@ -1285,7 +1644,17 @@ impl Device {
         // Its own time, even from the future: reconciliation compares
         // ranges of the relay's (id, time) pairs with these.
         s.items.insert(event.id.to_hex(), event.created_at.as_secs());
-        let keep_from = s.since.saturating_sub(SYNC_ITEMS_KEEP_SECS);
+        // Members' relays are asked for all they keep, not only what is new:
+        // an event can take days to reach one of them.
+        let keep_from = now().saturating_sub(NEG_HORIZON_SECS);
+        if let Some(t) = event.tags.expiration() {
+            s.expire.insert(event.id.to_hex(), t.as_secs());
+        }
+        let gone: Vec<String> = s.expire.iter().filter(|(_, t)| **t < now()).map(|(id, _)| id.clone()).collect();
+        for id in gone {
+            s.expire.remove(&id);
+            s.items.remove(&id);
+        }
         s.items.retain(|_, t| *t >= keep_from);
         if s.items.len() > SYNC_ITEMS_MAX {
             let mut times: Vec<u64> = s.items.values().copied().collect();
@@ -1293,6 +1662,8 @@ impl Device {
             let cut = times[times.len() - SYNC_ITEMS_MAX];
             s.items.retain(|_, t| *t >= cut);
         }
+        let SyncState { items, expire, .. } = &mut *s;
+        expire.retain(|id, _| items.contains_key(id));
     }
 
     /// Every group event one relay has since `since`. Each page asks for
@@ -1301,7 +1672,8 @@ impl Device {
     /// walk ends when a page brings nothing new or reaches `since`. This
     /// works whatever cap the relay puts on a result, unless one second
     /// holds more events than the cap.
-    async fn page_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> Vec<Event> {
+    async fn page_relay(&self, relay: &str, ids: &[[u8; 32]], since: u64) -> (Vec<Event>, bool) {
+        let mut whole = false;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         let mut until: Option<Timestamp> = None;
@@ -1333,7 +1705,10 @@ impl Device {
                 }
             }
             match oldest {
-                Some(o) if o.as_secs() <= since => break,
+                Some(o) if o.as_secs() <= since => {
+                    whole = true;
+                    break;
+                }
                 Some(o) if fresh > 0 => until = Some(o),
                 // Nothing new, and the page reached back only to the second
                 // it started from: usually that second is done (the walk
@@ -1344,10 +1719,13 @@ impl Device {
                 Some(o) if until == Some(o) => {
                     until = Some(Timestamp::from_secs(o.as_secs().saturating_sub(1)));
                 }
-                _ => break,
+                _ => {
+                    whole = true;
+                    break;
+                }
             }
         }
-        out
+        (out, whole)
     }
 
     fn note_synced(&self, created_at: u64) {
@@ -1365,6 +1743,13 @@ impl Device {
     /// Write what waits for it now: the mesh state after app messages,
     /// the sync point (otherwise written every minute and on shutdown).
     pub async fn flush(&self) {
+        // Taken before the mesh state: named here, an event is not asked for
+        // again, so the state must have it.
+        let sync = self
+            .inner
+            .sync_unsaved
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+            .then(|| self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).clone());
         // Serialized under the group's lock, written (sealed, fsynced) on
         // a blocking thread with the lock released: events keep flowing
         // meanwhile, and a newer save is never overwritten by this one.
@@ -1383,11 +1768,25 @@ impl Device {
                 }
             }
         }
-        if self.inner.sync_unsaved.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let e = &self.inner.embed;
+        if e.addresses_unsaved.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.save_addresses().await;
+        }
+        if let Some(s) = sync {
             let dir = self.inner.cfg.dir.clone();
             let _ = tokio::task::spawn_blocking(move || save_sync(&dir, &s)).await;
         }
+    }
+
+    async fn save_addresses(&self) {
+        let (e, dir) = (&self.inner.embed, self.inner.cfg.dir.clone());
+        let public = e.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let nearby = e.nearby.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let write = move || {
+            crate::embed::save_addresses(&dir, crate::embed::ADDRESSES, &public);
+            crate::embed::save_addresses(&dir, crate::embed::NEARBY, &nearby);
+        };
+        let _ = tokio::task::spawn_blocking(write).await;
     }
 
     fn spawn_flusher(&self) {
@@ -1471,7 +1870,6 @@ impl Device {
         }
         let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
         s.items.contains_key(&event.id.to_hex())
-            || event.created_at.as_secs() < s.since.saturating_sub(RESUME_OVERLAP_SECS)
     }
 
     /// A relay this device logs in to closed one of its subscriptions.
@@ -1483,7 +1881,7 @@ impl Device {
         if sub != SUB_GROUP && sub != SUB_INBOX {
             return;
         }
-        if !self.inner.login.lock().unwrap_or_else(|p| p.into_inner()).contains(&relay_key(relay)) {
+        if !self.logs_in_to(relay) {
             return;
         }
         if self.inner.retry_pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -1511,6 +1909,366 @@ impl Device {
             dev.resubscribe_group(true).await;
         });
         self.keep(h);
+    }
+
+    /// Each member's relay comes and goes on its own: whenever one is opened,
+    /// and now and then besides, ask it for what this device does not have.
+    /// Its own too: members also leave events there.
+    fn spawn_relay_watcher(&self) {
+        let transport = self.inner.embed.transport.clone();
+        let dev = self.clone();
+        let h = tokio::spawn(async move {
+            let mut opened = transport.opened.subscribe();
+            let mut done: HashMap<PublicKey, (u64, Vec<[u8; 32]>)> = HashMap::new();
+            let mut last = now();
+            let mut wait = Duration::from_secs(1);
+            loop {
+                if let Ok(Ok(())) = tokio::time::timeout(wait, opened.changed()).await {
+                    // Its login finishes just after it connects.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                wait = Duration::from_secs(30);
+                if now().abs_diff(last) > RECHECK_SECS {
+                    last = now();
+                    done.clear();
+                }
+                let opened: Vec<(PublicKey, u64)> = opened.borrow_and_update().iter().map(|(d, n)| (*d, *n)).collect();
+                let ids = dev.inner.group.lock().await.routing_ids();
+                let up = dev.connected().await;
+                done.retain(|d, _| opened.iter().any(|(o, _)| o == d));
+                let behind = opened.into_iter().filter(|(d, n)| {
+                    !ids.is_empty() && done.get(d).is_none_or(|x| *x != (*n, ids.clone()))
+                });
+                // Together: one that is slow to answer holds up no other.
+                let asked = futures_util::future::join_all(behind.map(|(d, n)| {
+                    let (dev, up) = (&dev, &up);
+                    async move {
+                        let relay = crate::embed::url_of(&d);
+                        (d, n, up.contains(&relay) && dev.catch_up_late(&relay).await)
+                    }
+                }));
+                for (d, n, whole) in asked.await {
+                    if whole {
+                        done.insert(d, (n, ids.clone()));
+                    } else {
+                        wait = Duration::from_secs(5);
+                    }
+                }
+                // A device that was not added in time is let go.
+                let over = dev.inner.embed.pending.lock().unwrap_or_else(|p| p.into_inner()).values().any(|until| *until <= now());
+                if over {
+                    let _ = dev.apply_roster().await;
+                }
+            }
+        });
+        self.keep(h);
+    }
+
+    /// Process what `relay` has and this device has not. Whether that was
+    /// all of it.
+    async fn catch_up_late(&self, relay: &str) -> bool {
+        let (ids, joined) = {
+            let g = self.inner.group.lock().await;
+            (g.routing_ids(), g.joined_at())
+        };
+        let (mut events, whole) = self.fetch_relay(relay, &ids, 0).await;
+        let _one = self.inner.catching_up.lock().await;
+        events.sort_by_key(|e| (e.created_at, e.id));
+        if !events.is_empty() {
+            tracing::debug!(relay, missed = events.len(), "relay back");
+        }
+        for ev in events {
+            if self.has_item(&ev) {
+                continue;
+            }
+            // From before this device joined: nothing it could read.
+            if ev.created_at.as_secs().saturating_add(RESUME_OVERLAP_SECS) < joined {
+                self.note_item(&ev);
+                continue;
+            }
+            if let Err(e) = self.on_event(&ev).await {
+                tracing::debug!("late event: {e}");
+            }
+        }
+        whole
+    }
+
+    /// Whether this device handled a group event.
+    fn has_item(&self, event: &Event) -> bool {
+        self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).items.contains_key(&event.id.to_hex())
+    }
+
+    /// With built-in relays, a device that scanned this one's code cannot
+    /// deliver its join request: no link before it is let in. Its refused
+    /// handshakes are the request. They prove its key and give it nothing.
+    fn spawn_stranger_watcher(&self) {
+        let Some(mut strangers) = self.inner.dp.take_strangers() else { return };
+        let dev = self.clone();
+        let h = tokio::spawn(async move {
+            // When each was first and last heard.
+            let mut heard: HashMap<PublicKey, (std::time::Instant, std::time::Instant)> = HashMap::new();
+            // New ones taken for a request, and from where. Keys cost
+            // nothing, so it is addresses that are limited.
+            let mut taken: VecDeque<(std::time::Instant, Option<std::net::IpAddr>, PublicKey)> = VecDeque::new();
+            let mut passed_on: HashMap<PublicKey, std::time::Instant> = HashMap::new();
+            while let Some((d, from)) = strangers.recv().await {
+                if !dev.built_in() {
+                    continue;
+                }
+                heard.retain(|_, (_, last)| last.elapsed() < Duration::from_secs(60));
+                if heard.len() >= JOIN_REQUESTS_KEEP
+                    && !heard.contains_key(&d)
+                    && let Some(quiet) = heard.iter().min_by_key(|(_, (_, last))| *last).map(|(d, _)| *d)
+                {
+                    heard.remove(&quiet);
+                }
+                let at = std::time::Instant::now();
+                let e = heard.entry(d).or_insert((at, at));
+                e.1 = at;
+                let first = e.0;
+                {
+                    let mut at = dev.inner.embed.asking.lock().unwrap_or_else(|p| p.into_inner());
+                    if at.len() >= 2 * JOIN_REQUESTS_KEEP {
+                        at.retain(|d, _| heard.contains_key(d));
+                    }
+                    if let Some(from) = from {
+                        at.insert(d, from);
+                    }
+                }
+                // A member this device has not heard of yet is refused too,
+                // for as long as the news takes.
+                if first.elapsed() < STRANGER_WAIT {
+                    continue;
+                }
+                {
+                    let g = dev.inner.group.lock().await;
+                    // A removed device that has not learned it keeps calling.
+                    // That is a request only if a code was shown since.
+                    let since = dev.shown_last().map_or(0, |(_, at)| at);
+                    if !g.in_mesh() || g.removed_at(&d).is_some_and(|at| at >= since) || g.members().unwrap_or_default().iter().any(|m| m.device == d) {
+                        continue;
+                    }
+                }
+                let ttl = Duration::from_secs(JOIN_REQUEST_TTL_SECS);
+                taken.retain(|(t, _, _)| t.elapsed() < ttl);
+                if !taken.iter().any(|(_, _, k)| *k == d) {
+                    let ip = from.map(|a| a.ip().to_canonical());
+                    if taken.len() >= STRANGERS_MAX || taken.iter().filter(|(_, i, _)| *i == ip).count() >= STRANGERS_PER_ADDRESS {
+                        continue;
+                    }
+                    taken.push_back((at, ip, d));
+                }
+                // This device hears it, but another one shows the code.
+                let to = dev.shown_last().map_or(dev.device(), |(d, _)| d);
+                dev.note_join_request(d, to, None, now());
+                passed_on.retain(|_, t| t.elapsed() < STRANGER_REPEAT);
+                if to != dev.device() && !passed_on.contains_key(&d) {
+                    passed_on.insert(d, at);
+                    let mut tags = vec![vec!["to".to_string(), crate::npub(&to)]];
+                    tags.extend(from.map(|a| vec!["at".to_string(), a.to_string()]));
+                    if let Err(e) = dev.send_app(crate::embed::ASKING_KIND, tags, crate::npub(&d)).await {
+                        tracing::debug!("passing on a join request: {e}");
+                    }
+                }
+            }
+        });
+        self.keep(h);
+    }
+
+    /// The member that last showed its pairing code, and when: a device that
+    /// asks to join most likely scanned that one.
+    fn shown_last(&self) -> Option<(PublicKey, u64)> {
+        let oldest = now().saturating_sub(crate::embed::SHOWING_FOR.as_secs());
+        let s = self.inner.shown.lock().unwrap_or_else(|p| p.into_inner());
+        s.iter().filter(|(_, at)| **at >= oldest).map(|(d, at)| (*d, *at)).max_by_key(|(d, at)| (*at, *d))
+    }
+
+    /// This device shows its pairing code: requests of devices that scan it
+    /// come here, also those only another member hears.
+    pub async fn show_pairing(&self) {
+        let (me, at) = (self.device(), now());
+        // Called again and again while the code is on a screen.
+        let fresh = self.shown_last().is_some_and(|(d, t)| d == me && at.saturating_sub(t) < 300);
+        if fresh || !self.built_in() {
+            return;
+        }
+        self.inner.shown.lock().unwrap_or_else(|p| p.into_inner()).insert(me, at);
+        if let Err(e) = self.send_app(crate::embed::SHOWING_KIND, Vec::new(), String::new()).await {
+            tracing::debug!("telling members about the pairing code: {e}");
+        }
+    }
+
+    /// Whether `device` may speak for the mesh about who joins and who goes:
+    /// an earlier member's messages can still arrive after its removal.
+    async fn has_a_say(&self, device: &PublicKey) -> bool {
+        let g = self.inner.group.lock().await;
+        g.members().unwrap_or_default().iter().any(|m| m.device == *device && m.admin) && !g.held_out().contains(device)
+    }
+
+    /// What a member says about devices that want to join.
+    async fn on_joining_news(&self, ev: &AppEvent) {
+        if ev.pubkey == self.device() || !self.has_a_say(&ev.pubkey).await {
+            return;
+        }
+        let at = ev.created_at.min(now());
+        if ev.kind == crate::embed::SHOWING_KIND {
+            let mut s = self.inner.shown.lock().unwrap_or_else(|p| p.into_inner());
+            let last = s.entry(ev.pubkey).or_default();
+            *last = at.max(*last);
+            return;
+        }
+        let Ok(device) = PublicKey::parse(&ev.content) else { return };
+        {
+            let g = self.inner.group.lock().await;
+            if g.members().unwrap_or_default().iter().any(|m| m.device == device) || g.removed_at(&device).is_some_and(|t| t >= at) {
+                return;
+            }
+        }
+        if ev.kind == crate::embed::PENDING_KIND {
+            self.expect(device, ev.created_at, ev.pubkey).await;
+            return;
+        }
+        let Some(to) = ev.tag("to").and_then(|t| PublicKey::parse(t).ok()) else { return };
+        if now().saturating_sub(at) <= JOIN_REQUEST_TTL_SECS {
+            if let Some(from) = ev.tag("at").and_then(|a| a.parse().ok()) {
+                let mut asking = self.inner.embed.asking.lock().unwrap_or_else(|p| p.into_inner());
+                if asking.len() >= 2 * JOIN_REQUESTS_KEEP {
+                    asking.clear();
+                }
+                asking.entry(device).or_insert(from);
+            }
+            self.note_join_request(device, to, None, at);
+        }
+    }
+
+    /// Make removals a split undid again, the members that know of one
+    /// taking turns, and ask about those this device cannot judge.
+    fn spawn_removal_redoer(&self) {
+        let dev = self.clone();
+        let h = tokio::spawn(async move {
+            let mut turns: HashMap<PublicKey, std::time::Instant> = HashMap::new();
+            // Since when, and when last.
+            let mut asked: HashMap<PublicKey, (std::time::Instant, std::time::Instant)> = HashMap::new();
+            loop {
+                let wait = Duration::from_secs(if turns.is_empty() { 60 } else { 1 });
+                let _ = tokio::time::timeout(wait, dev.inner.roster_changed.notified()).await;
+                let (redo, ask) = {
+                    let g = dev.inner.group.lock().await;
+                    if !g.is_admin() { (Vec::new(), Vec::new()) } else { (g.removals_to_redo(), g.removals_to_ask()) }
+                };
+                turns.retain(|d, _| redo.contains(d));
+                asked.retain(|d, _| ask.iter().any(|(a, _)| a == d));
+                for device in redo {
+                    let turn = match turns.get(&device) {
+                        Some(t) => *t,
+                        None => {
+                            let t = std::time::Instant::now() + REDO_STEP * dev.rank(&device).await;
+                            turns.insert(device, t);
+                            t
+                        }
+                    };
+                    if turn <= std::time::Instant::now() {
+                        turns.insert(device, std::time::Instant::now() + REJOIN_STEP);
+                        dev.remove_again(device).await;
+                    }
+                }
+                for (device, at) in ask {
+                    let t = std::time::Instant::now();
+                    let first = asked.get(&device).map_or(t, |(first, _)| *first);
+                    if first.elapsed() > REMOVAL_WAIT {
+                        // Everyone who could know is gone or away. Removed
+                        // is the safe side: it can be added again.
+                        let _ = dev.inner.group.lock().await.settle_removal(&device);
+                        dev.inner.roster_changed.notify_one();
+                        continue;
+                    }
+                    if asked.get(&device).is_some_and(|(_, last)| last.elapsed() < REJOIN_REPEAT) {
+                        continue;
+                    }
+                    asked.insert(device, (first, t));
+                    let tags = vec![vec!["at".to_string(), at.to_string()]];
+                    if let Err(e) = dev.send_app(crate::embed::REMOVAL_KIND, tags, crate::npub(&device)).await {
+                        tracing::warn!("asking about a removal: {e}");
+                    }
+                }
+            }
+        });
+        self.keep(h);
+    }
+
+    /// This device's place among the members, in an order that depends on
+    /// `about`, so it is not always the same one that goes first.
+    async fn rank(&self, about: &PublicKey) -> u32 {
+        let order = |m: &PublicKey| -> [u8; 32] {
+            use sha2::Digest as _;
+            let mut h = sha2::Sha256::new();
+            h.update(m.to_bytes());
+            h.update(about.to_bytes());
+            h.finalize().into()
+        };
+        let members = self.inner.group.lock().await.members().unwrap_or_default();
+        let mine = order(&self.device());
+        let before = members.iter().filter(|m| m.device != *about && order(&m.device) < mine).count();
+        u32::try_from(before).unwrap_or(u32::MAX)
+    }
+
+    async fn remove_again(&self, device: PublicKey) {
+        let out = {
+            let mut g = self.inner.group.lock().await;
+            let out = g.remove(&[device]);
+            if let (Ok(_), Some(d)) = (&out, g.pending_digest()) {
+                self.note_auto(d);
+            }
+            out
+        };
+        let done = match out {
+            Ok(out) => self.commit(out).await.map(|_| ()),
+            Err(e) => Err(e.into()),
+        };
+        match done {
+            Ok(()) => tracing::info!(device = %device.to_hex(), "removed again: a split had undone its removal"),
+            Err(e) => tracing::warn!(device = %device.to_hex(), "removing again: {e}"),
+        }
+    }
+
+    fn note_auto(&self, digest: [u8; 32]) {
+        let mut auto = self.inner.auto_commits.lock().unwrap_or_else(|p| p.into_inner());
+        auto.push_back(digest);
+        while auto.len() > 16 {
+            auto.pop_front();
+        }
+    }
+
+    async fn on_removal_question(&self, ev: &AppEvent) {
+        let (Ok(device), Some(at)) = (PublicKey::parse(&ev.content), ev.tag("at").and_then(|t| t.parse().ok())) else { return };
+        if ev.pubkey == self.device() {
+            return;
+        }
+        let mut g = self.inner.group.lock().await;
+        // Nor does one have a say in its own removal.
+        if device == ev.pubkey || g.held_out().contains(&ev.pubkey) {
+            return;
+        }
+        // Only a device that may remove members may have one removed.
+        if !g.is_admin() || !g.members().unwrap_or_default().iter().any(|m| m.device == ev.pubkey && m.admin) {
+            return;
+        }
+        if let Some(kept) = ev.tag("kept") {
+            if g.removals_to_ask().contains(&(device, at)) {
+                let _ = if kept == "1" { g.keep_member(&device) } else { g.settle_removal(&device) };
+                drop(g);
+                let _ = self.apply_roster().await;
+                self.inner.roster_changed.notify_one();
+            }
+            return;
+        }
+        let verdict = g.judge_removal(&device, at, &ev.pubkey);
+        drop(g);
+        if let Some(kept) = verdict {
+            let kept = if kept { "1" } else { "0" };
+            let tags = vec![vec!["at".to_string(), at.to_string()], vec!["kept".to_string(), kept.to_string()]];
+            let _ = self.send_app(crate::embed::REMOVAL_KIND, tags, ev.content.clone()).await;
+        }
     }
 
     fn spawn_welcome_resender(&self) {
@@ -1576,23 +2334,43 @@ impl Device {
             // Received, whether or not it decrypts: NIP-77 must not name
             // it as missing again.
             self.note_item(event);
-            let changes = self.inner.group.lock().await.process(event)?;
+            let changes = self.inner.group.lock().await.process(event);
+            let changes = match changes {
+                Ok(c) => c,
+                Err(e) => {
+                    // Not done with it: the next catch-up brings it again.
+                    self.inner.sync.lock().unwrap_or_else(|p| p.into_inner()).items.remove(&event.id.to_hex());
+                    return Err(e.into());
+                }
+            };
+            let worth = match changes.as_slice() {
+                [] => Some(crate::embed::Worth::Opaque),
+                // News, old by the time it is passed on.
+                [Change::App(a)] if crate::embed::keep_for(a.kind).is_some() => None,
+                c if c.iter().all(|c| matches!(c, Change::App(_))) => Some(crate::embed::Worth::Message),
+                _ => Some(crate::embed::Worth::Change),
+            };
+            if let Some(worth) = worth
+                && self.inner.group.lock().await.is_ours(event)
+            {
+                self.inner.embed.host.keep(event, worth).await;
+            }
             self.note_synced(event.created_at.as_secs());
             self.handle(changes).await;
         } else if event.kind == Kind::GiftWrap {
-            let expected = *self.inner.expected_inviter.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(inviter) = expected else {
+            let expected = self.inner.expected_inviters.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if expected.is_empty() {
                 if !self.try_readmission(event).await {
                     self.on_join_request(event).await;
                 }
                 return Ok(());
-            };
+            }
             let joined = {
                 let mut g = self.inner.group.lock().await;
                 if g.in_mesh() {
                     return Ok(());
                 }
-                match g.join(event, Some(inviter)) {
+                match g.join(event, &expected) {
                     Ok(c) => c,
                     Err(e) => {
                         tracing::info!("invitation ignored: {e}");
@@ -1601,7 +2379,7 @@ impl Device {
                 }
             };
             if let Some(changes) = joined {
-                *self.inner.expected_inviter.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                self.inner.expected_inviters.lock().unwrap_or_else(|p| p.into_inner()).clear();
                 self.note_synced(now().saturating_sub(RESUME_OVERLAP_SECS));
                 let _ = self.inner.events.send(DeviceEvent::Joined);
                 let dev = self.clone();
@@ -1640,18 +2418,27 @@ impl Device {
             self.on_rejoin_request(req).await;
             return;
         }
+        self.note_join_request(req.sender, self.device(), req.name, req.created_at);
+    }
+
+    /// A device asks to join through `to`, at `sent` as it says. Reported when
+    /// that is this device.
+    fn note_join_request(&self, device: PublicKey, to: PublicKey, name: Option<String>, sent: u64) {
+        // Its user said yes already: this is the device using what it got.
+        let approved = self.inner.embed.pending.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&device);
         {
             let mut seen = self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner());
             let now = now();
             // The sender picks created_at: never trust it past now (a
             // request dated in the future would otherwise never expire).
-            let sent = req.created_at.min(now);
+            let sent = sent.min(now);
             // A joiner repeats its request while it waits: report a device
             // once per request lifetime, not on every repeat.
-            if seen
-                .get(&req.sender)
-                .is_some_and(|j| sent < j.sent.saturating_add(JOIN_REQUEST_TTL_SECS))
+            if let Some(j) = seen.get_mut(&device)
+                && j.to == to
+                && sent < j.sent.saturating_add(JOIN_REQUEST_TTL_SECS)
             {
+                j.received = now;
                 return;
             }
             // Anyone may send one (a fresh key each time): keep what
@@ -1663,9 +2450,38 @@ impl Device {
                 let Some(oldest) = seen.iter().min_by_key(|(_, j)| j.received).map(|(k, _)| *k) else { break };
                 seen.remove(&oldest);
             }
-            seen.insert(req.sender, JoinSeen { sent, received: now });
+            seen.insert(device, JoinSeen { sent, received: now, to });
         }
-        let _ = self.inner.events.send(DeviceEvent::JoinRequest { device: req.sender, name: req.name });
+        if approved || to != self.device() {
+            return;
+        }
+        let dev = self.clone();
+        tokio::spawn(async move {
+            let Some(code) = dev.code_of(device, to).await else { return };
+            let _ = dev.inner.events.send(DeviceEvent::JoinRequest { device, name, code });
+        });
+    }
+
+    /// The code `device` shows while it joins through `to`. `None` when
+    /// its request was pushed out by others meanwhile. Slow on purpose, so
+    /// one at a time, and once per device.
+    async fn code_of(&self, device: PublicKey, to: PublicKey) -> Option<String> {
+        let mut codes = self.inner.codes.lock().await;
+        if let Some(c) = codes.get(&(device, to)) {
+            return Some(c.clone());
+        }
+        {
+            let seen = self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.len() >= JOIN_REQUESTS_KEEP && !seen.contains_key(&device) {
+                return None;
+            }
+        }
+        let code = tokio::task::spawn_blocking(move || crate::pairing_code(&device, &to)).await.ok()?;
+        if codes.len() > 2 * JOIN_REQUESTS_KEEP {
+            codes.clear();
+        }
+        codes.insert((device, to), code.clone());
+        Some(code)
     }
 
     // ---- readmission (ADR 0009) ------------------------------------------
@@ -1699,23 +2515,15 @@ impl Device {
     /// readmits it, in turn with the other members (see [`REJOIN_STEP`]).
     async fn on_rejoin_request(&self, req: marmot::transport::JoinRequest) {
         let device = req.sender;
-        let rank = {
+        let place = {
             let g = self.inner.group.lock().await;
-            if device == self.device() || !g.is_admin() || !g.answers_rejoin(req.branch) {
+            if device == self.device() || !g.is_admin() || !g.answers_rejoin(req.branch) || g.heard_since(&device, req.created_at) {
                 return;
             }
-            let mut others: Vec<PublicKey> =
-                g.members().unwrap_or_default().into_iter().map(|m| m.device).filter(|d| *d != device).collect();
-            let order = |m: &PublicKey| -> [u8; 32] {
-                use sha2::Digest as _;
-                let mut h = sha2::Sha256::new();
-                h.update(m.to_bytes());
-                h.update(device.to_bytes());
-                h.finalize().into()
-            };
-            others.sort_by_key(order);
-            others.iter().position(|m| *m == self.device()).unwrap_or(0)
+            g.place()
         };
+        let Some(place) = place else { return };
+        let rank = self.rank(&device).await;
         {
             let mut busy = self.inner.readmitting.lock().unwrap_or_else(|p| p.into_inner());
             if busy.get(&device).is_some_and(|t| t.elapsed() < REJOIN_ANSWER_GAP) {
@@ -1723,12 +2531,24 @@ impl Device {
             }
             busy.insert(device, std::time::Instant::now());
         }
-        let wait = REJOIN_STEP * u32::try_from(rank).unwrap_or(u32::MAX).min(30)
+        let wait = REJOIN_STEP * rank.min(30)
             + Duration::from_millis(rand::random::<u64>() % 2000);
         tracing::debug!(device = %device.to_hex(), ?wait, "member asks for readmission");
         let dev = self.clone();
         let h = tokio::spawn(async move {
             tokio::time::sleep(wait).await;
+            // Both may have found the same branch meanwhile, and a request
+            // from before this device started may be long settled. One that
+            // is still behind asks again.
+            let settled = {
+                let g = dev.inner.group.lock().await;
+                g.heard_since(&device, req.created_at) || !g.came_from(&place)
+            };
+            if settled {
+                tracing::debug!(device = %device.to_hex(), "no readmission: the request is settled");
+                dev.inner.readmitting.lock().unwrap_or_else(|p| p.into_inner()).remove(&device);
+                return;
+            }
             dev.readmit(device).await;
         });
         self.keep(h);
@@ -1752,15 +2572,10 @@ impl Device {
             let staged = {
                 let mut g = self.inner.group.lock().await;
                 let out = g.readmit(&kp);
-                if out.is_ok() {
-                    if let Some(d) = g.pending_digest() {
-                        let mut auto = self.inner.auto_commits.lock().unwrap_or_else(|p| p.into_inner());
-                        auto.push_back(d);
-                        while auto.len() > 16 {
-                            auto.pop_front();
-                        }
+                if out.is_ok()
+                    && let Some(d) = g.pending_digest() {
+                        self.note_auto(d);
                     }
-                }
                 out
             };
             match staged {
@@ -1849,7 +2664,8 @@ impl Device {
         let lists = self
             .fetch(Filter::new().kind(Kind::Custom(RELAY_LIST_KIND)).author(*device).limit(1), &mine)
             .await;
-        if let Some(l) = lists.iter().max_by_key(|e| e.created_at) {
+        // A mesh whose devices are its relays uses no others.
+        if let Some(l) = lists.iter().max_by_key(|e| e.created_at).filter(|_| !self.built_in()) {
             let theirs: Vec<String> = l
                 .tags
                 .iter()
@@ -1876,6 +2692,10 @@ impl Device {
 
     async fn handle_inner(&self, changes: Vec<Change>) {
         let mut roster = false;
+        // Before anyone is told: they look at it next.
+        if changes.iter().any(|c| matches!(c, Change::Roster(_) | Change::Removed)) {
+            self.note_mode().await;
+        }
         for c in changes {
             match c {
                 Change::Roster(r) => {
@@ -1883,6 +2703,12 @@ impl Device {
                     let _ = self.inner.events.send(DeviceEvent::Roster(r));
                 }
                 Change::App(ev) if ev.kind == MEMBER_ADVERT_KIND => self.on_advert(ev).await,
+                Change::App(ev)
+                    if [crate::embed::PENDING_KIND, crate::embed::SHOWING_KIND, crate::embed::ASKING_KIND].contains(&ev.kind) && self.built_in() =>
+                {
+                    self.on_joining_news(&ev).await;
+                }
+                Change::App(ev) if ev.kind == crate::embed::REMOVAL_KIND && self.built_in() => self.on_removal_question(&ev).await,
                 Change::App(ev) => {
                     let _ = self.inner.events.send(DeviceEvent::App(ev));
                 }
@@ -1930,14 +2756,15 @@ impl Device {
         let device = ev.pubkey;
         // Shown in terminals and apps: no escapes, no overrides.
         let name = ev.tag("name").and_then(crate::clean_name);
-        {
+        let now_says = {
             let mut r = self.inner.reachable.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if ev.tag("reachable") == Some("1") {
-                r.insert(device);
-            } else {
-                r.remove(&device);
+            let on = ev.tag("reachable") == Some("1");
+            let changed = if on { r.insert(device) } else { r.remove(&device) };
+            if on && changed {
+                self.inner.reach_again.notify_one();
             }
-        }
+            changed
+        };
         {
             let mut r = self.inner.controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if ev.tag("control") == Some("1") {
@@ -1984,6 +2811,10 @@ impl Device {
         // A `hello` is always answered (replies never carry it, so it
         // cannot echo); the age-based case is debounced.
         let hello = ev.tag("hello") == Some("1");
+        let ago = now().saturating_sub(ev.created_at);
+        if hello && ago < 60 {
+            self.inner.embed.transport.restarted(&device, Duration::from_secs(ago + 5));
+        }
         let stale = hello
             || self
                 .inner
@@ -2013,17 +2844,25 @@ impl Device {
                 });
             }
         }
-        if !ev.content.is_empty() {
-            if let Err(e) = self.inner.dp.ingest_advert(&ev.content).await {
-                tracing::debug!("advert not used: {e}");
+        if device != self.device() {
+            self.on_relay_tags(&device, &ev).await;
+            if now_says && self.built_in() {
+                self.refresh_stun().await;
             }
         }
+        if !ev.content.is_empty()
+            && let Err(e) = self.inner.dp.ingest_advert(&ev.content).await {
+                tracing::debug!("advert not used: {e}");
+            }
         let _ = self.inner.events.send(DeviceEvent::Advert { device, name });
     }
 
     /// Admit exactly the current members to streams and the data plane.
     async fn apply_roster(&self) -> Result<(), DeviceError> {
+        let _one = self.inner.applying_roster.lock().await;
+        self.inner.roster_changed.notify_one();
         let me = self.device();
+        let held = self.inner.group.lock().await.held_out();
         let others: Vec<PublicKey> = self
             .inner
             .group
@@ -2033,9 +2872,52 @@ impl Device {
             .unwrap_or_default()
             .into_iter()
             .map(|m| m.device)
-            .filter(|d| *d != me)
+            .filter(|d| *d != me && !held.contains(d))
             .collect();
-        self.inner.streams.retain_members(&others).await;
+        let mut extra: HashMap<PublicKey, Vec<std::net::SocketAddr>> = HashMap::new();
+        let mut known = HashMap::new();
+        {
+            let e = &self.inner.embed;
+            e.host.relay.set_members(others.iter().copied().chain([me]).collect());
+            {
+                let mut all = e.addresses.lock().unwrap_or_else(|p| p.into_inner());
+                let mut near = e.nearby.lock().unwrap_or_else(|p| p.into_inner());
+                let before = all.len() + near.len();
+                if !others.is_empty() || e.joining.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+                    all.retain(|d, _| others.contains(d));
+                    near.retain(|d, _| others.contains(d));
+                }
+                if all.len() + near.len() != before {
+                    e.addresses_unsaved.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                known.clone_from(&*near);
+                for (d, at) in all.iter() {
+                    known.entry(*d).or_default().extend(at);
+                }
+            }
+            if others.is_empty() {
+                extra.clone_from(&e.joining.lock().unwrap_or_else(|p| p.into_inner()));
+            }
+            let mut p = e.pending.lock().unwrap_or_else(|p| p.into_inner());
+            p.retain(|d, until| *until > now() && !others.contains(d) && !held.contains(d));
+            let at = e.asking.lock().unwrap_or_else(|p| p.into_inner());
+            extra.extend(p.keys().map(|d| (*d, at.get(d).copied().into_iter().collect())));
+        }
+        let linked: Vec<PublicKey> = others.iter().copied().chain(extra.keys().copied()).collect();
+        self.inner.embed.transport.retain(&linked);
+        {
+            let mut v = self.inner.vouches.lock().unwrap_or_else(|p| p.into_inner());
+            v.retain(|d, _| others.contains(d));
+            self.inner.shown.lock().unwrap_or_else(|p| p.into_inner()).retain(|d, _| *d == me || others.contains(d));
+            self.inner.reaches.lock().unwrap_or_else(|p| p.into_inner()).retain(|d| others.contains(d));
+            let mut s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
+            let before = s.hosts.len();
+            s.hosts.retain(|h| others.iter().any(|d| d.to_hex() == *h));
+            if s.hosts.len() != before {
+                self.inner.sync_unsaved.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        self.inner.streams.retain_members(&linked).await;
         // What departed members' adverts said goes with them; a member
         // added back sends a new advert.
         for set in [&self.inner.reachable, &self.inner.controls, &self.inner.opens] {
@@ -2045,11 +2927,123 @@ impl Device {
             .into_iter()
             .map(|device| Member {
                 device,
-                addresses: self.inner.cfg.peer_addresses.get(&device).cloned().unwrap_or_default(),
+                addresses: {
+                    let mut a = self.inner.cfg.peer_addresses.get(&device).cloned().unwrap_or_default();
+                    a.extend(known.get(&device).into_iter().flatten());
+                    a
+                },
+                pending: false,
             })
+            .chain(extra.into_iter().map(|(device, mut addresses)| {
+                addresses.extend(self.inner.cfg.peer_addresses.get(&device).into_iter().flatten());
+                Member { device, addresses, pending: true }
+            }))
             .collect();
+        self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner()).retain(|d, _| !members.iter().any(|m| !m.pending && m.device == *d));
         self.inner.dp.set_members(&members).await?;
+        self.refresh_stun().await;
         Ok(())
+    }
+
+    /// Ask the STUN servers that hold now ([`effective_stun`]) from now on.
+    async fn refresh_stun(&self) {
+        let g = self.inner.group.lock().await;
+        let all = self.inner.embed.addresses.lock().unwrap_or_else(|p| p.into_inner());
+        self.inner.dp.set_stun_servers(stun_of(&self.inner.cfg, &g, &all, &self.device(), |d| self.reach_rank(d)));
+    }
+
+    /// Which members to count on for being reached: those proven to be, then
+    /// those that say so or have not been heard from yet, and no others.
+    fn reach_rank(&self, device: &PublicKey) -> Option<u8> {
+        if self.was_reached(device) {
+            return Some(0);
+        }
+        let says = self.inner.reachable.lock().is_ok_and(|r| r.contains(device));
+        (says || self.inner.presence.age_secs(&device.to_hex()).is_none()).then_some(1)
+    }
+
+    /// Let `device` link and use this device's relay, and nothing else,
+    /// while it is being added.
+    async fn expect(&self, device: PublicKey, since: u64, by: PublicKey) {
+        let e = &self.inner.embed;
+        let for_ = crate::embed::PENDING_FOR.as_secs();
+        let until = since.min(now()) + for_;
+        // An old notice, read while catching up, opens nothing.
+        // Nor does one about a device that is being removed, or is here.
+        if until <= now() || self.inner.group.lock().await.members().unwrap_or_default().iter().any(|m| m.device == device) {
+            return;
+        }
+        {
+            let mut p = e.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if p.len() >= crate::embed::PENDING_MAX && !p.contains_key(&device) {
+                tracing::warn!("too many devices being added at once");
+                return;
+            }
+            // One member cannot keep the others from adding a device.
+            let mut from = e.pending_by.lock().unwrap_or_else(|p| p.into_inner());
+            from.retain(|d, _| p.contains_key(d));
+            if by != self.device() && !p.contains_key(&device) && from.values().filter(|b| **b == by).count() >= crate::embed::PENDING_MAX / 4 {
+                return;
+            }
+            from.insert(device, by);
+            p.insert(device, until);
+        }
+        if let Err(e) = self.apply_roster().await {
+            tracing::warn!("admitting a device being added: {e}");
+        }
+        // It was refused until now and tries again in its own time.
+        self.inner.dp.redial(&[device]).await;
+    }
+
+    /// Whether `device` is linked without being a member (being added, or
+    /// this device is joining its mesh).
+    #[must_use]
+    pub fn is_outsider(&self, device: &PublicKey) -> bool {
+        !self.inner.dp.is_full_member(device)
+    }
+
+    /// Serve this device's relay on a stream.
+    pub async fn serve_relay(&self, from: PublicKey, r: crate::apps::IncomingRelay) {
+        if let Ok((s, r)) = r.accept().await {
+            self.inner.embed.host.serve(&from, s, r).await;
+        }
+    }
+
+    /// Connections the relay transport makes, for the client to serve.
+    #[must_use]
+    pub fn relay_connections(&self) -> Option<mpsc::UnboundedReceiver<crate::streams::Connection>> {
+        self.inner.embed.transport.to_serve.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+
+    pub fn note_connection(&self, c: &crate::streams::Connection) {
+        self.inner.embed.transport.note(c.clone());
+    }
+
+    /// What a pairing code names with built-in relays: this device, and the
+    /// members with a public address, each with it. `None` on a mesh that
+    /// has not switched.
+    #[must_use]
+    pub fn pairing_hints(&self) -> Option<Vec<String>> {
+        if !self.built_in() {
+            return None;
+        }
+        let e = &self.inner.embed;
+        let mine = match self.inner.cfg.dataplane.reachability {
+            crate::dataplane::Reachability::Public { external_addr } => external_addr,
+            crate::dataplane::Reachability::BehindNat => None,
+        };
+        let with = |d: &PublicKey, a: Option<&std::net::SocketAddr>| {
+            crate::embed::url_of(d) + &a.map(|a| format!("#{a}")).unwrap_or_default()
+        };
+        let mine = mine.or_else(|| crate::embed::home_address(e.port?));
+        let mut out = vec![with(&self.device(), mine.as_ref())];
+        let known = e.addresses.lock().unwrap_or_else(|p| p.into_inner());
+        // A few will do, and a QR code holds only so much.
+        let of = known.iter().filter(|(d, _)| self.inner.dp.is_full_member(d));
+        let mut best: Vec<_> = of.filter_map(|(d, a)| Some((self.reach_rank(d)?, *d, a.first()))).collect();
+        best.sort_unstable();
+        out.extend(best.into_iter().take(3).map(|(_, d, a)| with(&d, a)));
+        Some(out)
     }
 
     /// Whether this device offers control (a terminal).
@@ -2119,6 +3113,29 @@ impl Device {
 
     /// Send this device's advert to the group now.
     pub async fn send_advert(&self) {
+        let hello = !self.inner.greeted.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(ev) = self.advert(hello, None).await else { return };
+        let all = self.all_relays().await;
+        // Members follow each other's relays: this device's own is enough,
+        // except to be heard where it was not yet.
+        let relays = if hello {
+            all
+        } else if self.built_in() {
+            all.into_iter().filter(|r| ordinary(r) || self.is_own(r)).collect()
+        } else if self.all_hosts().await {
+            all
+        } else {
+            all.into_iter().filter(ordinary).collect()
+        };
+        match self.publish(&ev, &relays).await {
+            Ok(()) => self.inner.greeted.store(true, std::sync::atomic::Ordering::Relaxed),
+            Err(e) => tracing::warn!("advert not published: {e}"),
+        }
+    }
+
+    /// This device's advert. `keep`: how long relays keep it, when not as
+    /// usual.
+    async fn advert(&self, hello: bool, keep: Option<Duration>) -> Option<Event> {
         let advert = match self.inner.dp.local_advert().await {
             Ok(a) => a,
             Err(e) => {
@@ -2126,30 +3143,33 @@ impl Device {
                 None
             }
         };
-        let hello = !self.inner.greeted.load(std::sync::atomic::Ordering::Relaxed);
-        let ev = {
-            let mut g = self.inner.group.lock().await;
-            if !g.in_mesh() {
-                return;
-            }
-            g.send_advert(
-                advert.as_deref(),
-                &self.name(),
-                self.is_reachable(),
-                self.control_offered(),
-                hello,
-                &self.offered_services(),
-            )
-        };
+        let mut more = vec![vec!["relay".to_string(), "1".to_string()]];
+        let reached: Vec<String> = self.inner.reaches.lock().unwrap_or_else(|p| p.into_inner()).iter().take(16).map(crate::npub).collect();
+        if !reached.is_empty() {
+            more.push(["reaches".to_string()].into_iter().chain(reached).collect());
+        }
+        let all_hosts = self.all_hosts().await;
+        let mut g = self.inner.group.lock().await;
+        if !g.in_mesh() {
+            return None;
+        }
+        g.expire_news = all_hosts;
+        let ev = g.send_advert(
+            advert.as_deref(),
+            &self.name(),
+            self.is_reachable(),
+            self.control_offered(),
+            hello,
+            &self.offered_services(),
+            more,
+            keep,
+        );
         match ev {
-            Ok(ev) => {
-                let relays = self.all_relays().await;
-                match self.publish(&ev, &relays).await {
-                    Ok(()) => self.inner.greeted.store(true, std::sync::atomic::Ordering::Relaxed),
-                    Err(e) => tracing::warn!("advert not published: {e}"),
-                }
+            Ok(ev) => Some(ev),
+            Err(e) => {
+                tracing::warn!("advert: {e}");
+                None
             }
-            Err(e) => tracing::warn!("advert: {e}"),
         }
     }
 
@@ -2168,17 +3188,19 @@ impl Device {
     /// shows up) are resent in the background.
     async fn commit(&self, out: Outgoing) -> Result<bool, DeviceError> {
         if let Err(e) = self.require_relay().await {
-            self.inner.group.lock().await.abandon()?;
+            let undone = self.inner.group.lock().await.abandon()?;
+            Box::pin(self.handle(undone)).await;
             return Err(e);
         }
         let relays = self.all_relays().await;
         if let Err(e) = self.publish(&out.commit, &relays).await {
-            self.inner.group.lock().await.abandon()?;
+            let undone = self.inner.group.lock().await.abandon()?;
+            Box::pin(self.handle(undone)).await;
             // A relay that still looked connected (nothing sent on it since
             // the network went away) times out instead of failing at once:
             // the same island, found out later.
             if reached_no_relay(&e) {
-                return Err(DeviceError::NoRelay(relays.join(", ")));
+                return Err(no_relay(&relays));
             }
             return Err(e);
         }
@@ -2195,7 +3217,14 @@ impl Device {
     }
 
     async fn commit_pending(&self) -> Result<(), DeviceError> {
-        let out = self.inner.group.lock().await.commit_pending()?;
+        let out = {
+            let mut g = self.inner.group.lock().await;
+            let out = g.commit_pending()?;
+            if let Some(d) = g.pending_digest() {
+                self.note_auto(d);
+            }
+            out
+        };
         if let Some(out) = out {
             self.commit(out).await?;
         }
@@ -2205,6 +3234,9 @@ impl Device {
     /// A device's inbox relays (kind 10050), or ours when it has none.
     async fn inbox_relays(&self, device: &PublicKey) -> Vec<String> {
         let mine = self.all_relays().await;
+        if self.built_in() || !mine.iter().any(ordinary) {
+            return mine;
+        }
         let lists = self
             .fetch(Filter::new().kind(Kind::Custom(INBOX_RELAYS_KIND)).author(*device).limit(1), &mine)
             .await;
@@ -2224,13 +3256,37 @@ impl Device {
         if theirs.is_empty() { mine } else { union(&theirs, &[]) }
     }
 
-    /// Create a mesh named `name` on this device's relays.
+    /// Create a mesh named `name`. Its devices are its relays.
     pub async fn create(&self, name: &str) -> Result<(), DeviceError> {
-        self.inner.group.lock().await.create(name, &self.inner.cfg.relays)?;
+        self.create_mesh(name, &[crate::embed::url_of(&self.device())], true).await
+    }
+
+    /// Create a mesh that uses this device's relays, as before built-in
+    /// relays, so devices with an older version can be added. It switches
+    /// like any other such mesh (see [`Self::relay_status`]).
+    pub async fn create_on_relays(&self, name: &str) -> Result<(), DeviceError> {
+        self.create_mesh(name, &self.inner.cfg.relays, false).await
+    }
+
+    async fn create_mesh(&self, name: &str, relays: &[String], built_in: bool) -> Result<(), DeviceError> {
+        self.inner.group.lock().await.create(name, relays, built_in)?;
+        self.note_mode().await;
         let _ = self.inner.events.send(DeviceEvent::Joined);
         self.sync_relays(true).await;
+        self.apply_roster().await?;
         self.send_advert().await;
         Ok(())
+    }
+
+    /// Follow the mesh's relay setting after its state changed.
+    async fn note_mode(&self) {
+        let on = self.inner.group.lock().await.built_in();
+        if self.inner.built_in.swap(on, std::sync::atomic::Ordering::SeqCst) != on {
+            self.inner.last_resort.store(false, std::sync::atomic::Ordering::SeqCst);
+            if on {
+                tracing::info!("the mesh's devices are its relays now");
+            }
+        }
     }
 
     /// Devices that asked to join (scanned this device's QR) in the last
@@ -2266,34 +3322,85 @@ impl Device {
             if latest.get(&req.sender).is_some_and(|p| p.asked_at >= req.created_at) {
                 continue;
             }
-            latest.insert(req.sender, PendingJoin { device: req.sender, name: req.name, asked_at: req.created_at });
+            latest.insert(req.sender, PendingJoin { device: req.sender, to: self.device(), name: req.name, asked_at: req.created_at, code: String::new() });
+        }
+        if self.built_in() {
+            let seen = self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner());
+            for (d, j) in seen.iter().filter(|(d, j)| now().saturating_sub(j.received) <= JOIN_REQUEST_TTL_SECS && !members.contains(d)) {
+                let p = latest.entry(*d).or_insert(PendingJoin { device: *d, to: j.to, name: None, asked_at: j.received, code: String::new() });
+                p.to = j.to;
+            }
+        }
+        {
+            // One answered before its device was removed again is over.
+            let g = self.inner.group.lock().await;
+            latest.retain(|d, p| g.removed_at(d).is_none_or(|at| p.asked_at > at));
         }
         let mut out: Vec<PendingJoin> = latest.into_values().collect();
         out.sort_by_key(|p| p.asked_at);
+        for p in &mut out {
+            p.code = self.code_of(p.device, p.to).await.unwrap_or_default();
+        }
+        // Pushed out by newer ones meanwhile. Nothing to compare: not shown.
+        out.retain(|p| !p.code.is_empty());
         out
     }
 
     /// Add a device to the mesh by its key. Its newest key package is
     /// fetched from this device's relays and the ones it lists.
     pub async fn invite(&self, device: PublicKey) -> Result<Invited, DeviceError> {
-        // Answered: a later request from this device (after a removal,
-        // say) is reported again.
+        // Nothing but a forgery makes two keys with one code.
+        let asking: Vec<(PublicKey, PublicKey)> =
+            self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner()).iter().map(|(d, j)| (*d, j.to)).collect();
+        if let Some((_, to)) = asking.iter().find(|(d, _)| *d == device)
+            && let Some(code) = self.code_of(device, *to).await
+        {
+            for (d, to) in asking.iter().filter(|(d, _)| *d != device) {
+                if self.code_of(*d, *to).await.as_ref() == Some(&code) {
+                    return Err(DeviceError::Other("two devices ask with the same code: one imitates the other, so neither is added".into()));
+                }
+            }
+        }
+        let r = self.invite_inner(device).await;
+        // Answered, and not before: the device asks on until it is in. A
+        // later request (after a removal, say) is reported again.
         self.inner.join_requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&device);
+        r
+    }
+
+    async fn invite_inner(&self, device: PublicKey) -> Result<Invited, DeviceError> {
         // On an island the key package fetch would find nothing and blame
         // the device.
         self.require_relay().await?;
-        let kps = self.fetch_key_packages(&device).await;
+        // It brings its key package once it joins: with built-in relays when
+        // the members let it in, otherwise to the relays.
+        let wait = if self.built_in() {
+            self.expect(device, now(), self.device()).await;
+            self.send_app(crate::embed::PENDING_KIND, Vec::new(), crate::npub(&device)).await?;
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(10)
+        };
+        let end = std::time::Instant::now() + wait;
         let mut last = None;
-        for kp in kps {
-            let staged = self.inner.group.lock().await.add(std::slice::from_ref(&kp));
-            match staged {
-                Ok(out) => {
-                    let welcome_accepted = self.commit(out).await?;
-                    return Ok(Invited { welcome_accepted });
+        loop {
+            for kp in self.fetch_key_packages(&device).await {
+                let staged = self.inner.group.lock().await.add(std::slice::from_ref(&kp));
+                match staged {
+                    Ok(out) => {
+                        let welcome_accepted = self.commit(out).await?;
+                        return Ok(Invited { welcome_accepted });
+                    }
+                    // A relay may still have one from before: the device
+                    // brings a fresh one.
+                    Err(MeshError::KeyPackage(e)) => last = Some(e),
+                    Err(e) => return Err(e.into()),
                 }
-                Err(MeshError::KeyPackage(e)) => last = Some(e),
-                Err(e) => return Err(e.into()),
             }
+            if std::time::Instant::now() >= end {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
         Err(DeviceError::NoKeyPackage(match last {
             Some(e) => format!("{} ({e})", device.to_hex()),
@@ -2301,21 +3408,25 @@ impl Device {
         }))
     }
 
-    /// The mesh's relays (empty outside a mesh).
+    /// The mesh's relays outside its devices (empty outside a mesh). With
+    /// built-in relays these are the last resort, and there may be none.
     pub async fn mesh_relays(&self) -> Vec<String> {
-        self.inner.group.lock().await.relays().unwrap_or_default()
+        self.inner.group.lock().await.relays().unwrap_or_default().into_iter().filter(ordinary).collect()
     }
 
     /// Whether the mesh is private: its devices use only its relays and
-    /// log in to them.
+    /// log in to them. A mesh with built-in relays is.
     pub async fn is_private(&self) -> bool {
-        self.inner.group.lock().await.is_private()
+        self.built_in() || self.inner.group.lock().await.is_private()
     }
 
     /// Replace the mesh's relays (admins). The commit goes out on the
     /// relays in use now, where every member listens; each member then
-    /// moves to the new list.
+    /// moves to the new list. With built-in relays the list is the last
+    /// resort, and may be empty: none is ever asked then.
     pub async fn set_mesh_relays(&self, relays: &[String]) -> Result<(), DeviceError> {
+        let none = [crate::embed::url_of(&self.device())];
+        let relays = if relays.is_empty() && self.built_in() { &none } else { relays };
         let out = self.inner.group.lock().await.set_relays(relays)?;
         self.commit(out).await.map(|_| ())
     }
@@ -2326,7 +3437,7 @@ impl Device {
     }
 
     /// Replace the mesh's STUN servers (admins; empty removes them). Every
-    /// member uses the new list from its next start.
+    /// member uses the new list at once.
     pub async fn set_mesh_stun(&self, servers: &[String]) -> Result<(), DeviceError> {
         let out = self.inner.group.lock().await.set_stun(servers)?;
         self.commit(out).await.map(|_| ())
@@ -2335,6 +3446,9 @@ impl Device {
     /// Make the mesh private (its devices use only its relays, log in to
     /// them, and leave the public ones) or shared again (admins).
     pub async fn set_private(&self, private: bool) -> Result<(), DeviceError> {
+        if self.built_in() {
+            return Err(MeshError::NotAllowed("a mesh whose devices are its relays is always private".into()).into());
+        }
         if !private {
             let out = self.inner.group.lock().await.set_private(false)?;
             return self.commit(out).await.map(|_| ());
@@ -2365,11 +3479,42 @@ impl Device {
         if self.in_mesh().await {
             return Err(MeshError::AlreadyInMesh.into());
         }
-        let r = self.join_inner(inviter, relays, timeout).await;
+        let e = &self.inner.embed;
+        let built_in = relays.iter().any(|r| crate::embed::device_of(r).is_some());
+        let mut named: HashMap<PublicKey, Vec<std::net::SocketAddr>> = HashMap::new();
+        let mut plain = Vec::new();
+        if built_in {
+            for (url, at) in relays.iter().map(|r| crate::embed::split_hint(r)) {
+                if let Some(d) = crate::embed::device_of(&url) {
+                    named.entry(d).or_default().extend(at);
+                    plain.push(url);
+                }
+            }
+            *e.joining.lock().unwrap_or_else(|p| p.into_inner()) = named;
+            self.apply_roster().await?;
+        } else if relays.is_empty() && self.inner.join_relays.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            self.inner.joining_open.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.sync_relays(false).await;
+        }
+        let r = self.join_inner(inviter, if built_in { &plain } else { relays }, timeout).await;
+        let named = std::mem::take(&mut *e.joining.lock().unwrap_or_else(|p| p.into_inner()));
+        if r.is_err() {
+            self.inner.expected_inviters.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            // The devices the code named are let go.
+            let _ = self.apply_roster().await;
+        } else {
+            // Now, not at the next flush: the apps start anew after a join.
+            for (d, at) in named.into_iter().filter(|(_, at)| !at.is_empty()) {
+                let of = if at.iter().any(crate::embed::at_home) { &e.nearby } else { &e.addresses };
+                of.lock().unwrap_or_else(|p| p.into_inner()).entry(d).or_insert(at);
+            }
+            self.save_addresses().await;
+        }
+        let open = self.inner.joining_open.swap(false, std::sync::atomic::Ordering::SeqCst);
         let hinted = !std::mem::take(&mut *self.inner.join_relays.lock().unwrap_or_else(|p| p.into_inner())).is_empty();
         // After a join the mesh's relays rule (the roster change already
         // synced them); after a failure, go back to this device's own.
-        if hinted && r.is_err() {
+        if (hinted || open) && r.is_err() {
             self.sync_relays(false).await;
         }
         r
@@ -2388,6 +3533,37 @@ impl Device {
         }
     }
 
+    async fn offer_key_package(&self, inviter: &PublicKey, offered: &mut BTreeSet<String>) {
+        let own = crate::embed::url_of(&self.device());
+        let up: Vec<String> = self
+            .inner
+            .client
+            .relays()
+            .await
+            .iter()
+            .filter(|(_, r)| r.status() == RelayStatus::Connected)
+            .map(|(u, _)| relay_key(u.as_str()))
+            .filter(|u| *u != own && !offered.contains(u))
+            .collect();
+        if up.is_empty() {
+            if !offered.is_empty() {
+                return;
+            }
+            let named: Vec<PublicKey> = self.inner.embed.joining.lock().unwrap_or_else(|p| p.into_inner()).keys().copied().collect();
+            self.inner.dp.redial(&named).await;
+            return;
+        }
+        let mine = Filter::new().kind(Kind::Custom(KEY_PACKAGE_KIND)).author(self.device()).limit(1);
+        let kept = self.inner.client.fetch_events(ReqTarget::single(own.as_str(), [mine])).timeout(Duration::from_secs(3)).await;
+        let Some(kp) = kept.ok().and_then(|e| e.into_iter().next()) else { return };
+        for r in up {
+            if publish_one(&self.inner.client, &kp, &r).await.is_ok() {
+                offered.insert(r);
+            }
+        }
+        self.ask_to_join(inviter).await;
+    }
+
     async fn join_inner(&self, inviter: PublicKey, relays: &[String], timeout: Duration) -> Result<(), DeviceError> {
         let hints = union(relays, &[]);
         if !relays.is_empty() && hints.is_empty() {
@@ -2398,7 +3574,14 @@ impl Device {
             self.sync_relays(false).await;
         }
         let mut rx = self.subscribe();
-        *self.inner.expected_inviter.lock().unwrap_or_else(|p| p.into_inner()) = Some(inviter);
+        // Any member the code named may let this device in: the one scanned
+        // may only be within reach of the others.
+        let mut inviters = vec![inviter];
+        inviters.extend(self.inner.embed.joining.lock().unwrap_or_else(|p| p.into_inner()).keys().filter(|d| **d != inviter));
+        *self.inner.expected_inviters.lock().unwrap_or_else(|p| p.into_inner()) = inviters;
+        // First the lists: an inviter that finds the key package looks there
+        // for where to send the invitation, and White Noise insists on them.
+        self.publish_relay_lists().await;
         self.publish_key_package().await?;
         // Ask the inviter's device to prompt its user. Best effort: an
         // invite by npub works without it.
@@ -2428,6 +3611,11 @@ impl Device {
                 tokio::time::Instant::now() + JOIN_REQUEST_REPEAT,
                 JOIN_REQUEST_REPEAT,
             );
+            // The mesh's devices let this one in only once a member adds it,
+            // so their relays come up at different times: each gets the key
+            // package and the request when it does.
+            let mut offer = tokio::time::interval(Duration::from_secs(1));
+            let mut offered: BTreeSet<String> = BTreeSet::new();
             loop {
                 tokio::select! {
                     ev = rx.recv() => match ev {
@@ -2438,12 +3626,13 @@ impl Device {
                         }
                     },
                     _ = again.tick() => self.ask_to_join(&inviter).await,
+                    _ = offer.tick(), if !self.inner.embed.joining.lock().unwrap_or_else(|p| p.into_inner()).is_empty() => self.offer_key_package(&inviter, &mut offered).await,
                 }
             }
         };
         let r = tokio::time::timeout(timeout, wait).await;
         if !matches!(r, Ok(Ok(()))) {
-            *self.inner.expected_inviter.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            self.inner.expected_inviters.lock().unwrap_or_else(|p| p.into_inner()).clear();
         }
         r.map_err(|_| DeviceError::Timeout("an invitation"))?
     }
@@ -2463,13 +3652,21 @@ impl Device {
             self.forget().await?;
             return Ok(());
         }
+        // This device's own relay tells nobody.
+        let own = crate::embed::url_of(&self.device());
+        if self.built_in() && !self.connected().await.iter().any(|r| *r != own) {
+            return Err(DeviceError::Other("no other device of the mesh can be reached to tell it: try again when one is online".into()));
+        }
         if admin {
             let out = self.inner.group.lock().await.step_down()?;
             self.commit(out).await?;
         }
         let mut rx = self.subscribe();
         let req = self.inner.group.lock().await.leave_request()?;
-        let relays = self.all_relays().await;
+        let mut relays = self.all_relays().await;
+        if self.built_in() {
+            relays.retain(|r| !self.is_own(r));
+        }
         self.publish(&req, &relays).await?;
         let wait = async {
             loop {
@@ -2488,6 +3685,8 @@ impl Device {
 
     async fn forget(&self) -> Result<(), DeviceError> {
         self.inner.group.lock().await.forget()?;
+        self.note_mode().await;
+        self.sync_relays(false).await;
         let _ = self.inner.events.send(DeviceEvent::Removed);
         self.handle(Vec::new()).await;
         self.apply_roster().await?;
@@ -2593,6 +3792,16 @@ mod tests {
     }
 
     #[test]
+    fn only_addresses_between_machines_count() {
+        let a = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert!(super::mesh_address(&a("192.168.1.5")));
+        assert!(super::mesh_address(&a("2001:db8::1")));
+        assert!(!super::mesh_address(&a("127.0.0.1")));
+        assert!(!super::mesh_address(&a("::1")));
+        assert!(!super::mesh_address(&a("fe80::1")));
+    }
+
+    #[test]
     fn readmission_waits_for_a_quiet_member() {
         use super::{MEMBER_QUIET_SECS, readmission_wanted};
         // Everyone heard within the quiet window: garbage, not behind.
@@ -2604,7 +3813,7 @@ mod tests {
         assert!(!readmission_wanted(&[]));
     }
 
-    use super::{DeviceError, effective_stun, reached_no_relay};
+    use super::{DeviceError, MeshStun, effective_stun, reached_no_relay};
 
     #[test]
     fn a_publish_that_reached_no_relay_is_told_from_a_refusal() {
@@ -2621,11 +3830,19 @@ mod tests {
     fn stun_comes_from_the_flag_then_the_mesh_and_never_public_for_a_private_mesh() {
         let own = vec!["203.0.113.60:3478".to_string()];
         let flag = vec!["stun:192.0.2.9:3478".to_string()];
-        assert_eq!(effective_stun(Some(&flag), true, true, &own), flag, "the flag wins");
-        assert_eq!(effective_stun(None, true, true, &own), ["stun:203.0.113.60:3478"]);
-        assert_eq!(effective_stun(None, true, false, &own), ["stun:203.0.113.60:3478"]);
-        assert!(effective_stun(None, true, true, &[]).is_empty(), "private: no third party");
-        assert_eq!(effective_stun(None, true, false, &[]).len(), crate::dataplane::PUBLIC_STUN.len());
-        assert!(effective_stun(None, false, false, &[]).is_empty(), "no mesh, nothing to advertise");
+        let on = |private, listed| MeshStun { private, listed, ..MeshStun::default() };
+        assert_eq!(effective_stun(Some(&flag), Some(&on(true, &own))), flag, "the flag wins");
+        assert_eq!(effective_stun(None, Some(&on(true, &own))), ["stun:203.0.113.60:3478"]);
+        assert_eq!(effective_stun(None, Some(&on(false, &own))), ["stun:203.0.113.60:3478"]);
+        assert!(effective_stun(None, Some(&on(true, &[]))).is_empty(), "private: no third party");
+        assert_eq!(effective_stun(None, Some(&on(false, &[]))).len(), crate::dataplane::PUBLIC_STUN.len());
+        assert!(effective_stun(None, None).is_empty(), "no mesh, nothing to advertise");
+
+        // Built-in relays: the mesh's own reachable devices.
+        let peers = vec!["198.51.100.7:41641".parse().unwrap()];
+        let built = |peers, needs_address| MeshStun { built_in: true, peers, needs_address, ..MeshStun::default() };
+        assert_eq!(effective_stun(None, Some(&built(peers.clone(), true))), ["stun:198.51.100.7:41641"]);
+        assert!(effective_stun(None, Some(&built(Vec::new(), false))).is_empty(), "never a third party for the others");
+        assert_eq!(effective_stun(None, Some(&built(Vec::new(), true))).len(), 2, "the only reachable device has nobody else to ask");
     }
 }

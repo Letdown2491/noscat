@@ -67,6 +67,7 @@ fn member(d: &Device) -> Member {
     Member {
         device: d.id.public_key(),
         addresses: vec![d.addr],
+        pending: false,
     }
 }
 

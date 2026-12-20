@@ -715,6 +715,11 @@ impl Node {
         remote_addr: &TransportAddr,
     ) -> Result<(), NodeError> {
         if !self.application_admits_peer(peer_identity) {
+            if let (PeerAclContext::InboundHandshake, Some(policy)) =
+                (context, &self.forwarding_policy)
+            {
+                policy.refused(peer_identity, remote_addr.to_string().parse().ok());
+            }
             return Err(NodeError::AccessDenied(
                 "peer rejected by application admission policy".into(),
             ));

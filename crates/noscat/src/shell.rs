@@ -139,11 +139,10 @@ pub async fn run(stream: impl AsyncRead + AsyncWrite + Send + 'static) -> Result
                     let now = crossterm::terminal::size().ok();
                     if now != size {
                         size = now;
-                        if let Some((cols, rows)) = now {
-                            if w.write_all(&TermFrame::Resize { cols, rows }.encode()).await.is_err() {
+                        if let Some((cols, rows)) = now
+                            && w.write_all(&TermFrame::Resize { cols, rows }.encode()).await.is_err() {
                                 return;
                             }
-                        }
                     }
                 }
             }

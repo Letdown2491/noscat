@@ -32,21 +32,39 @@ A reliable, ordered byte channel between two members, used by forwards, file tra
 _Avoid_: tunnel
 
 **Key package**:
-A device's published, single-use offer to be added to a mesh. A device not in a mesh keeps one on its relays.
+A device's published, single-use offer to be added to a mesh. With built-in relays a device offers it only to the mesh it asked to join.
+
+**Built-in relay**:
+The Nostr relay every device runs inside Noscat since 0.11.0. It serves only the mesh's members, who reach it through the mesh. A mesh "has built-in relays" once its group state says its devices are its relays.
+_Avoid_: embedded relay, internal relay (in text users see: "every device is a relay")
 
 **Mesh relays**:
-The Nostr relays a mesh lists in its group state, which every member uses for its control traffic. A device may use its own relays too, unless the mesh is private.
+The relays a mesh lists in its group state, outside its own devices. Before the switch every member uses them for the mesh's control traffic; after it they are the last resort.
+
+**Switch**:
+The one change that turns a mesh from before 0.11.0 to built-in relays. It happens by itself and cannot be undone.
+
+**Last resort**:
+The mesh relays of a mesh with built-in relays: used only by a device that has reached no member for a few minutes. The list may be empty.
 
 **Private mesh**:
-A mesh whose devices use only the mesh relays, log in to them with their device key, and use no other relay. Meant for a members-only relay the user runs. The opposite is a shared mesh.
+A mesh whose devices use no relay but the mesh's own. One with built-in relays always is. Before the switch it is a choice (the opposite is a shared mesh), and devices log in to the mesh relays with their device key.
 _Avoid_: closed mesh, locked mesh
 
 **Invitation**:
-What a device receives when an admin adds it: the encrypted welcome into the mesh. A device accepts an invitation only from the device it was told to expect.
+What a device receives when an admin adds it: the encrypted welcome into the mesh. A device accepts one only from a member its pairing code names, into a mesh the scanned member is in.
 _Avoid_: pairing request
 
+**Pairing code**:
+What a member shows as a QR or a line starting with `noscat:`: who it is and, with built-in relays, where up to three reachable members are. It lets nobody in by itself.
+_Avoid_: invite link
+
+**Short code**:
+Eight characters (`QQG6-HG29`) that the joining device and the approving member both show, made from both their keys. The person approving compares them.
+_Avoid_: pairing code, PIN
+
 **Join request**:
-A joining device's message to the member whose QR it scanned, asking to be invited. It grants nothing by itself: a member still has to invite the device.
+A joining device asking the member whose pairing code it scanned to be let in. It grants nothing by itself: a member still has to add the device, after comparing short codes. With built-in relays it carries no name.
 _Avoid_: key package (that is what makes the invitation possible, not the request)
 
 **Readmission**:
@@ -57,7 +75,7 @@ _Avoid_: re-invite (nobody is removed and invited by hand)
 A member asking the others to remove it. Someone else completes it; the last device of a mesh just forgets the mesh.
 
 **Reachable device**:
-A member that the others can reach directly from the internet (a forwarded port, a server, a public IPv6 address). Every mesh needs at least one; members behind NAT reach each other through it when they cannot connect directly.
+A member that the others can reach directly from the internet (a forwarded port, a server, a public IPv6 address). A mesh across networks needs at least one; members behind NAT reach each other through it when they cannot connect directly.
 _Avoid_: relay (that is a Nostr relay), server, exit node
 
 **Access group**:
@@ -73,7 +91,7 @@ A member's login shell, run as that member's user on that member's computer, vie
 _Avoid_: SSH, remote shell session
 
 **Mesh STUN servers**:
-The `ip:port` STUN servers a mesh lists in its group state, from which its devices learn their public address. A private mesh without any uses none.
+The `ip:port` STUN servers a mesh lists in its group state, from which its devices learn their public address. Its reachable devices answer STUN too, so a mesh with built-in relays rarely lists any.
 _Avoid_: STUN relay (STUN never carries traffic)
 
 **Service**:

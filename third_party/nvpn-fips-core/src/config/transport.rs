@@ -110,6 +110,11 @@ pub struct UdpConfig {
     /// deterministic value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_addr: Option<String>,
+    /// Answer STUN binding requests on this socket, so peers learn their
+    /// public address from this node, and whether it can be reached.
+    /// Default: false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_stun: Option<bool>,
     /// Outbound-only mode. When true, the transport binds to a kernel-
     /// assigned ephemeral port instead of the configured `bind_addr`, refuses
     /// inbound handshake msg1, and is never
@@ -183,6 +188,11 @@ impl UdpConfig {
     /// Whether this UDP transport should be advertised as directly reachable.
     pub fn is_public(&self) -> bool {
         self.public.unwrap_or(false)
+    }
+
+    /// Whether STUN binding requests are answered. Default: false.
+    pub fn answer_stun(&self) -> bool {
+        self.answer_stun.unwrap_or(false)
     }
 
     /// Parse `external_addr` against the configured `bind_addr` port,

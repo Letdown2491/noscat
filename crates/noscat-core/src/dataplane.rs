@@ -119,6 +119,8 @@ pub struct Member {
     /// Known UDP addresses to try directly (a home server's static address,
     /// or loopback in tests). Usually empty: addresses come from adverts.
     pub addresses: Vec<SocketAddr>,
+    /// About to be added: may link, but this device relays nothing for it.
+    pub pending: bool,
 }
 
 impl Member {
@@ -127,6 +129,7 @@ impl Member {
         Self {
             device,
             addresses: Vec::new(),
+            pending: false,
         }
     }
 }
@@ -174,6 +177,9 @@ impl PortReceiver {
     }
 }
 
+/// A device that tried to link and was refused, and from where.
+pub type Stranger = (PublicKey, Option<SocketAddr>);
+
 /// One device's FIPS endpoint.
 pub struct Dataplane {
     ep: Arc<FipsEndpoint>,
@@ -181,6 +187,8 @@ pub struct Dataplane {
     members: RwLock<HashSet<PublicKey>>,
     /// Relays only between members (kept in step with `members`).
     relay_policy: Arc<MembersOnly>,
+    live_stun: fips_core::config::LiveStunServers,
+    strangers: std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Stranger>>>,
     /// Last advert content seen per member.
     advertised: std::sync::Mutex<std::collections::HashMap<PublicKey, String>>,
 }
@@ -203,9 +211,11 @@ fn to_device(p: &PeerIdentity) -> Option<PublicKey> {
 /// that device's sessions through here. The source address is the sender's
 /// claim, not proven to a relay; the destination still checks who it talks
 /// to ([`crate::streams`]).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MembersOnly {
     addrs: RwLock<HashSet<fips_core::NodeAddr>>,
+    /// Devices whose handshake was refused.
+    refused: tokio::sync::mpsc::Sender<Stranger>,
 }
 
 impl MembersOnly {
@@ -217,6 +227,12 @@ impl MembersOnly {
     }
 }
 
+impl MembersOnly {
+    fn has(&self, device: &PublicKey) -> bool {
+        to_peer(device).is_some_and(|p| self.addrs.read().is_ok_and(|a| a.contains(p.node_addr())))
+    }
+}
+
 impl fips_core::node::ForwardingPolicy for MembersOnly {
     fn admit(&self, r: &fips_core::node::ForwardingRequest<'_>) -> Option<u64> {
         let a = self.addrs.read().ok()?;
@@ -224,6 +240,11 @@ impl fips_core::node::ForwardingPolicy for MembersOnly {
     }
 
     fn complete(&self, _token: u64, _outcome: fips_core::node::ForwardingOutcome) {}
+
+    fn refused(&self, identity: &PeerIdentity, from: Option<SocketAddr>) {
+        // Full means many are asking: they ask again.
+        let _ = to_device(identity).map(|d| self.refused.try_send((d, from)));
+    }
 }
 
 fn to_peer(device: &PublicKey) -> Option<PeerIdentity> {
@@ -280,32 +301,30 @@ impl Dataplane {
             .stun_servers
             .clone()
             .unwrap_or_else(|| PUBLIC_STUN.iter().map(|s| (*s).to_string()).collect());
+        let live_stun = nd.live_stun_servers.clone();
+        live_stun.set(nd.stun_servers.clone());
         let (public, external_addr) = match cfg.reachability {
             Reachability::BehindNat => (false, None),
             Reachability::Public { external_addr } => (true, external_addr.map(|a| a.to_string())),
         };
-        // Behind NAT the advertised address comes from STUN, and FIPS
-        // refuses a NAT advert without STUN servers. With none (a private
-        // mesh without its own, or no mesh yet) the device advertises no
-        // UDP address: it still dials the reachable member, which carries
-        // its traffic, and members on its LAN still find it by mDNS.
-        let advertise_udp = public || !nd.stun_servers.is_empty();
-        if public && nd.stun_servers.is_empty() && external_addr.is_none() {
-            return Err(DataplaneError::Config(
-                "a reachable device without STUN servers needs its public address (--reachable <ip:port>)".into(),
-            ));
-        }
+        // Behind NAT the advertised address comes from STUN. While there are
+        // no servers (a private mesh without its own, or no mesh yet) the
+        // device advertises no UDP address: it still dials the reachable
+        // member, which carries its traffic, and members on its LAN still
+        // find it by mDNS.
         config.transports.udp = TransportInstances::Single(UdpConfig {
             bind_addr: Some(cfg.bind.to_string()),
             mtu: Some(FIPS_UDP_MTU),
-            advertise_on_nostr: Some(advertise_udp),
+            advertise_on_nostr: Some(true),
             public: Some(public),
+            answer_stun: Some(public),
             external_addr,
             recv_buf_size: UDP_SOCKET_BUFFER,
             send_buf_size: UDP_SOCKET_BUFFER,
             ..UdpConfig::default()
         });
-        let relay_policy = Arc::new(MembersOnly::default());
+        let (refused, strangers) = tokio::sync::mpsc::channel(16);
+        let relay_policy = Arc::new(MembersOnly { addrs: RwLock::default(), refused });
         // The bind future is large (about 32 KB); box it off the caller's stack.
         let ep = Box::pin(
             FipsEndpoint::builder()
@@ -321,6 +340,8 @@ impl Dataplane {
             device: identity.public_key(),
             members: RwLock::new(HashSet::new()),
             relay_policy,
+            live_stun,
+            strangers: std::sync::Mutex::new(Some(strangers)),
             advertised: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
@@ -352,6 +373,7 @@ impl Dataplane {
             }
             configs.push(c);
         }
+        let full: HashSet<PublicKey> = members.iter().filter(|m| !m.pending).map(|m| m.device).collect();
         // Shrink the set first so adverts from removed members are refused
         // while FIPS applies the change.
         {
@@ -360,19 +382,44 @@ impl Dataplane {
                 .write()
                 .map_err(|_| DataplaneError::Fips("member lock poisoned".into()))?;
             m.retain(|d| set.contains(d));
-            self.relay_policy.set(&m);
+            self.relay_policy.set(&m.intersection(&full).copied().collect());
         }
         {
             let mut seen = self.advertised.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             seen.retain(|d, _| set.contains(d));
         }
         self.ep.update_peers(configs).await.map_err(fips_err)?;
-        self.relay_policy.set(&set);
+        self.relay_policy.set(&full);
         *self
             .members
             .write()
             .map_err(|_| DataplaneError::Fips("member lock poisoned".into()))? = set;
         Ok(())
+    }
+
+    /// Devices that tried to link and were refused, each having proved its
+    /// key (once, perhaps long ago: a handshake can be replayed). Taken once.
+    pub fn take_strangers(&self) -> Option<tokio::sync::mpsc::Receiver<Stranger>> {
+        self.strangers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+
+    /// Whether `device` is a member proper, not one being added.
+    pub fn is_full_member(&self, device: &PublicKey) -> bool {
+        self.relay_policy.has(device)
+    }
+
+    /// Try these devices' known addresses now.
+    pub async fn redial(&self, devices: &[PublicKey]) {
+        let peers: Vec<PeerIdentity> = devices.iter().filter_map(to_peer).collect();
+        if let Err(e) = self.ep.refresh_peer_paths(peers).await {
+            tracing::debug!("redial: {e}");
+        }
+    }
+
+    /// Use these STUN servers (`stun:host:port`) from now on; none: learn
+    /// and advertise no public address.
+    pub fn set_stun_servers(&self, servers: Vec<String>) {
+        self.live_stun.set(servers);
     }
 
     /// Whether `device` is in the member set ([`Self::set_members`]).

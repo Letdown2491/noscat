@@ -1,5 +1,7 @@
 # noscat plan: a private mesh with no DNS, no certificates, no URLs
 
+> Replaced on 2026-12-19 by a relay in every device (`docs/plan-0.11.0.md`, ADR 0011), which reaches the same goal without choosing a relay host. Kept for its reasoning.
+
 Goal: a private mesh works end to end without DNS, without a certificate
 authority, and without anyone typing or reading a URL. Devices are found by
 npub; the only thing passed out of band is the pairing QR, which carries

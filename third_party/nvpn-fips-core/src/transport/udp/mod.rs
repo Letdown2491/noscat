@@ -11,6 +11,7 @@ pub(crate) mod darwin_sockopts;
 mod rebind;
 pub(crate) mod socket;
 mod stats;
+mod stun_answer;
 #[cfg(unix)]
 pub(crate) mod underlay;
 use super::resolve::resolve_socket_addr_with_network;
@@ -18,6 +19,7 @@ use crate::config::UdpConfig;
 use crate::discovery::is_punch_packet;
 use socket::{AsyncUdpSocket, UdpRawSocket};
 use stats::UdpStats;
+use stun_answer::StunAnswers;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -205,6 +207,9 @@ pub struct UdpTransport {
     socket_origin: UdpSocketOrigin,
     /// Last configured-socket rebuild after a local route error.
     last_local_route_socket_recovery: Option<Instant>,
+    /// The port the system picked for port 0, kept when the socket is rebuilt:
+    /// LAN discovery announced it, and peers may know it.
+    picked_port: Option<u16>,
     /// Transport statistics.
     stats: Arc<UdpStats>,
     /// Linux namespace-level UDP receive-buffer error baseline.
@@ -256,6 +261,7 @@ impl UdpTransport {
             local_addr: None,
             socket_origin: UdpSocketOrigin::Configured,
             last_local_route_socket_recovery: None,
+            picked_port: None,
             stats: Arc::new(UdpStats::new()),
             #[cfg(target_os = "linux")]
             udp_rcvbuf_errors: {
@@ -454,7 +460,23 @@ impl UdpTransport {
             self.config.bind_addr().parse().map_err(|error| {
                 TransportError::StartFailed(format!("invalid bind address: {error}"))
             });
-        let bind_addr = self.require_start(bind_addr)?;
+        let bind_addr: SocketAddr = self.require_start(bind_addr)?;
+        let picked = self
+            .picked_port
+            .filter(|_| bind_addr.port() == 0 && origin == UdpSocketOrigin::Configured)
+            .and_then(|port| {
+                UdpRawSocket::open_on_interface(
+                    SocketAddr::new(bind_addr.ip(), port),
+                    self.config.recv_buf_size(),
+                    self.config.send_buf_size(),
+                    self.config.bind_interface.as_deref(),
+                    self.ipv6_only,
+                )
+                .ok()
+            });
+        if let Some(raw_socket) = picked {
+            return self.install_raw_socket(raw_socket, origin);
+        }
         let raw_socket = match origin {
             UdpSocketOrigin::Configured => UdpRawSocket::open_on_interface(
                 bind_addr,
@@ -474,6 +496,7 @@ impl UdpTransport {
         };
 
         let raw_socket = self.require_start(raw_socket)?;
+        self.picked_port = (bind_addr.port() == 0).then(|| raw_socket.local_addr().port());
         self.install_raw_socket(raw_socket, origin)
     }
 
@@ -516,6 +539,7 @@ impl UdpTransport {
             self.packet_tx.clone(),
             self.config.mtu(),
             self.stats.clone(),
+            self.config.answer_stun(),
         )));
         self.state = TransportState::Up;
 

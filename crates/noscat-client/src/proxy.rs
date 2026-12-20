@@ -258,13 +258,11 @@ impl Proxy {
         let before = n.map.len();
         n.map.retain(|_, (_, at)| now.saturating_sub(*at) < RENAME_REDIRECT_SECS);
         save |= n.map.len() != before;
-        if save {
-            if let Some(p) = self.names_path() {
-                if let Err(e) = noscat_core::fsutil::write_secret(&p, &serde_json::to_vec(&n.map).unwrap_or_default()) {
+        if save
+            && let Some(p) = self.names_path()
+                && let Err(e) = noscat_core::fsutil::write_secret(&p, &serde_json::to_vec(&n.map).unwrap_or_default()) {
                     tracing::debug!("cannot save URL names: {e}");
                 }
-            }
-        }
     }
 
     /// The member an old URL name stood for, if it is still a member.
@@ -654,7 +652,7 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
                 out.push_str("\r\n");
                 continue;
             }
-            "transfer-encoding" => chunked = value.to_ascii_lowercase().split(',').last().is_some_and(|e| e.trim() == "chunked"),
+            "transfer-encoding" => chunked = value.to_ascii_lowercase().split(',').next_back().is_some_and(|e| e.trim() == "chunked"),
             "content-length" => length = Some(value.trim().parse::<u64>().map_err(|_| "bad Content-Length")?),
             _ => {}
         }
@@ -1112,6 +1110,7 @@ mod tests {
             online: true,
             last_seen_secs: None,
             reachable: false,
+            reached: false,
             control: false,
             opens: true,
             services: Vec::new(),

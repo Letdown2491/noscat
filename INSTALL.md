@@ -72,7 +72,7 @@ nix run github:Letdown2491/noscat
 
 A flake is at the repo root; `nix profile install github:Letdown2491/noscat`
 adds it to a profile. Linux and macOS, x86_64 and aarch64. It builds the
-`main` branch; add `?ref=v0.10.0` for the release.
+`main` branch; add `?ref=v0.11.0` for the release.
 
 ## cargo (any platform with a Rust toolchain)
 
@@ -99,11 +99,7 @@ From 0.7.0, every release attaches a FreeBSD binary
 (`noscat-<tag>-x86_64-unknown-freebsd.tar.gz`, built on FreeBSD 14), and
 the shell installer above picks it on FreeBSD.
 
-`cargo install noscat` still fails on the BSDs: two of the FIPS crates
-need small fixes that are waiting upstream
-(`docs/upstream/01-freebsd-build.md`). A checkout already carries the
-one for `nvpn-fips-core` (`third_party/`, see its README); the script
-below patches the other, `nvpn-mdns-sd`, as the release does:
+`cargo install noscat` still fails on the BSDs: `nvpn-mdns-sd`, which FIPS uses, needs a small fix that is waiting upstream (`docs/upstream/01-freebsd-build.md`). In a checkout, the script below patches it as the release does:
 
 ```
 cargo build --release -p noscat $(packaging/bsd/patch-crates.sh)

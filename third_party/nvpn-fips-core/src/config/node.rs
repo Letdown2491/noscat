@@ -230,7 +230,7 @@ impl CacheConfig {
 mod discovery;
 
 pub use discovery::{
-    DiscoveryConfig, NostrDiscoveryConfig, NostrDiscoveryPolicy, NostrPeerfindingSource,
+    DiscoveryConfig, LiveStunServers, NostrDiscoveryConfig, NostrDiscoveryPolicy, NostrPeerfindingSource,
 };
 
 /// Spanning tree (`node.tree.*`).

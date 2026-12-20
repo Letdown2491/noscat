@@ -34,12 +34,19 @@
 #           C serves the same site as A: B's shared name opens A's, moves
 #           to C when A is cut off, and stays with C once A is back.
 #
+# The split scenarios keep a mesh on relays outside it, as releases before
+# 0.11 made them: D runs the previous release, so the mesh does not switch
+# to its devices' own relays (migrate.sh and ten.sh cover those). The idle
+# scenario is a mesh on its own relays.
+#
 # env: DUMP=<a|b|c|d|e> (print that device's log at the end), RUST_LOG
 set -eu
 MODE=${1:?usage: island.sh linear|fork|services}
 NOSCAT=${NOSCAT:-/target/release/noscat}
-# The device on the previous release (services mode), built by run.sh.
+# Built by run.sh: the previous release (linear, fork), and one that opens
+# no services by name yet (services).
 OLD=${OLD:-/old-target/release/noscat}
+OLDER=${OLDER:-/older-target/release/noscat}
 RELAY=${RELAY:-/target/release/netrig-relay}
 ns() { n=$1; shift; nsenter --net=/run/netns/"$n" "$@"; }
 # Helpers name their variables _x: sh has no locals, and the callers loop
@@ -76,7 +83,7 @@ DEVICES="a b c d"
 [ "$MODE" = services ] && DEVICES="a b c o"
 [ "$MODE" = idle ] && DEVICES="a b c"
 
-cli() { _c=$1; shift; _bin=$NOSCAT; [ "$_c" = o ] && _bin=$OLD; asme "$_c" "$_bin" --dir "/tmp/dev-$_c" $RELAY_ARGS "$@"; }
+cli() { _c=$1; shift; _bin=$NOSCAT; [ "$_c" = o ] && _bin=$OLDER; [ "$_c$MODE" = dlinear ] || [ "$_c$MODE" = dfork ] && _bin=$OLD; asme "$_c" "$_bin" --dir "/tmp/dev-$_c" $RELAY_ARGS "$@"; }
 npub() { cat "/tmp/npub-$1"; }
 for d in $DEVICES; do
   link_wan "$d" "$(ip_of "$d")"
@@ -130,9 +137,10 @@ heal() { for _h in $DEVICES; do ns "$_h" nft delete table inet split 2> /dev/nul
 
 # join_via <device> <inviter>: a device accepts only the invitation of
 # the member it waits for in `mesh join`, so that comes first.
-join_via() { cli "$1" mesh join "$(npub "$2")" --timeout 120 > "/logs/$1-join.log" 2>&1 & }
+join_via() { cli "$1" mesh join "$(cli "$2" mesh qr 2>/dev/null | grep -o 'noscat:npub[^ ]*' | tail -1)" --timeout 120 > "/logs/$1-join.log" 2>&1 & }
 sleep 3
-cli a mesh create home > /dev/null
+# shellcheck disable=SC2046
+cli a mesh create home $([ "$MODE" = idle ] || echo --on-relays) > /dev/null
 JOINERS=$(echo "$DEVICES" | sed 's/^a //; s/ e$//')
 for d in $JOINERS; do join_via "$d" a; done
 sleep 3
@@ -227,7 +235,7 @@ services)
   echo "ok: b never reaches L itself"
 
   echo "=== a device on 0.9.0: O offers legacy on 8002 and forwards to A's site by port"
-  "$OLD" --version | grep -q " 0\.9\." || fail "O is not on 0.9: $("$OLD" --version)"
+  "$OLDER" --version | grep -q " 0\.9\." || fail "O is not on 0.9: $("$OLDER" --version)"
   svc o serve 8002 legacy > /logs/svc-legacy.log 2>&1 &
   sleep 1
   cli o expose add legacy 8002 > /dev/null || fail "expose add on O"

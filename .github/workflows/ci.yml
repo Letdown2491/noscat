@@ -175,9 +175,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
-      - name: Install libdbus and libclang (the dry run builds against the published FIPS crate, which still needs them)
-        run: |
-          sudo apt-get update || true # a broken third-party source (packages.microsoft.com, 403) must not stop the job
-          sudo apt-get install -y libdbus-1-dev libclang-dev
       - name: Package and build every crate as crates.io would
         run: cargo publish --workspace --dry-run --locked

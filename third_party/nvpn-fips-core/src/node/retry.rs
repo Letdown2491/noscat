@@ -33,6 +33,10 @@ pub struct RetryState {
     /// When set, retries are dropped after this point even if reconnect logic
     /// would otherwise continue.
     pub expires_at_ms: Option<u64>,
+
+    /// Direct-path refreshes made in a row behind a working fallback, which
+    /// pace themselves and leave `retry_count` alone.
+    pub direct_refreshes: u32,
 }
 
 impl RetryState {
@@ -44,6 +48,7 @@ impl RetryState {
             retry_after_ms: 0,
             reconnect: false,
             expires_at_ms: None,
+            direct_refreshes: 0,
         }
     }
 
@@ -589,6 +594,7 @@ impl Node {
             .get_or_insert_with(node_addr, || RetryState::new(peer_config.clone()));
         state.peer_config = peer_config;
         state.reconnect = true;
+        state.direct_refreshes = 0;
         state.retry_count = 0;
         state.retry_after_ms = retry_after_ms;
         state.expires_at_ms = None;
@@ -640,8 +646,6 @@ impl Node {
         node_addr: NodeAddr,
         now_ms: u64,
     ) {
-        let delay_ms = active_direct_refresh_retry_delay_ms(&node_addr);
-        let retry_after_ms = now_ms.saturating_add(delay_ms);
         let peer_name = self.peer_display_name(&node_addr);
         if !self.retry_pending.contains_key(&node_addr) {
             self.schedule_link_dead_reprobe(node_addr, now_ms);
@@ -650,9 +654,11 @@ impl Node {
             return;
         };
 
+        let delay_ms = active_direct_refresh_retry_delay_ms(&node_addr, state.direct_refreshes);
+        state.direct_refreshes = state.direct_refreshes.saturating_add(1);
         state.reconnect = true;
         state.retry_count = 0;
-        state.retry_after_ms = retry_after_ms;
+        state.retry_after_ms = now_ms.saturating_add(delay_ms);
         state.expires_at_ms = None;
 
         debug!(

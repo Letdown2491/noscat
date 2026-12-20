@@ -35,6 +35,7 @@ const TAG_TEXT: u8 = 2;
 const TAG_FORWARD: u8 = 3;
 const TAG_TERMINAL: u8 = 4;
 const TAG_OPEN: u8 = 5;
+const TAG_RELAY: u8 = 6;
 const OK: u8 = 0;
 const FAIL: u8 = 1;
 /// The receiver's access rules do not let this sender do this (text and
@@ -233,6 +234,16 @@ pub async fn open_forward(conn: &Connection, port: u16) -> Result<(SendStream, R
     }
 }
 
+/// Open the member's own relay: the pair then carries a WebSocket.
+pub async fn open_relay(conn: &Connection) -> Result<(SendStream, RecvStream), AppError> {
+    let (mut s, mut r) = conn.inner.open_bi().await.map_err(stream_err)?;
+    write(&mut s, &[TAG_RELAY]).await?;
+    match read_u8(&mut r).await? {
+        OK => Ok((s, r)),
+        _ => Err(AppError::Refused),
+    }
+}
+
 /// Open the member's service called `name` (a forward by name, Open, tag
 /// 5): the member applies that service's rule. Only for members that
 /// advertise it; others take [`open_forward`] by port.
@@ -386,6 +397,21 @@ pub enum Incoming {
     Text(IncomingText),
     Forward(IncomingForward),
     Terminal(IncomingTerminal),
+    Relay(IncomingRelay),
+}
+
+/// A device wants this device's relay.
+#[derive(Debug)]
+pub struct IncomingRelay {
+    s: SendStream,
+    r: RecvStream,
+}
+
+impl IncomingRelay {
+    pub async fn accept(mut self) -> Result<(SendStream, RecvStream), AppError> {
+        write(&mut self.s, &[OK]).await?;
+        Ok((self.s, self.r))
+    }
 }
 
 /// A terminal request. Call [`IncomingTerminal::waiting`] while asking the
@@ -425,7 +451,7 @@ impl Incoming {
     pub fn group(&self) -> crate::access::Group {
         match self {
             Incoming::File(_) | Incoming::Text(_) => crate::access::Group::Send,
-            Incoming::Forward(_) => crate::access::Group::Services,
+            Incoming::Forward(_) | Incoming::Relay(_) => crate::access::Group::Services,
             Incoming::Terminal(_) => crate::access::Group::Control,
         }
     }
@@ -437,6 +463,7 @@ impl Incoming {
             Incoming::Text(t) => (t.s, vec![NOT_PERMITTED]),
             Incoming::Forward(f) => (f.s, vec![NOT_PERMITTED]),
             Incoming::Terminal(t) => (t.s, vec![NOT_PERMITTED]),
+            Incoming::Relay(t) => (t.s, vec![NOT_PERMITTED]),
         };
         let _ = write(&mut s, &answer).await;
         let _ = s.finish();
@@ -553,6 +580,7 @@ async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppEr
             let port = read_u16(&mut r).await?;
             Ok(Incoming::Forward(IncomingForward { port, name: None, s, r }))
         }
+        TAG_RELAY => Ok(Incoming::Relay(IncomingRelay { s, r })),
         TAG_OPEN => {
             let mut b = vec![0u8; usize::from(read_u8(&mut r).await?)];
             r.read_exact(&mut b).await.map_err(stream_err)?;

@@ -17,13 +17,14 @@
 //!   [`MEMBER_ADVERT_KIND`], never on public relays (ADR 0006).
 //!
 //! Convergence (ADR 0007): commits are applied as they arrive, and the last
-//! [`MAX_REWIND`] parent states are kept. When a valid commit arrives for an
-//! older epoch, the two branches are compared with Marmot's branch order
-//! (depth with the witness boost, witness score, privileged before
-//! ordinary, lower committer, lower digest) and the loser is rolled back.
+//! [`MAX_REWIND`] parent states are kept, as are the commits of competing
+//! branches (`branches`). The branches are compared with Marmot's branch
+//! order (depth with the witness boost, witness score, privileged before
+//! ordinary, lower committer, lower digest) and the device moves to the best.
 //! The result after input settles matches Marmot's; noscat does not delay
 //! linear commits behind a settlement window.
 
+mod branches;
 pub mod codec;
 pub mod proof;
 pub mod transport;
@@ -52,6 +53,11 @@ use codec::Routing;
 use transport::{AppEvent, KeyPackageTags};
 
 pub use transport::{GROUP_KIND, INBOX_RELAYS_KIND, KEY_PACKAGE_KIND, RELAY_LIST_KIND, WELCOME_KIND};
+
+/// Removals remembered (see [`Removal`]).
+const REMOVALS_KEEP: usize = 256;
+/// How far two members' clocks may be apart when their commits are ordered.
+const CLOCK_SLACK_SECS: u64 = 600;
 
 /// The one ciphersuite Marmot requires (0x0001).
 pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
@@ -163,8 +169,9 @@ pub enum Change {
     /// This device was removed from the mesh; its group state is gone.
     Removed,
     /// A commit this device had applied lost a convergence race and was
-    /// rolled back (named by its commit digest). If it was ours, the change
-    /// it made (an add or remove) did not happen and may be retried.
+    /// rolled back (named by its commit digest). `own`: it was ours, and the
+    /// change it made did not happen and may be retried. Not for a removal:
+    /// that is made again ([`MeshGroup::removals_to_redo`]).
     Superseded { digest: [u8; 32], own: bool },
     /// A member asked to leave; committing it is pending (see
     /// [`MeshGroup::commit_pending`]).
@@ -278,6 +285,21 @@ struct Applied {
     committer: [u8; 32],
     privileged: bool,
     own: bool,
+    /// The devices it removed, readmissions aside.
+    #[serde(default)]
+    removed: Vec<[u8; 32]>,
+    /// It did nothing else.
+    #[serde(default)]
+    only_removed: bool,
+    /// The devices it added, readmissions aside.
+    #[serde(default)]
+    added: Vec<[u8; 32]>,
+    /// The commit itself, as [`MeshGroup::timed`].
+    #[serde(default)]
+    message: String,
+    /// The state it was made on (`None`: from before 0.11).
+    #[serde(default)]
+    before: Option<branches::Before>,
 }
 
 /// A device's own published key package.
@@ -348,6 +370,9 @@ struct Meta {
     /// future epoch: both retried after the epoch changes.
     deferred_payloads: VecDeque<String>,
     deferred_messages: VecDeque<String>,
+    /// Commits of other branches near the history, saved with it.
+    #[serde(skip)]
+    sides: Vec<branches::Side>,
     /// created_at of the newest key package event built. The next one is
     /// stamped later even within the same second: relays keep one key
     /// package per slot and reject a replacement that is not newer.
@@ -363,15 +388,13 @@ struct Meta {
     /// existed) count as seen.
     #[serde(default)]
     unseen: BTreeMap<String, u64>,
+    /// When each member (hex) last sent something this device read on the
+    /// branch it is on (see [`MeshGroup::heard_since`]).
+    #[serde(default)]
+    heard_at: BTreeMap<String, u64>,
     /// Welcomes this device committed and keeps resending.
     #[serde(default)]
     owed_welcomes: Vec<OwedWelcome>,
-    /// Competing commits (MLSMessage, base64) that lost a branch race on
-    /// what this device knew then. Witnesses for their branch can arrive
-    /// later, so the race is run again when a payload no retained key
-    /// opens arrives.
-    #[serde(default)]
-    rivals: VecDeque<String>,
     /// When this device reached its current epoch (Unix seconds; 0 when
     /// unknown, state from before 0.8.0).
     #[serde(default)]
@@ -380,6 +403,39 @@ struct Meta {
     /// newer than the current epoch, oldest first (see [`MeshGroup::behind`]).
     #[serde(default)]
     undecryptable: VecDeque<u64>,
+    /// Removals this device applied, oldest first, until the device removed
+    /// is added again (see [`MeshGroup::removals_to_redo`]).
+    #[serde(default)]
+    removals: VecDeque<Removal>,
+    /// When this device applied the latest Add of each member (hex),
+    /// readmissions aside.
+    #[serde(default)]
+    added: BTreeMap<String, u64>,
+    /// When this device's current group state began (0: before this field).
+    #[serde(default)]
+    joined_at: u64,
+}
+
+/// A removal this device applied. A split can bring the removed device back:
+/// the side that removed it may lose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Removal {
+    device: String,
+    /// Who made it (hex); the device itself when it left.
+    by: String,
+    /// When it was applied here.
+    at: u64,
+    undone: Undone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Undone {
+    No,
+    /// The branch it was on lost, and this device knows the one that won.
+    Yes,
+    /// This device's state was replaced by a readmission, and the device is
+    /// a member: undone, or added again since. Members who were there know.
+    Maybe,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -401,17 +457,20 @@ struct PersistedRef<'a> {
 struct HistoryRef<'a> {
     version: u32,
     history: &'a [Applied],
+    sides: &'a [branches::Side],
 }
 
 #[derive(Deserialize)]
 struct HistoryOwned {
     version: u32,
     history: Vec<Applied>,
+    #[serde(default)]
+    sides: Vec<branches::Side>,
 }
 
-/// Which history was last handed to a [`Snapshot`]: the parent epoch and
-/// digest of each commit in it.
-type HistoryMark = Vec<(u64, [u8; 32])>;
+/// Which history was last handed to a [`Snapshot`]: the digest of each
+/// commit in it, and of other branches with how much was heard there.
+type HistoryMark = (Vec<[u8; 32]>, Vec<([u8; 32], usize)>);
 
 /// The highest snapshot sequence written, of the state and of the
 /// history, shared by every snapshot of one group so an older one never
@@ -464,12 +523,21 @@ pub struct MeshGroup {
     meta: Meta,
     group: Option<MlsGroup>,
     /// Snapshot taken before staging an own commit, until it is confirmed.
-    pending: Option<(Dump, [u8; 32])>,
+    pending: Option<(Dump, [u8; 32], String)>,
     /// [`MeshGroup::process`] changed something worth saving. A duplicate
     /// (catching up after a restart replays the last 15 minutes) changes
     /// nothing, and saving the whole state for each one cost a phone
     /// about 175 ms an event.
     dirty: bool,
+    /// What [`MeshGroup::process`] handles was not for this device's branch.
+    missed: bool,
+    /// While an event is processed: when it was made.
+    event_time: Option<u64>,
+    /// A copy to try a message of another branch on.
+    trial: bool,
+    /// Every member runs its own relay: news expires (see
+    /// [`crate::embed::keep_for`]) though the mesh has not switched yet.
+    pub expire_news: bool,
     /// State changed that need not reach disk at once (an app message: an
     /// advert every 120 s from every member), written by
     /// [`MeshGroup::flush`] or the next save. Lost on a crash, it costs a
@@ -572,6 +640,7 @@ struct GroupState {
     routing: Routing,
     name: String,
     private: bool,
+    built_in: bool,
     /// `noscat.stun.v1`, empty when absent.
     stun: Vec<String>,
 }
@@ -591,11 +660,10 @@ fn group_state(group: &MlsGroup) -> Result<GroupState, String> {
     }
     let admins = codec::decode_admins(get(codec::ADMIN_POLICY)?).map_err(|e| e.to_string())?;
     let routing = codec::decode_routing(get(codec::NOSTR_ROUTING)?).map_err(|e| e.to_string())?;
-    if let Some(l) = dict.get(&codec::LIFECYCLE) {
-        if !codec::decode_lifecycle(l).map_err(|e| e.to_string())? {
+    if let Some(l) = dict.get(&codec::LIFECYCLE)
+        && !codec::decode_lifecycle(l).map_err(|e| e.to_string())? {
             return Err("group is disbanded".into());
         }
-    }
     let name = match dict.get(&codec::NOSCAT_MESH) {
         Some(b) => codec::decode_mesh(b).map_err(|e| e.to_string())?,
         None => String::new(),
@@ -606,6 +674,7 @@ fn group_state(group: &MlsGroup) -> Result<GroupState, String> {
         routing,
         name,
         private: dict.get(&codec::NOSCAT_PRIVATE).is_some(),
+        built_in: dict.get(&codec::NOSCAT_BUILT_IN).is_some(),
         stun: match dict.get(&codec::NOSCAT_STUN) {
             Some(b) => codec::decode_stun(b).map_err(|e| e.to_string())?,
             None => Vec::new(),
@@ -639,7 +708,7 @@ fn check_app_data_update(update: &AppDataUpdateProposal, required: &BTreeSet<u16
     let data = match update.operation() {
         AppDataUpdateOperation::Update(b) => b.as_slice(),
         AppDataUpdateOperation::Remove => {
-            if required.contains(&id) || id == codec::ADMIN_POLICY || id == codec::LIFECYCLE || id == codec::APP_COMPONENTS {
+            if required.contains(&id) || [codec::ADMIN_POLICY, codec::LIFECYCLE, codec::APP_COMPONENTS, codec::NOSCAT_BUILT_IN].contains(&id) {
                 return Err(format!("cannot remove {id:#06x}"));
             }
             return Ok(());
@@ -662,6 +731,7 @@ fn check_app_data_update(update: &AppDataUpdateProposal, required: &BTreeSet<u16
         },
         codec::NOSCAT_MESH => codec::decode_mesh(data).map(|_| ()),
         codec::NOSCAT_PRIVATE => codec::validate_private(data),
+        codec::NOSCAT_BUILT_IN => codec::validate_built_in(data),
         codec::NOSCAT_STUN => codec::decode_stun(data).map(|_| ()),
         codec::GROUP_PROFILE => codec::validate_group_profile(data),
         codec::IDENTITY_PROOF | codec::SAFE_AAD => Err(codec::CodecError("not a GroupContext component".into())),
@@ -680,6 +750,39 @@ fn added_by(staged: &StagedCommit, crypto: &RustCrypto) -> Vec<([u8; 32], Option
             Some((r, identity_of(kp.leaf_node().credential())))
         })
         .collect()
+}
+
+/// What a commit does to the membership.
+#[derive(Default)]
+struct Moves {
+    /// Removed, or let leave, readmissions aside.
+    removed: Vec<[u8; 32]>,
+    only_removed: bool,
+    /// Added, readmissions aside.
+    added: Vec<[u8; 32]>,
+}
+
+impl Moves {
+    fn of(g: &MlsGroup, staged: &StagedCommit, adds: &[([u8; 32], Option<[u8; 32]>)]) -> Self {
+        let mut out = Self { only_removed: true, ..Self::default() };
+        for q in staged.queued_proposals() {
+            let leaf = match (q.proposal(), q.sender()) {
+                (Proposal::Remove(r), _) => r.removed(),
+                (Proposal::SelfRemove, Sender::Member(leaf)) => *leaf,
+                _ => {
+                    out.only_removed = false;
+                    continue;
+                }
+            };
+            let Some(id) = g.member_at(leaf).and_then(|m| identity_of(&m.credential)) else { continue };
+            if !adds.iter().any(|(_, a)| *a == Some(id)) {
+                out.removed.push(id);
+            }
+        }
+        let members: Vec<_> = g.members().filter_map(|m| identity_of(&m.credential)).collect();
+        out.added = adds.iter().filter_map(|(_, id)| *id).filter(|id| !members.contains(id)).collect();
+        out
+    }
 }
 
 /// Classify a commit: ordinary (`false`: a pure self-update, or only
@@ -712,6 +815,7 @@ impl MeshGroup {
                     return Err(MeshError::State(format!("unsupported history version {}", h.version)));
                 }
                 meta.history = h.history;
+                meta.sides = h.sides;
             }
             (meta, restore(&p.storage)?)
         } else {
@@ -746,6 +850,10 @@ impl MeshGroup {
             group,
             pending: None,
             dirty: false,
+            missed: false,
+            event_time: None,
+            trial: false,
+            expire_news: false,
             unsaved: std::cell::Cell::new(false),
             seq: std::cell::Cell::new(0),
             history_mark: std::cell::RefCell::new(None),
@@ -756,6 +864,10 @@ impl MeshGroup {
         // history entry for a commit the state never reached.
         if let Some(epoch) = me.epoch() {
             me.meta.history.retain(|a| a.parent_epoch < epoch);
+            // Not known from before 0.11. It was in by now.
+            if me.meta.joined_at == 0 {
+                me.meta.joined_at = now_secs();
+            }
         }
         me.save()?;
         Ok(me)
@@ -775,13 +887,17 @@ impl MeshGroup {
             storage: dump(&self.provider.storage),
         })
         .map_err(|e| MeshError::State(e.to_string()))?;
-        let mark: HistoryMark = self.meta.history.iter().map(|a| (a.parent_epoch, a.digest)).collect();
+        let mark: HistoryMark = (
+            self.meta.history.iter().map(|a| a.digest).collect(),
+            self.meta.sides.iter().map(|s| (s.applied.digest, s.size())).collect(),
+        );
         let history = if self.history_mark.borrow().as_ref() == Some(&mark) {
             None
         } else {
             let bytes = serde_json::to_vec(&HistoryRef {
                 version: STATE_VERSION,
                 history: &self.meta.history,
+                sides: &self.meta.sides,
             })
             .map_err(|e| MeshError::State(e.to_string()))?;
             *self.history_mark.borrow_mut() = Some(mark);
@@ -905,6 +1021,24 @@ impl MeshGroup {
         })
     }
 
+    /// Whether the mesh's devices are its relays
+    /// (`noscat.built-in-relays.v1`). False outside a mesh.
+    #[must_use]
+    pub fn built_in(&self) -> bool {
+        self.group().ok().and_then(|g| group_state(g).ok()).is_some_and(|s| s.built_in)
+    }
+
+    /// Switch to built-in relays, for good (admins only).
+    pub fn set_built_in(&mut self) -> Result<Outgoing, MeshError> {
+        let st = self.require_admin()?;
+        if st.built_in {
+            return Err(MeshError::NotAllowed("the mesh already uses its devices as relays".into()));
+        }
+        let update = AppDataUpdateProposal::update(codec::NOSCAT_BUILT_IN, Vec::new());
+        let (commit, _) = self.stage_own(Vec::new(), Vec::new(), vec![Proposal::AppDataUpdate(Box::new(update))])?;
+        Ok(Outgoing { commit, welcomes: Vec::new() })
+    }
+
     /// Make the mesh private or shared (admins only).
     pub fn set_private(&mut self, private: bool) -> Result<Outgoing, MeshError> {
         let st = self.require_admin()?;
@@ -1019,8 +1153,12 @@ impl MeshGroup {
         }
         let roster: BTreeSet<String> = self.roster().iter().map(|d| d.to_hex()).collect();
         self.meta.unseen.retain(|d, _| roster.contains(d));
+        self.meta.heard_at.retain(|d, _| roster.contains(d));
         let unseen = &self.meta.unseen;
         self.meta.owed_welcomes.retain(|w| unseen.contains_key(&w.invitee));
+        if self.trial {
+            return Ok(());
+        }
         let floor = epoch.saturating_sub(MAX_REWIND);
         self.meta.witnesses.retain(|e, _| *e >= floor);
         self.meta.history.retain(|a| a.parent_epoch + MAX_REWIND >= epoch);
@@ -1041,7 +1179,8 @@ impl MeshGroup {
     // ---- creating and joining ------------------------------------------
 
     /// Create a one-device mesh named `name`, routed over `relays`.
-    pub fn create(&mut self, name: &str, relays: &[String]) -> Result<(), MeshError> {
+    /// `built_in`: its devices are its relays from the start.
+    pub fn create(&mut self, name: &str, relays: &[String], built_in: bool) -> Result<(), MeshError> {
         if self.group.is_some() {
             return Err(MeshError::AlreadyInMesh);
         }
@@ -1059,6 +1198,9 @@ impl MeshGroup {
         dict.insert(codec::NOSTR_ROUTING, codec::encode_routing(&routing));
         dict.insert(codec::LIFECYCLE, codec::LIFECYCLE_ACTIVE.to_vec());
         dict.insert(codec::NOSCAT_MESH, codec::encode_mesh(name)?);
+        if built_in {
+            dict.insert(codec::NOSCAT_BUILT_IN, Vec::new());
+        }
         let ctx = Extensions::from_vec(vec![
             Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(
                 &[ExtensionType::AppDataDictionary],
@@ -1089,6 +1231,7 @@ impl MeshGroup {
         check_group(&group).map_err(MeshError::Mls)?;
         self.meta.group_id = Some(hex::encode(gid));
         self.group = Some(group);
+        self.meta.joined_at = now_secs();
         self.note_epoch()?;
         self.save()
     }
@@ -1236,6 +1379,9 @@ impl MeshGroup {
             if self.roster().contains(&device) {
                 return Err(MeshError::NotAllowed(format!("{} is already a member", device.to_hex())));
             }
+            if st.built_in && !names_built_in(ev) {
+                return Err(MeshError::NotAllowed("that device has an older Noscat, which needs relays this mesh no longer uses: update it first".into()));
+            }
             let r = kp.hash_ref(&self.provider.crypto).map_err(mls("key package ref"))?;
             if self.meta.used_key_packages.contains(&hex::encode(r.as_slice())) {
                 return Err(MeshError::KeyPackage(
@@ -1342,7 +1488,7 @@ impl MeshGroup {
             .map_err(mls("self remove"))?;
         let bytes = msg.tls_serialize_detached().map_err(mls("serialize"))?;
         self.save()?;
-        Ok(transport::seal_group_event(&key, &rid, &bytes)?)
+        Ok(transport::seal_group_event(&key, &rid, &bytes, None)?)
     }
 
     /// Commit pending SelfRemove proposals from members who asked to leave.
@@ -1404,8 +1550,8 @@ impl MeshGroup {
             .map_err(mls("stage commit"))?;
         let (commit, welcome, _) = bundle.into_messages();
         let bytes = commit.tls_serialize_detached().map_err(mls("serialize commit"))?;
-        self.pending = Some((snapshot, sha256(&bytes)));
-        let ev = transport::seal_group_event(&key, &rid, &bytes)?;
+        self.pending = Some((snapshot, sha256(&bytes), format!("{}:{}", now_secs(), B64.encode(&bytes))));
+        let ev = transport::seal_group_event(&key, &rid, &bytes, None)?;
         Ok((ev, welcome))
     }
 
@@ -1413,44 +1559,61 @@ impl MeshGroup {
     /// is confirmed or abandoned: what [`Change::Superseded`] names.
     #[must_use]
     pub fn pending_digest(&self) -> Option<[u8; 32]> {
-        self.pending.as_ref().map(|(_, d)| *d)
+        self.pending.as_ref().map(|(_, d, _)| *d)
     }
 
     /// The staged commit was acknowledged by a relay: apply it.
     pub fn confirm(&mut self) -> Result<Vec<Change>, MeshError> {
-        let Some((snapshot, digest)) = self.pending.take() else {
+        let Some((snapshot, digest, message)) = self.pending.take() else {
             return Ok(Vec::new());
         };
+        self.event_time = None;
         let parent_epoch = self.epoch().ok_or(MeshError::NoMesh)?;
         let g = self.group.as_mut().ok_or(MeshError::NoMesh)?;
         let adds = g.pending_commit().map(|c| added_by(c, &self.provider.crypto)).unwrap_or_default();
+        let Some(moves) = g.pending_commit().map(|c| Moves::of(g, c, &adds)) else {
+            // Its group was replaced meanwhile: it did not happen.
+            return Ok(vec![Change::Superseded { digest, own: true }]);
+        };
         let privileged = g.pending_commit().is_some_and(is_privileged);
+        let before = Some(self.before());
+        let g = self.group.as_mut().ok_or(MeshError::NoMesh)?;
         g.merge_pending_commit(&self.provider).map_err(mls("merge own commit"))?;
         self.note_adds(&adds);
-        self.meta.history.push(Applied {
+        self.push_history(Applied {
             parent_epoch,
             snapshot,
             digest,
             committer: xonly(&self.device()),
             privileged,
             own: true,
+            removed: moves.removed,
+            only_removed: moves.only_removed,
+            added: moves.added,
+            message,
+            before,
         });
         self.note_epoch()?;
         let mut changes = vec![Change::Roster(self.roster())];
         changes.extend(self.retry_deferred()?);
+        changes.extend(self.settle()?);
         self.save()?;
         Ok(changes)
     }
 
     /// Publication failed for good: drop the staged commit.
-    pub fn abandon(&mut self) -> Result<(), MeshError> {
+    pub fn abandon(&mut self) -> Result<Vec<Change>, MeshError> {
+        let mut changes = Vec::new();
         if self.pending.take().is_some() {
             if let Some(g) = self.group.as_mut() {
                 g.clear_pending_commit(self.provider.storage()).map_err(mls("clear pending"))?;
             }
+            // What came in meanwhile waited.
+            changes = self.retry_deferred()?;
+            changes.extend(self.settle()?);
             self.save()?;
         }
-        Ok(())
+        Ok(changes)
     }
 
     /// Gift-wrap one Welcome for delivery to the invitee's inbox relays.
@@ -1478,6 +1641,109 @@ impl MeshGroup {
         while self.meta.used_key_packages.len() > USED_KEY_PACKAGES_KEEP {
             self.meta.used_key_packages.pop_front();
         }
+    }
+
+    /// When the commit being applied was made, as far as its event says: it
+    /// may have been caught up on much later.
+    fn made_at(&self) -> u64 {
+        self.event_time.unwrap_or_else(now_secs).min(now_secs())
+    }
+
+    fn push_history(&mut self, a: Applied) {
+        if !self.trial {
+            branches::record_moves(&a, self.meta.history.last(), &mut self.meta.removals, &mut self.meta.added);
+        }
+        self.meta.history.push(a);
+    }
+
+    /// Another branch, or a readmission, replaced this device's state: find
+    /// the removals that did not survive. One made by a device that is no
+    /// longer a member is not made again: a stolen device cut off from the
+    /// others could otherwise remove them all, even after losing.
+    fn check_removals(&mut self, as_: Undone) {
+        let roster: BTreeSet<String> = self.roster().iter().map(PublicKey::to_hex).collect();
+        self.meta.removals.retain(|r| !roster.contains(&r.device) || r.by == r.device || roster.contains(&r.by));
+        for r in &mut self.meta.removals {
+            r.undone = match r.undone {
+                _ if !roster.contains(&r.device) => Undone::No,
+                // Still for the others to say.
+                Undone::Maybe => Undone::Maybe,
+                _ => as_,
+            };
+        }
+    }
+
+    /// Members whose removal was undone by a split: this device keeps them
+    /// out while the removal is made again.
+    #[must_use]
+    pub fn held_out(&self) -> Vec<PublicKey> {
+        self.undone(|u| u != Undone::No).into_iter().map(|(d, _)| d).collect()
+    }
+
+    /// When a member removed `device`, if one did (leaving does not count).
+    #[must_use]
+    pub fn removed_at(&self, device: &PublicKey) -> Option<u64> {
+        let device = device.to_hex();
+        self.meta.removals.iter().find(|r| r.device == device && r.by != device).map(|r| r.at)
+    }
+
+    /// Removals to make again now.
+    #[must_use]
+    pub fn removals_to_redo(&self) -> Vec<PublicKey> {
+        self.undone(|u| u == Undone::Yes).into_iter().map(|(d, _)| d).collect()
+    }
+
+    /// Removals only the other members can judge, with when they were made.
+    #[must_use]
+    pub fn removals_to_ask(&self) -> Vec<(PublicKey, u64)> {
+        self.undone(|u| u == Undone::Maybe)
+    }
+
+    fn undone(&self, which: impl Fn(Undone) -> bool) -> Vec<(PublicKey, u64)> {
+        if !self.built_in() {
+            return Vec::new();
+        }
+        let roster = self.roster();
+        let it = self.meta.removals.iter().filter(|r| which(r.undone));
+        it.filter_map(|r| Some((PublicKey::from_hex(&r.device).ok()?, r.at))).filter(|(d, _)| roster.contains(d)).collect()
+    }
+
+    /// A member asks whether `device`, which it saw removed at `at`, was
+    /// added again since. `None`: this device was not there. The one that
+    /// asks makes the removal again itself: made by this device, it would
+    /// carry this device's word for what only the other claims.
+    #[must_use]
+    pub fn judge_removal(&self, device: &PublicKey, at: u64, asked_by: &PublicKey) -> Option<bool> {
+        if at > now_secs() || *asked_by == *device || self.held_out().contains(asked_by) {
+            return None;
+        }
+        if !self.roster().contains(device) || *device == self.device() {
+            return None;
+        }
+        let back = self.meta.added.get(&device.to_hex()).is_some_and(|t| *t > at);
+        (back || self.meta.joined_at <= at).then_some(back)
+    }
+
+    /// When this device's current group state began.
+    #[must_use]
+    pub fn joined_at(&self) -> u64 {
+        self.meta.joined_at
+    }
+
+    /// `device` was not added again, or nobody could say: the removal holds.
+    pub fn settle_removal(&mut self, device: &PublicKey) -> Result<(), MeshError> {
+        let id = device.to_hex();
+        for r in self.meta.removals.iter_mut().filter(|r| r.device == id && r.undone == Undone::Maybe) {
+            r.undone = Undone::Yes;
+        }
+        self.save()
+    }
+
+    /// `device` stays: it was added again after the removal.
+    pub fn keep_member(&mut self, device: &PublicKey) -> Result<(), MeshError> {
+        let id = device.to_hex();
+        self.meta.removals.retain(|r| r.device != id);
+        self.save()
     }
 
     /// Keep resending these Welcomes (their commit is applied) until each
@@ -1570,30 +1836,35 @@ impl MeshGroup {
         &self.meta.slot
     }
 
-    /// Join a mesh from a Welcome gift wrap. With `inviter`, only that
-    /// device's invitation is accepted (the scanned QR is the trust
-    /// anchor). Returns `Ok(None)` for gift wraps that are not for this
+    /// Join a mesh from a Welcome gift wrap. Only an invitation from one of
+    /// `inviters` is accepted, into a mesh with the first of them: the
+    /// device whose code was scanned, the trust anchor, then the others its
+    /// code named. Returns `Ok(None)` for gift wraps that are not for this
     /// device's key packages; they may be another device's.
-    pub fn join(&mut self, gift_wrap: &Event, inviter: Option<PublicKey>) -> Result<Option<Vec<Change>>, MeshError> {
+    pub fn join(&mut self, gift_wrap: &Event, inviters: &[PublicKey]) -> Result<Option<Vec<Change>>, MeshError> {
         if self.group.is_some() {
             return Err(MeshError::AlreadyInMesh);
         }
-        let Some((trial, group)) = self.open_welcome(gift_wrap, inviter, None)? else {
+        let Some((trial, group)) = self.open_welcome(gift_wrap, inviters, None)? else {
             return Ok(None);
         };
+        let scanned = inviters.first().map(xonly);
+        if scanned.is_some_and(|s| !group.members().any(|m| identity_of(&m.credential) == Some(s))) {
+            return Err(MeshError::Welcome("the device whose code was scanned is not in that mesh".into()));
+        }
         self.adopt(trial, group)?;
         Ok(Some(vec![Change::Roster(self.roster())]))
     }
 
     /// Open a Welcome gift wrap for one of this device's key packages and
     /// build the group it invites to, on a copy of the storage (a rejected
-    /// Welcome leaves the key package as it was). With `inviter`, only that
-    /// device's Welcome; with `group_id`, only a Welcome into that group
+    /// Welcome leaves the key package as it was). With `inviters`, only one
+    /// of their Welcomes; with `group_id`, only a Welcome into that group
     /// (this device's state for it is dropped from the copy first).
     fn open_welcome(
         &self,
         gift_wrap: &Event,
-        inviter: Option<PublicKey>,
+        inviters: &[PublicKey],
         group_id: Option<&str>,
     ) -> Result<Option<(Provider, MlsGroup)>, MeshError> {
         let Some(env) = transport::unwrap_welcome(&self.keys, gift_wrap)? else {
@@ -1602,7 +1873,7 @@ impl MeshGroup {
         if !self.meta.key_packages.iter().any(|k| k.has_event(&env.key_package_event_id.to_hex())) {
             return Ok(None);
         }
-        if inviter.is_some_and(|i| i != env.sender) {
+        if !inviters.is_empty() && !inviters.contains(&env.sender) {
             return Err(MeshError::Welcome("the invitation is not from the expected device".into()));
         }
         let msg = MlsMessageIn::tls_deserialize_exact(&env.mls_bytes)
@@ -1633,11 +1904,10 @@ impl MeshGroup {
         if author != xonly(&env.sender) {
             return Err(MeshError::Welcome("gift wrap sender is not the Welcome author".into()));
         }
-        if let Some(gid) = group_id {
-            if hex::encode(staged.group_context().group_id().as_slice()) != gid {
+        if let Some(gid) = group_id
+            && hex::encode(staged.group_context().group_id().as_slice()) != gid {
                 return Err(MeshError::Welcome("a Welcome into another mesh".into()));
             }
-        }
         let group = staged.into_group(&trial).map_err(|e| MeshError::Welcome(format!("{e:?}")))?;
         let st = check_group(&group).map_err(MeshError::Welcome)?;
         if !st.admins.contains(&author) {
@@ -1661,6 +1931,7 @@ impl MeshGroup {
         }
         self.meta.group_id = Some(hex::encode(group.group_id().as_slice()));
         self.group = Some(group);
+        self.meta.joined_at = now_secs();
         self.note_epoch()?;
         self.save()
     }
@@ -1743,6 +2014,34 @@ impl MeshGroup {
         }
     }
 
+    fn note_heard(&mut self, member: &[u8; 32]) {
+        let (id, at) = (hex::encode(member), self.made_at().min(now_secs()));
+        self.meta.unseen.remove(&id);
+        let last = self.meta.heard_at.entry(id).or_default();
+        *last = at.max(*last);
+    }
+
+    /// Whether `device` sent something after `at` (Unix seconds) that this
+    /// device read on its branch: a rejoin request from then is settled, and
+    /// readmitting the device would only throw it out for a moment.
+    #[must_use]
+    pub fn heard_since(&self, device: &PublicKey, at: u64) -> bool {
+        self.meta.heard_at.get(&device.to_hex()).is_some_and(|t| *t > at)
+    }
+
+    /// This device's place in the mesh's history, for [`Self::came_from`].
+    #[must_use]
+    pub fn place(&self) -> Option<(u64, String)> {
+        self.meta.epoch_keys.last().cloned()
+    }
+
+    /// Whether this device got where it is from `place`, and did not move
+    /// to another branch that left the history before it.
+    #[must_use]
+    pub fn came_from(&self, (epoch, key): &(u64, String)) -> bool {
+        self.epoch().is_some_and(|e| e >= *epoch) && self.meta.epoch_keys.iter().all(|(e, k)| e != epoch || k == key)
+    }
+
     /// Readmit a member that lost its group state, never opened its
     /// Welcome, or fell behind: one commit removes its old leaf and adds
     /// its fresh key package. It stays an admin. Fails with
@@ -1755,6 +2054,12 @@ impl MeshGroup {
         let (device, kp) = self.validate_key_package(key_package)?;
         if device == self.device() {
             return Err(MeshError::NotAllowed("a device cannot readmit itself".into()));
+        }
+        if self.held_out().contains(&device) {
+            return Err(MeshError::NotAllowed(format!("{} is being removed", device.to_hex())));
+        }
+        if st.built_in && !names_built_in(key_package) {
+            return Err(MeshError::NotAllowed(format!("{} has an older Noscat", device.to_hex())));
         }
         let r = kp.hash_ref(&self.provider.crypto).map_err(mls("key package ref"))?;
         if self.meta.used_key_packages.contains(&hex::encode(r.as_slice())) {
@@ -1798,7 +2103,7 @@ impl MeshGroup {
         if self.meta.key_packages.is_empty() {
             return Ok(None);
         }
-        let Some((trial, group)) = self.open_welcome(gift_wrap, None, Some(&gid))? else {
+        let Some((trial, group)) = self.open_welcome(gift_wrap, &[], Some(&gid))? else {
             return Ok(None);
         };
         let keep = Meta {
@@ -1806,11 +2111,14 @@ impl MeshGroup {
             key_packages: std::mem::take(&mut self.meta.key_packages),
             last_key_package_at: self.meta.last_key_package_at,
             used_key_packages: std::mem::take(&mut self.meta.used_key_packages),
+            removals: std::mem::take(&mut self.meta.removals),
             ..Meta::default()
         };
         self.meta = keep;
         self.pending = None;
         self.adopt(trial, group)?;
+        self.check_removals(Undone::Maybe);
+        self.save()?;
         Ok(Some(vec![Change::Roster(self.roster())]))
     }
 
@@ -1829,16 +2137,15 @@ impl MeshGroup {
             return Ok(Vec::new());
         }
         self.dirty = false;
+        self.event_time = Some(event.created_at.as_secs());
         let epoch = self.epoch();
-        let p = B64.encode(&payload);
-        let known = self.meta.deferred_payloads.contains(&p);
-        let mut changes = self.process_payload(&payload, true)?;
-        let deferred = !known && self.meta.deferred_payloads.contains(&p);
-        if deferred {
+        self.missed = false;
+        let mut changes = self.process_payload(&payload)?;
+        if self.missed {
             self.note_undecryptable(event.created_at.as_secs());
-            // Perhaps a witness for a branch that lost a race here.
-            changes.extend(self.reconsider_rivals()?);
         }
+        changes.extend(self.settle()?);
+        self.event_time = None;
         if self.dirty {
             // An app message, or a payload this device cannot open yet
             // (anyone may publish those under the mesh's routing id), waits
@@ -1854,6 +2161,12 @@ impl MeshGroup {
         Ok(changes)
     }
 
+    /// Whether `event` is a well-formed group event of this mesh.
+    #[must_use]
+    pub fn is_ours(&self, event: &Event) -> bool {
+        transport::open_group_envelope(event).is_ok_and(|(h, _)| self.routing_ids().contains(&h))
+    }
+
     fn keys_newest_first(&self) -> Vec<(u64, [u8; 32])> {
         self.meta
             .epoch_keys
@@ -1867,28 +2180,27 @@ impl MeshGroup {
             .collect()
     }
 
-    fn process_payload(&mut self, payload: &[u8], defer: bool) -> Result<Vec<Change>, MeshError> {
+    fn process_payload(&mut self, payload: &[u8]) -> Result<Vec<Change>, MeshError> {
         let opened = self
             .keys_newest_first()
             .into_iter()
             .find_map(|(_, k)| transport::decrypt_group_payload(&k, payload));
         let Some(mls_bytes) = opened else {
-            if defer {
-                // Anyone who sees the routing id may publish under it: what
-                // is kept for later is bounded in bytes, not just count.
-                if payload.len() > DEFERRED_ITEM_MAX {
-                    return Ok(Vec::new());
-                }
-                let p = B64.encode(payload);
-                if !self.meta.deferred_payloads.contains(&p) {
-                    self.dirty = true;
-                }
+            // Anyone who sees the routing id may publish under it: what is
+            // kept for later is bounded in bytes, not just count.
+            if self.take_aside(payload)? || payload.len() > DEFERRED_ITEM_MAX {
+                return Ok(Vec::new());
+            }
+            let p = self.timed(payload);
+            if !self.meta.deferred_payloads.iter().any(|x| payload_of(x) == payload_of(&p)) {
+                self.dirty = true;
+                self.missed = true;
                 push_bounded(&mut self.meta.deferred_payloads, p);
-                let mut total: usize = self.meta.deferred_payloads.iter().map(String::len).sum();
-                while total > DEFERRED_BYTES_MAX {
-                    let Some(old) = self.meta.deferred_payloads.pop_front() else { break };
-                    total -= old.len();
-                }
+            }
+            let mut total: usize = self.meta.deferred_payloads.iter().map(String::len).sum();
+            while total > DEFERRED_BYTES_MAX {
+                let Some(old) = self.meta.deferred_payloads.pop_front() else { break };
+                total -= old.len();
             }
             return Ok(Vec::new());
         };
@@ -1927,25 +2239,29 @@ impl MeshGroup {
         let epoch = proto.epoch().as_u64();
         let is_commit = proto.content_type() == ContentType::Commit;
         if epoch > current || (self.pending.is_some() && is_commit) {
-            push_bounded(&mut self.meta.deferred_messages, B64.encode(mls_bytes));
+            let m = self.timed(mls_bytes);
+            push_bounded(&mut self.meta.deferred_messages, m);
             return Ok(Vec::new());
         }
         if is_commit && epoch < current {
             self.mark_seen(&digest);
-            return self.race(mls_bytes, epoch, digest);
+            self.fork(mls_bytes, epoch)?;
+            return Ok(Vec::new());
         }
         self.mark_seen(&digest);
-        self.apply(proto, digest)
+        self.apply(proto, digest, mls_bytes)
     }
 
     /// Process a message at the current epoch (or an app message from a
     /// retained past epoch).
-    fn apply(&mut self, proto: ProtocolMessage, digest: [u8; 32]) -> Result<Vec<Change>, MeshError> {
+    fn apply(&mut self, proto: ProtocolMessage, digest: [u8; 32], raw: &[u8]) -> Result<Vec<Change>, MeshError> {
         let parent_epoch = self.epoch().ok_or(MeshError::NoMesh)?;
         let parent_state = group_state(self.group()?).map_err(MeshError::Mls)?;
         // Only a commit can be rolled back or kept in history; dumping the
         // whole storage for every advert was most of what one cost.
-        let snapshot = if proto.content_type() == ContentType::Commit { dump(&self.provider.storage) } else { Dump::new() };
+        let is_commit = proto.content_type() == ContentType::Commit;
+        let snapshot = if is_commit { dump(&self.provider.storage) } else { Dump::new() };
+        let before = is_commit.then(|| self.before());
         let g = self.group.as_mut().ok_or(MeshError::NoMesh)?;
         let Ok(processed) = g.process_message(&self.provider, proto) else {
             return Ok(Vec::new());
@@ -1991,7 +2307,7 @@ impl MeshGroup {
                     return Ok(Vec::new());
                 }
                 self.meta.witnesses.entry(msg_epoch).or_default().insert(hex::encode(sender));
-                self.meta.unseen.remove(&hex::encode(sender));
+                self.note_heard(&sender);
                 Ok(vec![Change::App(ev)])
             }
             ProcessedMessageContent::ProposalMessage(qp) => {
@@ -2018,27 +2334,46 @@ impl MeshGroup {
                 }
                 let removed_me = staged.self_removed();
                 let adds = added_by(&staged, &self.provider.crypto);
+                let me = xonly(&self.keys.public_key());
+                if removed_me && adds.iter().any(|(_, id)| *id == Some(me)) {
+                    // A readmission of this very device, which was not
+                    // behind after all: its Welcome is on the way. The state
+                    // and the key package stay until it comes.
+                    self.rollback(snapshot)?;
+                    return Ok(Vec::new());
+                }
+                let moves = Moves::of(g, &staged, &adds);
                 if g.merge_staged_commit(&self.provider, *staged).is_err() {
                     self.rollback(snapshot)?;
                     return Ok(Vec::new());
                 }
-                if removed_me {
+                if removed_me && !self.trial {
                     return self.forget_group();
                 }
-                if check_group(self.group()?).is_err() {
+                if !removed_me && check_group(self.group()?).is_err() {
                     self.rollback(snapshot)?;
                     return Ok(Vec::new());
                 }
-                self.meta.history.push(Applied {
+                let message = self.timed(raw);
+                self.push_history(Applied {
                     parent_epoch,
                     snapshot,
                     digest,
                     committer,
                     privileged,
                     own: false,
+                    removed: moves.removed,
+                    only_removed: moves.only_removed,
+                    added: moves.added,
+                    message,
+                    before,
                 });
+                if removed_me {
+                    self.group = None;
+                    return Ok(vec![Change::Removed]);
+                }
                 self.note_adds(&adds);
-                self.meta.unseen.remove(&hex::encode(committer));
+                self.note_heard(&committer);
                 self.note_epoch()?;
                 let mut changes = vec![Change::Roster(self.roster())];
                 changes.extend(self.retry_deferred()?);
@@ -2092,176 +2427,62 @@ impl MeshGroup {
         Ok(vec![Change::Removed])
     }
 
-    /// Run the races lost earlier again, with the witnesses known now. The
-    /// first rival that wins is adopted (which clears the others).
-    fn reconsider_rivals(&mut self) -> Result<Vec<Change>, MeshError> {
-        let rivals: Vec<String> = self.meta.rivals.iter().cloned().collect();
-        for r in rivals {
-            let Ok(bytes) = B64.decode(&r) else { continue };
-            let parent = MlsMessageIn::tls_deserialize_exact(bytes.as_slice())
-                .ok()
-                .and_then(|m| ProtocolMessage::try_from(m).ok())
-                .map(|p| p.epoch().as_u64());
-            let Some(parent) = parent else { continue };
-            let in_reach = self.epoch().is_some_and(|c| parent < c && c - parent <= MAX_REWIND)
-                && self.meta.history.iter().any(|a| a.parent_epoch == parent);
-            if !in_reach {
-                self.meta.rivals.retain(|x| x != &r);
-                self.dirty = true;
-                continue;
-            }
-            // race() keeps it as a rival again if it still loses.
-            self.meta.rivals.retain(|x| x != &r);
-            let changes = self.race(&bytes, parent, sha256(&bytes))?;
-            if !changes.is_empty() {
-                return Ok(changes);
-            }
-        }
-        Ok(Vec::new())
+    /// Bytes to look at again later, with when their event was made.
+    fn timed(&self, b: &[u8]) -> String {
+        format!("{}:{}", self.made_at(), B64.encode(b))
+    }
+
+    /// Those bytes, which are being processed from here on.
+    fn untimed(&mut self, s: &str) -> Option<Vec<u8>> {
+        // State from before 0.11 has no time.
+        self.event_time = s.split_once(':').and_then(|(t, _)| t.parse().ok());
+        B64.decode(payload_of(s)).ok()
     }
 
     /// After an epoch change, retry inputs that could not be used before.
     fn retry_deferred(&mut self) -> Result<Vec<Change>, MeshError> {
         let mut out = Vec::new();
+        let now = self.event_time;
         for _ in 0..4 {
+            // One of them may have removed this device.
+            if self.group.is_none() {
+                break;
+            }
             let before = self.epoch();
             let messages: Vec<String> = self.meta.deferred_messages.drain(..).collect();
             for m in messages {
-                if let Ok(b) = B64.decode(&m) {
+                if self.group.is_some()
+                    && let Some(b) = self.untimed(&m)
+                {
                     out.extend(self.process_mls(&b)?);
                 }
             }
             let payloads: Vec<String> = self.meta.deferred_payloads.drain(..).collect();
             for p in payloads {
-                if let Ok(b) = B64.decode(&p) {
-                    out.extend(self.process_payload(&b, true)?);
+                if self.group.is_some()
+                    && let Some(b) = self.untimed(&p)
+                {
+                    out.extend(self.process_payload(&b)?);
                 }
             }
-            if self.epoch() == before || self.group.is_none() {
+            if self.epoch() == before {
                 break;
             }
         }
+        self.event_time = now;
         Ok(out)
-    }
-
-    // ---- convergence ---------------------------------------------------
-
-    /// A valid-looking commit for an older epoch: compare branches.
-    fn race(&mut self, mls_bytes: &[u8], parent: u64, digest: [u8; 32]) -> Result<Vec<Change>, MeshError> {
-        let current = self.epoch().ok_or(MeshError::NoMesh)?;
-        if current - parent > MAX_REWIND {
-            return Ok(Vec::new());
-        }
-        let Some(pos) = self.meta.history.iter().position(|a| a.parent_epoch == parent) else {
-            return Ok(Vec::new());
-        };
-        let fork = self.meta.history[pos].clone();
-        if fork.digest == digest {
-            return Ok(Vec::new());
-        }
-
-        // Replay the competitor on a copy of the fork state.
-        let mut trial = MeshGroup {
-            path: self.path.clone(),
-            keys: self.keys.clone(),
-            signer: self.signer.clone(),
-            provider: Provider {
-                crypto: RustCrypto::default(),
-                storage: restore(&fork.snapshot)?,
-            },
-            meta: Meta {
-                group_id: self.meta.group_id.clone(),
-                slot: self.meta.slot.clone(),
-                ..Meta::default()
-            },
-            group: None,
-            pending: None,
-            dirty: false,
-            unsaved: std::cell::Cell::new(false),
-            seq: std::cell::Cell::new(0),
-            history_mark: std::cell::RefCell::new(None),
-            // A trial runs on a copy and must never write the real
-            // files: every snapshot of it counts as already written.
-            written: std::sync::Arc::new(std::sync::Mutex::new(Written {
-                state: u64::MAX,
-                history: u64::MAX,
-            })),
-        };
-        trial.reload()?;
-        trial.note_epoch()?;
-        let Ok(msg) = MlsMessageIn::tls_deserialize_exact(mls_bytes) else { return Ok(Vec::new()) };
-        let Ok(proto) = ProtocolMessage::try_from(msg) else { return Ok(Vec::new()) };
-        let mut trial_changes = trial.apply(proto, digest)?;
-        if trial.epoch() != Some(parent + 1) {
-            return Ok(Vec::new()); // invalid against its parent
-        }
-        let Some(their_tip) = trial.meta.history.last().cloned() else {
-            return Ok(Vec::new());
-        };
-        // Witnesses for the competitor: app messages we could not open.
-        let payloads: Vec<String> = self.meta.deferred_payloads.iter().cloned().collect();
-        for p in payloads {
-            if let Ok(b) = B64.decode(&p) {
-                trial_changes.extend(trial.process_payload(&b, false)?);
-            }
-        }
-
-        // The two committers do not count as witnesses: each has spoken
-        // on its own branch before it heard of the other, so counting them
-        // makes both devices keep their own branch for good.
-        let our_tip = self.meta.history.last().cloned().unwrap_or(fork.clone());
-        let committers = [hex::encode(our_tip.committer), hex::encode(their_tip.committer)];
-        let others = |s: Option<&BTreeSet<String>>| s.map_or(0, |s| s.iter().filter(|w| !committers.contains(w)).count());
-        let ours = Branch {
-            depth: current - parent,
-            witnesses: (parent + 1..=current).map(|e| others(self.meta.witnesses.get(&e))).collect(),
-            tip: our_tip,
-        };
-        let theirs = Branch {
-            depth: 1,
-            witnesses: vec![others(trial.meta.witnesses.get(&(parent + 1)))],
-            tip: their_tip.clone(),
-        };
-        if !theirs.beats(&ours) {
-            push_bounded(&mut self.meta.rivals, B64.encode(mls_bytes));
-            self.dirty = true;
-            return Ok(Vec::new());
-        }
-
-        // The competitor wins: adopt the trial state.
-        let superseded: Vec<Change> = self.meta.history[pos..]
-            .iter()
-            .map(|a| Change::Superseded {
-                digest: a.digest,
-                own: a.own,
-            })
-            .collect();
-        let mut history: Vec<Applied> = self.meta.history[..pos].to_vec();
-        history.push(Applied {
-            snapshot: fork.snapshot.clone(),
-            ..their_tip
-        });
-        self.provider = trial.provider;
-        self.group = trial.group;
-        self.meta.history = history;
-        self.meta.witnesses.retain(|e, _| *e <= parent);
-        for (e, s) in trial.meta.witnesses {
-            self.meta.witnesses.insert(e, s);
-        }
-        self.meta.epoch_keys.retain(|(e, _)| *e <= parent);
-        self.meta.rivals.clear();
-        self.note_epoch()?;
-        let mut changes = superseded;
-        changes.push(Change::Roster(self.roster()));
-        changes.extend(trial_changes.into_iter().filter(|c| matches!(c, Change::App(_))));
-        changes.extend(self.retry_deferred()?);
-        Ok(changes)
     }
 
     // ---- app events ----------------------------------------------------
 
     /// Encrypt an app event of `kind` into a kind 445 event.
     pub fn send_app(&mut self, kind: u16, tags: Vec<Vec<String>>, content: String) -> Result<Event, MeshError> {
+        self.send_app_for(kind, tags, content, None)
+    }
+
+    /// [`Self::send_app`], kept by relays for `keep` instead of what is
+    /// usual for the kind.
+    pub fn send_app_for(&mut self, kind: u16, tags: Vec<Vec<String>>, content: String, keep: Option<std::time::Duration>) -> Result<Event, MeshError> {
         let key = self.current_key()?;
         let rid = self.current_routing_id()?;
         let ev = AppEvent::new(self.device(), kind, tags, content)?;
@@ -2275,7 +2496,14 @@ impl MeshGroup {
         let me = hex::encode(xonly(&self.device()));
         self.meta.witnesses.entry(epoch).or_default().insert(me);
         self.save()?;
-        Ok(transport::seal_group_event(&key, &rid, &bytes)?)
+        let mut until = None;
+        if self.expire_news || self.built_in() {
+            until = crate::embed::keep_for(kind).map(|d| now_secs() + d.as_secs());
+        }
+        if let Some(d) = keep {
+            until = Some(now_secs() + d.as_secs());
+        }
+        Ok(transport::seal_group_event(&key, &rid, &bytes, until)?)
     }
 
     /// This device's advert as an app event (see [`MEMBER_ADVERT_KIND`]).
@@ -2287,8 +2515,10 @@ impl MeshGroup {
         control: bool,
         hello: bool,
         services: &[crate::services::Service],
+        more: Vec<Vec<String>>,
+        keep: Option<std::time::Duration>,
     ) -> Result<Event, MeshError> {
-        let mut tags = Vec::new();
+        let mut tags = more;
         if hello {
             // This device just started: members answer with their adverts.
             tags.push(vec!["hello".to_string(), "1".to_string()]);
@@ -2305,7 +2535,7 @@ impl MeshGroup {
         // This device opens services by name (Open, tag 5).
         tags.push(vec!["open".to_string(), "1".to_string()]);
         tags.extend(services.iter().take(crate::services::MAX_SERVICES).map(crate::services::Service::tag));
-        self.send_app(MEMBER_ADVERT_KIND, tags, fips_advert_json.unwrap_or_default().to_string())
+        self.send_app_for(MEMBER_ADVERT_KIND, tags, fips_advert_json.unwrap_or_default().to_string(), keep)
     }
 }
 
@@ -2314,6 +2544,11 @@ fn key_package_ref(hex_ref: &str) -> Option<KeyPackageRef> {
     let raw = hex::decode(hex_ref).ok()?;
     let encoded = ::tls_codec::VLBytes::new(raw).tls_serialize_detached().ok()?;
     KeyPackageRef::tls_deserialize_exact(&encoded).ok()
+}
+
+/// What [`MeshGroup::timed`] wrapped, still encoded.
+fn payload_of(s: &str) -> &str {
+    s.split_once(':').map_or(s, |(_, p)| p)
 }
 
 fn push_bounded(q: &mut VecDeque<String>, v: String) {
@@ -2326,39 +2561,8 @@ fn push_bounded(q: &mut VecDeque<String>, v: String) {
     }
 }
 
-/// A candidate branch from a shared fork epoch, for Marmot branch order.
-struct Branch {
-    depth: u64,
-    /// Distinct app senders at each branch epoch.
-    witnesses: Vec<usize>,
-    tip: Applied,
-}
-
-impl Branch {
-    fn quorum(&self) -> bool {
-        self.witnesses.iter().any(|n| *n >= 2)
-    }
-    fn effective_depth(&self) -> u64 {
-        self.depth + u64::from(self.quorum())
-    }
-    fn score(&self) -> usize {
-        self.witnesses.iter().map(|n| (*n).min(2)).sum()
-    }
-    /// Whether `self` wins over `other` (convergence.md, "Branch selection").
-    fn beats(&self, other: &Branch) -> bool {
-        use std::cmp::Ordering::{Equal, Greater, Less};
-        let key = |b: &Branch| (b.effective_depth(), b.quorum(), b.score());
-        match key(self).cmp(&key(other)) {
-            Greater => return true,
-            Less => return false,
-            Equal => {}
-        }
-        // privileged before ordinary, then lower committer, then lower digest
-        match (self.tip.privileged, other.tip.privileged) {
-            (true, false) => return true,
-            (false, true) => return false,
-            _ => {}
-        }
-        (self.tip.committer, self.tip.digest) < (other.tip.committer, other.tip.digest)
-    }
+/// Whether a key package says its device knows built-in relays.
+fn names_built_in(ev: &Event) -> bool {
+    let id = format!("{:#06x}", codec::NOSCAT_BUILT_IN);
+    ev.tags.iter().any(|t| matches!(t.as_slice(), [name, ids @ ..] if name == "app_components" && ids.contains(&id)))
 }

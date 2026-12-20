@@ -2,6 +2,10 @@
 //! proxy by name, a rename redirecting, a quick expose, an unknown name,
 //! and requests from other web sites refused.
 
+#[path = "../../noscat-core/tests/common/mod.rs"]
+mod common;
+use common::mock_relay;
+
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -138,7 +142,7 @@ fn drain(rx: &Receiver<Event>) {
 #[test]
 fn a_members_web_service_opens_through_the_proxy() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
     let (pa, pb) = (free_udp(), free_udp());
@@ -158,7 +162,7 @@ fn a_members_web_service_opens_through_the_proxy() {
     let mut host = Client::start(cfg(&ida, pa, "Alpha")).unwrap();
     let mut viewer = Client::start(cfg(&idb, pb, "viewer")).unwrap();
     let (_eh, ev) = (host.events().unwrap(), viewer.events().unwrap());
-    host.create_mesh("home").unwrap();
+    host.create_mesh_on_relays("home").unwrap();
     let joiner = {
         let v = viewer.clone();
         let inviter = host.npub().to_string();
@@ -314,7 +318,7 @@ fn each_service_has_its_own_rule() {
     use noscat_client::ServiceAccess;
 
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let ids = [noscat_core::Identity::generate(), noscat_core::Identity::generate(), noscat_core::Identity::generate()];
     let ports = [free_udp(), free_udp(), free_udp()];
@@ -335,7 +339,7 @@ fn each_service_has_its_own_rule() {
     let mut chosen = Client::start(cfg(1, "Chosen")).unwrap();
     let mut other = Client::start(cfg(2, "Other")).unwrap();
     let (host_events, _events) = (host.events().unwrap(), (chosen.events().unwrap(), other.events().unwrap()));
-    host.create_mesh("home").unwrap();
+    host.create_mesh_on_relays("home").unwrap();
     for c in [&chosen, &other] {
         let joiner = {
             let c = c.clone();
@@ -509,7 +513,7 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
     use noscat_client::ServiceAccess;
 
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let ids = [noscat_core::Identity::generate(), noscat_core::Identity::generate()];
     let ports = [free_udp(), free_udp()];
@@ -537,7 +541,7 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
         assert!(host.add_service(lan(bad, 80)).is_err(), "{bad}");
     }
 
-    host.create_mesh("home").unwrap();
+    host.create_mesh_on_relays("home").unwrap();
     let joiner = {
         let c = member.clone();
         let inviter = host.npub().to_string();
@@ -610,7 +614,7 @@ fn a_shared_name_fails_over_to_the_next_host_and_stays() {
     use noscat_client::{ServiceAccess, SharedHost, SharedService};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let ids = [noscat_core::Identity::generate(), noscat_core::Identity::generate(), noscat_core::Identity::generate()];
     let ports = [free_udp(), free_udp(), free_udp()];
@@ -631,7 +635,7 @@ fn a_shared_name_fails_over_to_the_next_host_and_stays() {
     let mut a = Client::start(cfg(1, "First")).unwrap();
     let mut b = Client::start(cfg(2, "Second")).unwrap();
     let _events = (opener.events().unwrap(), a.events().unwrap(), b.events().unwrap());
-    opener.create_mesh("home").unwrap();
+    opener.create_mesh_on_relays("home").unwrap();
     for c in [&a, &b] {
         let joiner = {
             let c = c.clone();

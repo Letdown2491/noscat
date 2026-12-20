@@ -13,6 +13,8 @@ nostr-sdk = { workspace = true }
 secp256k1 = { workspace = true }
 hkdf = { workspace = true }
 sha2 = { workspace = true }
+scrypt = { workspace = true }
+if-addrs = { workspace = true }
 rand = { workspace = true }
 openmls = { workspace = true }
 openmls_basic_credential = { workspace = true }
@@ -30,16 +32,21 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 hex = { workspace = true }
-nvpn-fips-core = { workspace = true }
+noscat-fips-core = { workspace = true }
 fips-nostr = { workspace = true }
 quinn = { workspace = true }
 rustls = { workspace = true }
 rcgen = { workspace = true }
+noscat-relay = "0.5.0"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+async-wsocket = "0.17"
+anyhow = "1"
+
 [dev-dependencies]
 # An in-process relay for the device tests.
 nostr-relay-builder = "0.44"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
 # A relay without NIP-77 in front of the in-process one (catch-up tests).
-tokio-tungstenite = "0.28"
 # NOSCAT_TEST_LOG: device logs in a failing test's output.
 tracing-subscriber = { workspace = true }
 

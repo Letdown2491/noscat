@@ -97,9 +97,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .but p { color: var(--muted); font-size: 0.95rem; }
 
 /* diagrams */
-.seg { display: inline-flex; padding: 4px; gap: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg-2); flex-wrap: wrap; justify-self: start; }
-.seg button { min-height: 44px; font: 500 1rem/1 var(--font-body); color: var(--muted); background: none; border: 0; border-radius: 8px; padding: 0 1rem; cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 .planes { display: grid; grid-template-columns: 1.4fr 1fr; gap: 2.5rem; align-items: center; }
 .diagram { min-width: 0; overflow-x: auto; padding: 1.25rem; border: 1px solid var(--line); border-radius: 14px; background: var(--bg-2); }
 .diagram svg { width: 100%; height: auto; min-width: 520px; display: block; }

@@ -16,6 +16,7 @@ mod tests {
             retry_after_ms,
             reconnect: true,
             expires_at_ms,
+            direct_refreshes: 0,
         }
     }
 
@@ -77,6 +78,7 @@ mod tests {
             retry_after_ms: 0,
             reconnect: false,
             expires_at_ms: None,
+            direct_refreshes: 0,
         };
         // base = 5000ms
         assert_eq!(state.backoff_ms(5000, TEST_MAX_BACKOFF_MS), 5000); // 5s * 2^0
@@ -114,6 +116,7 @@ mod tests {
             retry_after_ms: 0,
             reconnect: false,
             expires_at_ms: None,
+            direct_refreshes: 0,
         };
         assert_eq!(
             state.backoff_ms(5000, TEST_MAX_BACKOFF_MS),
@@ -129,7 +132,19 @@ mod tests {
             retry_after_ms: 0,
             reconnect: false,
             expires_at_ms: None,
+            direct_refreshes: 0,
         };
         assert_eq!(state.backoff_ms(0, TEST_MAX_BACKOFF_MS), 0);
+    }
+
+    #[test]
+    fn repeated_direct_refreshes_slow_down_to_once_a_minute() {
+        let addr = test_addr(9);
+        let delay = |n| active_direct_refresh_retry_delay_ms(&addr, n);
+        assert!((1_000..=2_000).contains(&delay(0)));
+        assert_eq!(delay(1), delay(0) * 2);
+        assert!((0..4).map(delay).sum::<u64>() <= 30_000, "quick at first");
+        assert_eq!(delay(6), 60_000);
+        assert_eq!(delay(u32::MAX), 60_000);
     }
 }

@@ -73,6 +73,10 @@ pub struct MeshMember {
     /// Reachable from the internet, per its latest advert. Every mesh
     /// needs one such member for devices on different networks to meet.
     pub reachable: bool,
+    /// It is reachable, and a member on another network got through to it.
+    /// Until then show a reachable device as not confirmed yet (new in
+    /// 0.11.0).
+    pub reached: bool,
     /// It offers a terminal: show the Terminal action for it.
     pub control: bool,
     /// Data can flow to it right now (a direct link or a live, possibly
@@ -228,6 +232,23 @@ impl From<noscat_client::MemberState> for MemberState {
     }
 }
 
+/// How a mesh's devices find each other (new in 0.11.0).
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct RelayStatus {
+    /// The mesh's devices are its relays: show "Built in".
+    pub built_in: bool,
+    /// Members (npubs) that have not said they run a relay themselves: they
+    /// need an update, or were not online since theirs. Empty once switched.
+    pub waiting_for: Vec<String>,
+    /// Some reachable member was reached from another network. A mesh does
+    /// not switch before that.
+    pub reached: bool,
+    /// Relays outside the mesh. With built-in ones, the last resort.
+    pub outside: Vec<String>,
+    /// The last resort is in use: no member answers.
+    pub last_resort: bool,
+}
+
 fn member(m: noscat_client::Member) -> MeshMember {
     MeshMember {
         npub: m.npub,
@@ -237,6 +258,7 @@ fn member(m: noscat_client::Member) -> MeshMember {
         admin: m.admin,
         this_device: m.this_device,
         reachable: m.reachable,
+        reached: m.reached,
         control: m.control,
         connected: m.connected,
         state: m.state.into(),
@@ -464,9 +486,10 @@ pub enum Event {
     MeshChangeUndone,
     /// This device is no longer in a mesh.
     MeshLeft,
-    /// A device that scanned this device's QR asks to be invited; call
-    /// `invite(peer)` to add it.
-    JoinRequest { peer: String, name: Option<String> },
+    /// A device that scanned this device's QR asks to be invited. Show
+    /// `code`, to compare with that device's screen; `invite(peer)` adds
+    /// it. With built-in relays it has no name before that.
+    JoinRequest { peer: String, name: Option<String>, code: String },
     /// A member asks for a group set to ask; answer with
     /// `answerAccess(id, ..)` within 60 s. Only after
     /// `setAccessPrompts(true)`.
@@ -524,7 +547,7 @@ fn event(ev: noscat_client::Event) -> Option<Event> {
         E::ServicesChanged => Event::ServicesChanged,
         E::MeshChangeUndone => Event::MeshChangeUndone,
         E::MeshLeft => Event::MeshLeft,
-        E::JoinRequest { peer, name } => Event::JoinRequest { peer, name },
+        E::JoinRequest { peer, name, code } => Event::JoinRequest { peer, name, code },
         E::AccessRequest { id, peer, group } => Event::AccessRequest { id, peer, group: group.into() },
         E::AccessResolved { id, peer, group, outcome } => {
             Event::AccessResolved { id, peer, group: group.into(), outcome: outcome.into() }
@@ -683,6 +706,14 @@ pub fn mesh_prepare(dir: String, owner_npub: Option<String>, relays: Option<Vec<
         .map_err(NoscatError::fail)
 }
 
+/// The code to show while this device (`joiner`, its npub) joins with what
+/// it scanned (`inviter`): the other device shows the same one with the
+/// request. Takes a moment: call it off the main thread (new in 0.11.0).
+#[uniffi::export]
+pub fn pairing_code(joiner: String, inviter: String) -> Result<String, NoscatError> {
+    noscat_client::pairing_code(&joiner, &inviter).map_err(NoscatError::fail)
+}
+
 /// Wait up to `timeout_secs` for an invitation from `owner_npub` (a bare
 /// npub or the `noscat:` URI a QR scan gives) and join. The inviting
 /// device is asked to invite this one (`JoinRequest` there). Invitations
@@ -726,7 +757,7 @@ pub fn mesh_create(dir: String, name: String, relays: Option<Vec<String>>) -> Re
     with_device(&dir, relays, |c| c.create_mesh(&name).map_err(NoscatError::fail))
 }
 
-/// Add a device (npub or `noscat:` URI); it must be running or joining.
+/// Add a device (npub or `noscat:` URI) that is waiting in `mesh_join`.
 /// Returns whether a relay accepted its invitation: `false` means it is
 /// added but the invitation is not delivered yet (it is resent while a
 /// device for this directory runs; the member shows as pending meanwhile).
@@ -804,6 +835,20 @@ impl NoscatClient {
     /// it off the main thread and cache it.
     pub fn pairing_uri(&self) -> String {
         self.client.pairing_uri()
+    }
+
+    /// `pairing_uri`, for showing it: requests of devices that scan it are
+    /// then raised here. Again every few seconds while it stays on screen.
+    /// Blocking.
+    pub fn open_pairing(&self) -> String {
+        self.client.open_pairing()
+    }
+
+    /// Whether the mesh's devices are its relays, and, if not yet, which
+    /// members it is waiting for. Blocking (new in 0.11.0).
+    pub fn relay_status(&self) -> RelayStatus {
+        let s = self.client.relay_status();
+        RelayStatus { built_in: s.built_in, waiting_for: s.waiting_for, reached: s.reached, outside: s.outside, last_resort: s.last_resort }
     }
 
     /// This device's name, as members see it.
@@ -1009,6 +1054,13 @@ impl NoscatClient {
         self.client.send_clipboard(&target_npub, &text);
     }
 
+    /// Replace the mesh's relays outside its own devices. With built-in
+    /// relays the list may be empty: there is no last resort then.
+    /// Blocking (new in 0.11.0).
+    pub fn set_mesh_relays(&self, relays: Vec<String>) -> Result<(), NoscatError> {
+        self.client.set_mesh_relays(&relays).map_err(NoscatError::fail)
+    }
+
     /// The mesh's STUN servers (`ip:port`); empty when it lists none.
     /// Blocking.
     pub fn mesh_stun(&self) -> Vec<String> {
@@ -1016,8 +1068,7 @@ impl NoscatClient {
     }
 
     /// Replace the mesh's STUN servers (`ip:port`, no hostnames, at most
-    /// 8; empty removes them). Members use the new list from their next
-    /// start. Blocking.
+    /// 8; empty removes them). Members use the new list at once. Blocking.
     pub fn set_mesh_stun(&self, servers: Vec<String>) -> Result<(), NoscatError> {
         self.client.set_mesh_stun(&servers).map_err(NoscatError::fail)
     }

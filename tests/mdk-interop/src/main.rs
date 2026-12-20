@@ -183,7 +183,8 @@ async fn main() -> Result<()> {
 
         // 2. A noscat mesh invites the White Noise account.
         let b = noscat(&url, &base.join("b"), "noscat-b").await?;
-        b.create("noscat-mesh").await?;
+        // A White Noise account cannot use relays inside the devices.
+        b.create_on_relays("noscat-mesh").await?;
         b.invite(wn_pk).await?;
         let mut gid2 = String::new();
         eventually("White Noise sees the invitation", || {
@@ -213,11 +214,13 @@ async fn main() -> Result<()> {
         println!("2. both directions ok");
         b.shutdown().await;
 
-        // 3. White Noise invites a noscat device that is not running.
+        // 3. White Noise invites a noscat device that was closed while it
+        // waited to join (one that never did publishes no key package).
         let id = Identity::generate();
         let dir = base.join("c");
         let c = noscat_on(&[&url, &url2], &dir, "noscat-c", id.clone()).await?;
-        c.publish_key_package().await?;
+        let gave_up = c.join(wn_pk, &[], Duration::from_secs(3)).await;
+        anyhow::ensure!(gave_up.is_err(), "joined without an invitation");
         c.shutdown().await;
         let created = wn.run(&["groups", "create", "interop-late", &id.public_key().to_hex()])?;
         let gid3 = find(&created, "group_id")

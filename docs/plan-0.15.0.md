@@ -1,22 +1,30 @@
-# noscat 0.15.0 plan: an internet proxy through a member
+# noscat 0.15.0 plan: macOS
 
-0.15.0 lets a device send its web traffic through a member it chooses, such as a home server, so sites see that member's address. It ships in lockstep in noscat, noscat-desktop and noscat-android. Planned 2026-12-01 as a release of its own, because it carries the biggest risks of the features planned that day. The design is reviewed before work starts.
+0.15.0 brings the desktop app to macOS, and screen view and control (0.12.0, `docs/plan-0.12.0.md`) to macOS and Windows. Moved here from 0.8.0 on 2026-11-25, when the roadmap was re-cut; it was 0.9.0 until the re-cut of 2026-11-27, and 0.11.0 until 2026-12-01. Bluetooth on macOS moved to Bluetooth's own release on 2026-11-30, and back here on 2026-12-19.
 
-It is not a VPN: only apps set to use the proxy go through it, and browser features such as WebRTC can bypass it. It needs no root (ADR 0001). Android's `VpnService` stays shelved unless asked for.
+Renumbered on 2026-12-19, when a relay in every device became 0.11.0 (`docs/plan-0.11.0.md`): this was 0.12.0. macOS comes last, so that every feature is settled first; Bluetooth on macOS (phase 5 of `docs/plan-0.13.0.md`) is part of it.
 
-## Proxy
+- [ ] noscat-desktop on macOS: tray, Keychain for the storage key, an
+      app bundle, signing and notarization (needs an Apple developer
+      account).
+- [ ] Safari with members' services (moved from 0.8.0, where it is
+      documented as untested): a saved service and a quick expose at
+      their `*.localhost:7080` URLs, a WebSocket, and Vite's live reload.
+      If Safari does not resolve `*.localhost`, choose what the app does
+      instead. Then update the notes in the README and man page.
+- [ ] The desktop app's suggested services (0.10.0) on macOS: the ports this Mac listens on, through the system's own interfaces and without root.
 
-- [ ] A SOCKS5 and HTTP proxy on loopback, with a password so other programs on the computer cannot use it. Browser support for SOCKS passwords varies, so the HTTP proxy may be the one to recommend there.
-- [ ] Traffic leaves through the chosen member, which also looks up names when the app lets the proxy do it. TCP only at first.
-- [ ] A permission of its own in the Access section (0.10.0), denied by default and never part of services.
+## Screens on macOS and Windows
 
-## Protecting the exit's network
+Moved from the screen's own release on 2026-11-30, with the access rules
+of 0.12.0:
 
-- [ ] By default the exit refuses itself, its LAN, its router's public address, cloud metadata addresses and other special addresses, for IPv4, IPv6 and IPv4 written as IPv6.
-- [ ] It checks the address after the DNS lookup and connects to exactly that address, so the name cannot point somewhere else in between.
+- [ ] macOS: ScreenCaptureKit, VideoToolbox, CGEvent, in the desktop app
+      and `noscat-screen`; the viewer in the desktop app.
+- [ ] Windows: DXGI, Media Foundation (libvpx fallback), SendInput, in
+      `noscat-screen` (there is no Windows app).
 
 ## Release
 
-- [ ] Docs: sites see the exit's address; the exit sees which sites a device visits but not what it sends over HTTPS; a member that relays the traffic carries it too.
-- [ ] Netrig: each refused address, a name that changes between lookups, a wrong password and a member without the permission.
-- [ ] Docs in all three repos, CI green, the netns suite, and the lockstep 0.15.0 per `docs/releasing.md`.
+- [ ] Docs in all three repos, CI green, and the lockstep 0.15.0 per
+      `docs/releasing.md`.

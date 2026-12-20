@@ -16,7 +16,7 @@ noscat-core = { workspace = true }
 noscat-client = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["signal"] }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

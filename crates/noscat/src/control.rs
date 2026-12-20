@@ -37,7 +37,11 @@ struct ControlFile {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
     Members,
-    Create { name: String },
+    Create {
+        name: String,
+        #[serde(default)]
+        on_relays: bool,
+    },
     Invite { target: String },
     Join { inviter: String, timeout_secs: u64 },
     Remove { target: String },
@@ -135,6 +139,8 @@ struct Request {
 pub struct RequestRow {
     pub npub: String,
     pub name: Option<String>,
+    #[serde(default)]
+    pub code: String,
     pub age_secs: u64,
 }
 
@@ -148,6 +154,9 @@ pub struct Row {
     pub last_seen_secs: Option<u64>,
     #[serde(default)]
     pub reachable: bool,
+    /// A member on another network got through to it.
+    #[serde(default)]
+    pub reached: bool,
     /// Data can flow to it right now (see `noscat_client::Member`).
     #[serde(default)]
     pub connected: bool,
@@ -195,7 +204,13 @@ pub enum Reply {
 pub struct Ctx {
     pub client: Client,
     pub events: broadcast::Sender<Event>,
+    /// When the device started.
+    pub since: std::time::Instant,
 }
+
+/// How long a device that joins may take to be heard: it calls every few
+/// seconds, and again less often.
+const HEAR_REQUESTS: Duration = Duration::from_secs(15);
 
 impl Ctx {
     /// Wrap a started client: its events go to a broadcast every waiter
@@ -210,7 +225,7 @@ impl Ctx {
                 }
             });
         }
-        Self { client, events }
+        Self { client, events, since: std::time::Instant::now() }
     }
 
     /// Run a blocking client call off the async threads (the client owns
@@ -256,16 +271,21 @@ pub async fn exec(
                     online: m.online,
                     last_seen_secs: m.last_seen_secs,
                     reachable: m.reachable,
+                    reached: m.reached,
                     connected: m.connected,
                     state: m.state.into(),
                 })
                 .collect();
             let _ = out.send(Reply::Members { mesh, members });
         }
-        Op::Create { name } => {
+        Op::Create { name, on_relays } => {
             let n = name.clone();
-            ctx.blocking(move |c| c.create_mesh(&n)).await?;
-            line(out, format!("mesh {name:?} created; invite devices with `noscat mesh invite <npub>`"));
+            ctx.blocking(move |c| if on_relays { c.create_mesh_on_relays(&n) } else { c.create_mesh(&n) }).await?;
+            line(out, format!("mesh {name:?} created"));
+            if !on_relays {
+                let code = ctx.blocking(|c| Ok(c.open_pairing())).await?;
+                line(out, format!("add a device: scan `noscat mesh qr` on it, or run there: noscat mesh join '{code}'"));
+            }
         }
         Op::Invite { target } => {
             let t = target.clone();
@@ -273,7 +293,7 @@ pub async fn exec(
             line(out, crate::ui::invited_line(&target, invited.welcome_accepted));
         }
         Op::Join { inviter, timeout_secs } => {
-            line(out, format!("waiting up to {timeout_secs}s for an invitation from {inviter} (they run `noscat mesh invite <this npub>`)"));
+            line(out, format!("waiting up to {timeout_secs}s to be let in"));
             let i = inviter.clone();
             ctx.blocking(move |c| c.join(&i, Duration::from_secs(timeout_secs))).await?;
             let name = ctx.blocking(|c| Ok(c.mesh_name())).await?.unwrap_or_default();
@@ -285,32 +305,30 @@ pub async fn exec(
             line(out, format!("removed {target}"));
         }
         Op::Relays { add, remove } => {
+            let (member, status) = ctx.blocking(|c| Ok((c.in_mesh(), c.relay_status()))).await?;
+            if !member {
+                return Err("not in a mesh".into());
+            }
             if !add.is_empty() || !remove.is_empty() {
-                let cur = ctx.blocking(|c| Ok(c.mesh_relays())).await?;
-                if cur.is_empty() {
-                    return Err("not in a mesh".into());
-                }
                 let norm = |r: &String| r.trim().trim_end_matches('/').to_string();
                 let gone: Vec<String> = remove.iter().map(norm).collect();
-                let mut next: Vec<String> = cur.iter().map(norm).filter(|r| !gone.contains(r)).collect();
+                let mut next: Vec<String> = status.outside.iter().map(norm).filter(|r| !gone.contains(r)).collect();
                 next.extend(add.iter().map(norm));
-                if next.is_empty() {
-                    return Err("a mesh needs at least one relay".into());
+                if next.is_empty() && !status.built_in {
+                    return Err("a mesh needs at least one relay until its devices are its relays".into());
                 }
                 ctx.blocking(move |c| c.set_mesh_relays(&next)).await?;
             }
-            let (relays, private) = ctx.blocking(|c| Ok((c.mesh_relays(), c.is_private()))).await?;
-            if relays.is_empty() {
-                return Err("not in a mesh".into());
+            let (status, private, members) = ctx.blocking(|c| Ok((c.relay_status(), c.is_private(), c.members()))).await?;
+            for l in crate::ui::relay_lines(&status, private, &members) {
+                line(out, l);
             }
-            let mode = if private {
-                "private: devices use only these relays and log in to them"
-            } else {
-                "shared: devices also use their own relays"
-            };
-            line(out, format!("mesh relays ({mode}):"));
-            for r in relays {
-                line(out, format!("  {r}"));
+            // Looking costs seconds: only when there is something to say.
+            if members.iter().filter(|m| m.reachable).count() < 2 && members.len() > 1 {
+                let here = ctx.blocking(|c| Ok(c.own_address())).await?;
+                for l in crate::ui::reachable_lines(&members, &here) {
+                    line(out, l);
+                }
             }
         }
         Op::Access => {
@@ -422,18 +440,20 @@ pub async fn exec(
                 next.extend(add.iter().map(canon).collect::<Result<Vec<_>, _>>()?);
                 ctx.blocking(move |c| c.set_mesh_stun(&next)).await?;
             }
-            let (stun, private) = ctx.blocking(|c| Ok((c.mesh_stun(), c.is_private()))).await?;
+            let (stun, private, built_in) = ctx.blocking(|c| Ok((c.mesh_stun(), c.is_private(), c.relay_status().built_in))).await?;
             if stun.is_empty() {
                 line(
                     out,
-                    if private {
+                    if built_in {
+                        "no mesh STUN servers: devices ask the mesh's reachable devices"
+                    } else if private {
                         "no mesh STUN servers: devices of this private mesh use none and connect through the reachable member"
                     } else {
                         "no mesh STUN servers: devices use public STUN servers"
                     },
                 );
             } else {
-                line(out, "mesh STUN servers (each device uses them from its next start):");
+                line(out, "mesh STUN servers:");
                 for s in stun {
                     line(out, format!("  {s}"));
                 }
@@ -450,16 +470,21 @@ pub async fn exec(
             }
         }
         Op::Requests => {
-            let (in_mesh, list) = ctx.blocking(|c| Ok((c.mesh_name().is_some(), c.join_requests()))).await?;
+            let (in_mesh, mut list) = ctx.blocking(|c| Ok((c.in_mesh(), c.join_requests()))).await?;
             if !in_mesh {
                 return Err("not in a mesh".into());
             }
+            // A device that just started has not heard who is asking yet.
+            while list.is_empty() && ctx.since.elapsed() < HEAR_REQUESTS {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                list = ctx.blocking(|c| Ok(c.join_requests())).await?;
+            }
             let requests =
-                list.into_iter().map(|r| RequestRow { npub: r.npub, name: r.name, age_secs: r.age_secs }).collect();
+                list.into_iter().map(|r| RequestRow { npub: r.npub, name: r.name, code: r.code, age_secs: r.age_secs }).collect();
             let _ = out.send(Reply::Requests { requests });
         }
         Op::Qr => {
-            let uri = ctx.blocking(|c| Ok(c.pairing_uri())).await?;
+            let uri = ctx.blocking(|c| Ok(c.open_pairing())).await?;
             let _ = out.send(Reply::Qr { uri });
         }
         Op::Leave { timeout_secs } => {
@@ -936,11 +961,10 @@ pub async fn open_shell(
         tokio::select! {
             res = &mut opening => return res,
             ev = events.recv() => {
-                if let Ok(Event::TerminalWaiting { peer }) = ev {
-                    if peer == npub {
+                if let Ok(Event::TerminalWaiting { peer }) = ev
+                    && peer == npub {
                         show(Reply::Line { text: format!("waiting for {name} to approve (up to a minute)") });
                     }
-                }
             }
         }
     }
@@ -1012,6 +1036,18 @@ pub async fn ask(
         tokio::io::copy_bidirectional(&mut conn, &mut stdio).await?;
     }
     Ok(())
+}
+
+/// Who may use a service, for people: "for everyone", "for nobody",
+/// "for Laptop, Phone", or "for chosen devices, none yet".
+fn service_rule_text(rule: &noscat_client::ServiceAccess, members: &[noscat_client::Member]) -> String {
+    use noscat_client::ServiceAccess;
+    match rule {
+        ServiceAccess::Everyone => "for everyone the services rules allow".into(),
+        ServiceAccess::Nobody => "for nobody".into(),
+        ServiceAccess::Chosen(v) if v.is_empty() => "for chosen devices, none yet (`noscat expose allow`)".into(),
+        ServiceAccess::Chosen(v) => format!("for {}", v.iter().map(|d| crate::ui::label(members, d)).collect::<Vec<_>>().join(", ")),
+    }
 }
 
 #[cfg(test)]
@@ -1093,17 +1129,5 @@ mod tests {
         let f: ControlFile = serde_json::from_str(r#"{"port":1234,"token":"t"}"#).unwrap();
         assert_eq!(f.port, 1234);
         assert!(!f.service);
-    }
-}
-
-/// Who may use a service, for people: "for everyone", "for nobody",
-/// "for Laptop, Phone", or "for chosen devices, none yet".
-fn service_rule_text(rule: &noscat_client::ServiceAccess, members: &[noscat_client::Member]) -> String {
-    use noscat_client::ServiceAccess;
-    match rule {
-        ServiceAccess::Everyone => "for everyone the services rules allow".into(),
-        ServiceAccess::Nobody => "for nobody".into(),
-        ServiceAccess::Chosen(v) if v.is_empty() => "for chosen devices, none yet (`noscat expose allow`)".into(),
-        ServiceAccess::Chosen(v) => format!("for {}", v.iter().map(|d| crate::ui::label(members, d)).collect::<Vec<_>>().join(", ")),
     }
 }

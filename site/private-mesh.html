@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Private mesh guide, Noscat</title>
-<meta name="description" content="Set up a Noscat mesh that runs entirely on infrastructure you control: your own relay, your own STUN server, and your devices.">
+<meta name="description" content="Set up a Noscat mesh of your own: your devices, and one small server they can always reach. No domain name, no certificate, no one else's servers.">
 <link rel="stylesheet" href="site.css">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="canonical" href="https://nos.cat/private-mesh.html">
@@ -15,7 +15,7 @@
 <meta property="og:locale" content="en_US">
 <meta property="og:url" content="https://nos.cat/private-mesh.html">
 <meta property="og:title" content="Private mesh guide, Noscat">
-<meta property="og:description" content="Set up a Noscat mesh that runs entirely on infrastructure you control: your own relay, your own STUN server, and your devices.">
+<meta property="og:description" content="Set up a Noscat mesh of your own: your devices, and one small server they can always reach. No domain name, no certificate, no one else's servers.">
 <meta property="og:image" content="https://nos.cat/og.png">
 <meta property="og:image:secure_url" content="https://nos.cat/og.png">
 <meta property="og:image:type" content="image/png">
@@ -24,7 +24,7 @@
 <meta property="og:image:alt" content="The Noscat logo, a cat's face inside a ring of connected devices, beside the words: Noscat. Your devices in one private mesh. End-to-end encrypted, no accounts, no root.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Private mesh guide, Noscat">
-<meta name="twitter:description" content="Set up a Noscat mesh that runs entirely on infrastructure you control: your own relay, your own STUN server, and your devices.">
+<meta name="twitter:description" content="Set up a Noscat mesh of your own: your devices, and one small server they can always reach. No domain name, no certificate, no one else's servers.">
 <meta name="twitter:image" content="https://nos.cat/og.png">
 <meta name="twitter:image:alt" content="The Noscat logo, a cat's face inside a ring of connected devices, beside the words: Noscat. Your devices in one private mesh. End-to-end encrypted, no accounts, no root.">
 </head>
@@ -47,16 +47,12 @@
   <div class="wrap">
     <div class="hero-copy">
       <h1>Set up a private mesh</h1>
-      <p class="lede">From nothing to a Noscat mesh that runs entirely on infrastructure you control: your own relay, your own STUN server and your devices. No company or account is involved, and no third-party server learns which devices are in your mesh or where they are.</p>
-      <p class="lede">The <a href="#simple" style="color: var(--accent)">simple setup</a> takes 30 to 45 minutes: seven steps of commands to copy on a small server, with a check after each; no programming is needed. <a href="#advanced" style="color: var(--accent)">Advanced</a> explains each setting and covers the other ways to run it: ARM, building from source, Docker, nginx, a second server, moving an existing mesh, and locking the server down.</p>
+      <p class="lede">Every Noscat mesh is private: its devices are its own relays, and no company, account or other server is involved. This guide adds the one thing that makes a mesh work everywhere, all the time: a small server of yours that the other devices can always reach.</p>
+      <p class="lede">The <a href="#simple" style="color: var(--accent)">simple setup</a> is four steps of commands to copy, with a check after each; no domain name and no programming is needed. <a href="#advanced" style="color: var(--accent)">Advanced</a> covers a computer at home instead of a server, a second server, and updating a mesh from before 0.11.0.</p>
     </div>
     <form class="yours" id="yours" autocomplete="off" onsubmit="return false">
       <h2>Your server</h2>
-      <p>Enter these and the commands on this page will use them. What you type stays in your browser.</p>
-      <div class="field">
-        <label for="in-domain">Relay domain</label>
-        <input id="in-domain" type="text" inputmode="url" placeholder="relay.example.com" spellcheck="false">
-      </div>
+      <p>Enter its address and the commands on this page will use it. What you type stays in your browser.</p>
       <div class="field">
         <label for="in-ip">Server's public IPv4 address</label>
         <input id="in-ip" type="text" inputmode="decimal" placeholder="203.0.113.10" spellcheck="false">
@@ -71,7 +67,7 @@
       <h2>One small server and your devices</h2>
     </div>
     <div class="planes">
-      <div class="diagram"><svg viewBox="0 0 720 400" role="img" aria-label="Your own server at the top runs the relay, STUN and a reachable Noscat device. Four devices below talk to it and to each other. Public relays and public STUN servers off to the sides are never contacted.">
+      <div class="diagram"><svg viewBox="0 0 720 400" role="img" aria-label="Your own server at the top runs Noscat, reachable from the internet. Four devices below talk to it and to each other. Public relays and public STUN servers off to the sides are never contacted.">
             <g>
               <rect x="20" y="30" width="170" height="60" rx="10" fill="none" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 5"/>
               <text x="105" y="57" text-anchor="middle" class="ghost">public relays</text>
@@ -82,8 +78,8 @@
             </g>
             <rect x="225" y="10" width="270" height="122" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
             <text x="360" y="34" text-anchor="middle">your server (a small VPS)</text>
-            <text x="360" y="56" text-anchor="middle" class="sub">noscat-relay: members only</text>
-            <text x="360" y="75" text-anchor="middle" class="sub">STUN on UDP 3478</text>
+            <text x="360" y="56" text-anchor="middle" class="sub">Noscat, --reachable</text>
+            <text x="360" y="75" text-anchor="middle" class="sub">one open port: UDP 41641</text>
             <g stroke="var(--accent-2)" stroke-width="1.5" stroke-dasharray="4 6" fill="none" stroke-opacity="0.85">
               <path d="M110 250 L250 132"/><path d="M280 320 L300 132"/><path d="M460 320 L420 132"/><path d="M630 250 L470 132"/>
             </g>
@@ -92,7 +88,6 @@
               <path class="data-line" d="M110 250 L280 320"/><path class="data-line" d="M280 320 L460 320"/><path class="data-line" d="M460 320 L630 250"/>
             </g>
             <circle cx="360" cy="132" r="17" fill="var(--accent)"/>
-            <text x="360" y="94" text-anchor="middle" class="sub">Noscat, --reachable</text>
             <g>
               <circle cx="110" cy="250" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
               <text x="110" y="288" text-anchor="middle">laptop</text><text x="110" y="306" text-anchor="middle" class="sub">café Wi-Fi</text>
@@ -108,18 +103,18 @@
       <div class="legend">
         <div>
           <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="4 5"/></svg>
-          <h3>The relay</h3>
-          <p>noscat-relay passes the mesh's control messages between devices: who is a member, invitations, "I'm online here" notes. Every one is encrypted, and it serves only your mesh's devices.</p>
+          <h3>Every device is a relay</h3>
+          <p>Control messages (who is a member, invitations, "I'm online here" notes) pass between your devices, each of which keeps them for the others. Every one is encrypted, and only members can ask for them.</p>
         </div>
         <div>
           <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg>
-          <h3>The server's Noscat device</h3>
-          <p>An ordinary member that is reachable from the internet, so devices behind home routers and on mobile networks connect through it when they cannot connect directly.</p>
+          <h3>The server is a member</h3>
+          <p>It runs the same Noscat as your laptop. Being reachable and always on, it connects devices behind home routers and on mobile networks when they cannot connect directly.</p>
         </div>
         <div>
           <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><circle cx="17" cy="5" r="4" fill="none" stroke="var(--accent-2)" stroke-width="2"/></svg>
           <h3>STUN</h3>
-          <p>Built into the relay. It tells your devices their public addresses so they can connect directly where possible, without asking Google or any other third party.</p>
+          <p>Built into Noscat. The server tells your devices their public addresses so they can connect directly where possible, without asking Google or any other third party.</p>
         </div>
       </div>
     </div>
@@ -133,9 +128,9 @@
       <h2>Private, decentralized and trustless</h2>
     </div>
     <div class="trio">
-      <div><h3>Private</h3><p>Membership, invitations and presence go only through your relay. Files, chat, forwards and terminals go device to device, end-to-end encrypted. Your devices never contact public Nostr relays or public STUN servers.</p></div>
+      <div><h3>Private</h3><p>Membership, invitations and presence go only between your devices. So do files, chat, forwards and terminals, all end-to-end encrypted. Your devices contact no public Nostr relays and no public STUN servers.</p></div>
       <div><h3>Decentralized</h3><p>There is no coordinator and no owner. Every member can invite and remove devices, and every member checks the group's state for itself (it is an MLS group, the IETF standard for group encryption). The server is just one member.</p></div>
-      <div><h3>Trustless</h3><p>Each device makes its own key; there is no account to take over and no password to leak. The relay stores only encrypted messages it cannot read, and traffic the server passes between two devices is encrypted between those two devices.</p></div>
+      <div><h3>Trustless</h3><p>Each device makes its own key; there is no account to take over and no password to leak. Traffic the server passes between two devices is encrypted between those two devices.</p></div>
     </div>
     <p class="more">Some things it cannot hide (your hosting provider sees the server's traffic, for one); they are listed under <a href="#hide" style="color: var(--accent)">What this does not hide</a>.</p>
   </div>
@@ -151,29 +146,23 @@
       <div class="toc-group" data-panel="p-simple">
       <span class="toc-label">Simple setup</span>
       <a href="#need">What you need</a>
-      <a href="#s1">1. Domain and ports</a>
-      <a href="#s2">2. Install Noscat</a>
-      <a href="#s3">3. Install the relay</a>
-      <a href="#s4">4. HTTPS</a>
-      <a href="#s5">5. Create the mesh</a>
-      <a href="#s6">6. Join your devices</a>
-      <a href="#s7">7. Check it works</a>
+      <a href="#s1">1. Port and install</a>
+      <a href="#s2">2. Create the mesh</a>
+      <a href="#s3">3. Join your devices</a>
+      <a href="#s4">4. Check it works</a>
       <a href="#daily">Day to day</a>
-      <a href="#trouble">Troubleshooting</a>
+      <a href="#trouble">If something is not working</a>
       </div>
       <div class="toc-group" data-panel="p-advanced">
       <span class="toc-label">Advanced</span>
-      <a href="#settings">The settings, explained</a>
-      <a href="#arm">An ARM server</a>
-      <a href="#source">Building from source</a>
-      <a href="#docker">The relay in Docker</a>
-      <a href="#nginx">nginx instead of Caddy</a>
+      <a href="#home">A computer at home instead of a server</a>
       <a href="#second">A second server</a>
-      <a href="#move">Moving an existing mesh</a>
+      <a href="#move">A mesh from before 0.11.0</a>
       <a href="#lockdown">Locking the server down</a>
       <a href="#hide">What this does not hide</a>
       <a href="#replace">Replacing a lost server</a>
-      <a href="#no-domain">Without a domain</a>
+      <a href="#source">Building from source</a>
+      <a href="#how">How it works</a>
       </div>
     </aside>
 
@@ -181,138 +170,74 @@
       <div class="steps" role="tabpanel" id="p-simple" aria-labelledby="tab-simple">
       <div class="part" id="simple">
         <h2>Simple setup</h2>
-        <p>Seven steps, each ending with a check. Every command in steps 1 to 5 runs <strong>on the server</strong>, over SSH, as your normal user (not root); <code>sudo</code> is used only where needed.</p>
+        <p>Four steps, each ending with a check. Steps 1 and 2 run <strong>on the server</strong>, over SSH, as your normal user (not root); <code>sudo</code> is used only where needed.</p>
       </div>
 
       <div class="step" id="need">
         <h2>What you need</h2>
         <div class="prose">
           <ul>
-            <li><strong>A server</strong> with a public IPv4 address: any small VPS (1 CPU and 1 GB of RAM is plenty) running Debian 12 or 13, or Ubuntu 24.04, with SSH access and <code>sudo</code>.</li>
-            <li><strong>A domain name</strong> (or a subdomain of one you own) that you can point at the server, for example <code>relay.example.com</code>.</li>
-            <li><strong>Your devices</strong>: Linux, macOS or Windows computers, Raspberry Pis, and Android phones.</li>
+            <li><strong>A server</strong> with a public IPv4 address: any small VPS (1 CPU, 1 GB of RAM is plenty) running Debian 12 or 13, or Ubuntu 24.04, on x86_64 or ARM. You need SSH access and <code>sudo</code>.</li>
+            <li><strong>Your devices</strong>: Linux, macOS or Windows computers, Raspberry Pis, and Android phones, all on Noscat 0.11.0 or newer.</li>
           </ul>
         </div>
+        <div class="prose"><p>Throughout this guide, replace <code>203.0.113.10</code> with your server's public IPv4 address. Steps 1 and 2 run <strong>on the server</strong>, over SSH, as your normal user (not root). <code>sudo</code> is used only where needed.</p></div>
       </div>
 
       <div class="step" id="s1">
-        <div class="step-head"><span class="step-num">1</span><h2>Point your domain at the server, and open its ports</h2></div>
-        <div class="prose"><p>At your domain registrar or DNS provider, add an <strong>A record</strong> from <code>relay.example.com</code> to <code>203.0.113.10</code>. Then open the server's ports, with <code>ufw</code> (on Debian, <code>sudo apt install ufw</code> first):</p></div>
+        <div class="step-head"><span class="step-num">1</span><h2>Open the port and install Noscat on the server</h2></div>
+        <div class="prose"><p>Open one port, with <code>ufw</code> (on Debian, <code>sudo apt install ufw</code> first):</p></div>
         <div class="snippet"><pre>sudo ufw allow OpenSSH
-sudo ufw allow 80,443/tcp      # HTTPS for the relay
 sudo ufw allow 41641/udp       # Noscat: devices connect to the server here
-sudo ufw allow 3478/udp        # STUN: devices learn their public address here
 sudo ufw enable</pre><button type="button">copy</button></div>
-        <div class="prose"><p>If your provider has a firewall in its web dashboard, open the same ports there too.</p></div>
-        <div class="callout"><strong>Check:</strong> <code>ping -c 1 relay.example.com</code> from any computer shows <code>203.0.113.10</code>. A new record can take a few minutes to apply.</div>
+        <div class="prose"><p>If your provider has a firewall in its web dashboard, open the same port there too. Then install Noscat:</p></div>
+        <div class="snippet"><pre>curl -fsSL https://raw.githubusercontent.com/Letdown2491/noscat/main/packaging/install.sh | sh
+noscat name server      # optional: the name your devices show (the hostname otherwise)</pre><button type="button">copy</button></div>
+        <div class="callout"><strong>Check:</strong> <code>noscat --version</code> prints 0.11.0 or newer. If <code>noscat</code> is not found, log out and back in.</div>
       </div>
 
       <div class="step" id="s2">
-        <div class="step-head"><span class="step-num">2</span><h2>Install Noscat on the server</h2></div>
-        <div class="snippet"><pre>curl -fsSL https://raw.githubusercontent.com/Letdown2491/noscat/main/packaging/install.sh | sh
-noscat name server      # optional: the name your devices show (the hostname otherwise)</pre><button type="button">copy</button></div>
-        <div class="callout"><strong>Check:</strong> <code>noscat --version</code> prints a version. If <code>noscat</code> is not found, log out and back in.</div>
+        <div class="step-head"><span class="step-num">2</span><h2>Create the mesh</h2></div>
+        <div class="prose"><p>Start Noscat as a service, telling it the address it is reachable at, and create the mesh (call it whatever you like; <code>home</code> here):</p></div>
+        <div class="snippet"><pre>noscat --reachable 203.0.113.10:41641 service install
+noscat mesh create home</pre><button type="button">copy</button></div>
+        <div class="callout"><strong>Check:</strong> <code>noscat mesh relays</code> says <code>relays: built in</code>.</div>
       </div>
 
       <div class="step" id="s3">
-        <div class="step-head"><span class="step-num">3</span><h2>Install the relay</h2></div>
-        <div class="prose"><p>On x86_64 servers (on ARM, see <a href="#arm" style="color: var(--accent)">An ARM server</a>):</p></div>
-        <div class="snippet"><pre>mkdir -p ~/noscat-relay &amp;&amp; cd ~/noscat-relay
-curl -fsSL -o noscat-relay https://github.com/Letdown2491/noscat-relay/releases/latest/download/noscat-relay-linux-amd64
-chmod +x noscat-relay
-curl -fsSLO https://raw.githubusercontent.com/Letdown2491/noscat-relay/main/noscat-relay.service
-curl -fsSL -o .env https://raw.githubusercontent.com/Letdown2491/noscat-relay/main/.env.example</pre><button type="button">copy</button></div>
-        <div class="prose"><p>Open <code>.env</code> (<code>nano .env</code>) and set these three lines; leave the rest as it is. Save with Ctrl+O, Enter, Ctrl+X.</p></div>
-        <div class="snippet"><pre>RELAY_URL="wss://relay.example.com"
-MEMBERS_COMMAND="$HOME/.local/bin/noscat mesh members"
-STUN_ADDR=":3478"</pre><button type="button">copy</button></div>
-        <div class="prose"><p><code>RELAY_URL</code> must be exactly your domain with <code>wss://</code> in front (what each line does: <a href="#settings" style="color: var(--accent)">The settings, explained</a>). Then start the relay as a service that runs at boot:</p></div>
-        <div class="snippet"><pre>mkdir -p ~/.config/systemd/user
-cp noscat-relay.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now noscat-relay
-sudo loginctl enable-linger "$USER"     # keep your services running when you log out</pre><button type="button">copy</button></div>
-        <div class="callout"><strong>Check:</strong> <code>journalctl --user -u noscat-relay -n 20</code> shows <code>listening on 127.0.0.1:3340 for wss://relay.example.com</code> and <code>STUN on udp [::]:3478</code>. <code>members: the source listed nobody</code> is expected: there is no mesh yet.</div>
+        <div class="step-head"><span class="step-num">3</span><h2>Join your devices</h2></div>
+        <div class="prose"><p>Every new device joins the same way: it reads the server's <strong>pairing code</strong>, asks to join, and you approve it on the server. Show the code:</p></div>
+        <div class="snippet"><pre>noscat mesh qr</pre><button type="button">copy</button></div>
+        <div class="prose"><p>It prints a QR code and a line that starts with <code>noscat:npub1</code>. Always use the whole line: it says where the mesh is.</p></div>
+        <div class="prose">
+          <ul>
+            <li><strong>Android phone</strong>: install the APK from the <a href="https://github.com/Letdown2491/noscat-android/releases" style="color: var(--accent)">Android releases</a>, open it, tap <strong>Scan pairing code</strong> and scan the QR in your SSH terminal (make the window big enough to show it whole), or paste the line.</li>
+            <li><strong>Desktop app</strong>: install it from the <a href="https://github.com/Letdown2491/noscat-desktop/releases" style="color: var(--accent)">desktop releases</a>, open it, paste the whole line into the join screen and press <strong>Request to join</strong>.</li>
+            <li><strong>Command line</strong> (any computer or Raspberry Pi): install Noscat (<a href="./#install" style="color: var(--accent)"><code>INSTALL.md</code></a> has every platform), then join, keeping the single quotes. After it is approved, <code>noscat service install</code> keeps it running in the background.</li>
+          </ul>
+        </div>
+        <div class="snippet"><pre>noscat mesh join 'noscat:npub1...'</pre><button type="button">copy</button></div>
+        <div class="prose"><p><strong>Approve each device</strong> on the server while it waits:</p></div>
+        <div class="snippet"><pre>noscat mesh requests</pre><button type="button">copy</button></div>
+        <div class="prose"><p>It lists the devices that asked to join, each with a short code such as <code>QQG6-HG29</code>, and asks <code>y/n</code> for each. The new device shows a code too. <strong>Answer <code>y</code> only if the two codes are the same</strong>: that proves the request comes from the device in front of you. Once one app device is in, you can approve the rest from its <strong>Devices</strong> tab instead (any member can approve, and any member's pairing code works).</p></div>
       </div>
 
       <div class="step" id="s4">
-        <div class="step-head"><span class="step-num">4</span><h2>Put HTTPS in front of the relay</h2></div>
-        <div class="prose"><p>Caddy gets a free certificate for your domain and renews it by itself. Install it, replace the contents of <code>/etc/caddy/Caddyfile</code> with these three lines (<code>sudo nano /etc/caddy/Caddyfile</code>), then reload it:</p></div>
-        <div class="snippet"><pre>sudo apt install caddy</pre><button type="button">copy</button></div>
-        <div class="snippet"><pre>relay.example.com {
-    reverse_proxy localhost:3340
-}</pre><button type="button">copy</button></div>
-        <div class="snippet"><pre>sudo systemctl reload caddy</pre><button type="button">copy</button></div>
-        <div class="callout"><strong>Check:</strong> <code>curl -s -H 'Accept: application/nostr+json' https://relay.example.com</code> prints a short description of the relay, with the name "noscat relay". If it fails, wait a minute while the certificate is issued.</div>
-      </div>
-
-      <div class="step" id="s5">
-        <div class="step-head"><span class="step-num">5</span><h2>Create the mesh on the server</h2></div>
-        <div class="prose"><p>Start the server's Noscat device as a service, using only your relay and telling the mesh it is reachable at its public address. Then create the mesh (call it whatever you like; <code>home</code> here), make it private, and give it your STUN server:</p></div>
-        <div class="snippet"><pre>noscat --relay wss://relay.example.com --reachable 203.0.113.10:41641 service install
-noscat mesh create home
-noscat mesh private
-noscat mesh stun add 203.0.113.10:3478</pre><button type="button">copy</button></div>
-        <div class="callout"><strong>Check:</strong> <code>noscat mesh relays</code> says the mesh is <strong>private</strong> and lists only <code>wss://relay.example.com</code>. Within a minute the relay's log shows <code>members: 1 (was 0)</code>: the server is in.</div>
-      </div>
-
-      <div class="step" id="s6">
-        <div class="step-head"><span class="step-num">6</span><h2>Join your devices</h2></div>
-        <div class="prose"><p>Every new device joins the same way: it reads the server's <strong>pairing code</strong>, asks to join, and you approve it on the server. Show the code:</p></div>
-        <div class="snippet"><pre>noscat mesh qr</pre><button type="button">copy</button></div>
-        <div class="prose"><p>It prints a QR code and a line like <code>noscat:npub1...?relay=wss%3A%2F%2Frelay.example.com</code>. Always use the whole line: the <code>?relay=</code> part keeps the new device off public relays from its very first message.</p></div>
-        <div class="sub-steps">
-          <div>
-            <h3>A phone (Android)</h3>
-            <ol>
-              <li>Install the APK from the <a href="https://github.com/Letdown2491/noscat-android/releases" style="color: var(--accent)">Android releases</a> and open it.</li>
-              <li>Tap <strong>Scan pairing code</strong> and scan the QR in your SSH terminal, or paste the <code>noscat:</code> line.</li>
-              <li>Approve it on the server (below).</li>
-            </ol>
-          </div>
-          <div>
-            <h3>A desktop computer (the app)</h3>
-            <ol>
-              <li>Install Noscat for desktop from its <a href="https://github.com/Letdown2491/noscat-desktop/releases" style="color: var(--accent)">releases</a> and open it.</li>
-              <li>Paste the whole <code>noscat:</code> line into the join screen and press <strong>Request to join</strong>.</li>
-              <li>Approve it on the server (below).</li>
-            </ol>
-          </div>
-          <div>
-            <h3>Any computer or Pi (command line)</h3>
-            <ol>
-              <li><a href="./#install" style="color: var(--accent)">Install Noscat</a>, then run the join below, keeping the single quotes.</li>
-              <li>Approve it on the server (below).</li>
-              <li><code>noscat service install</code> keeps it running; no <code>--relay</code> needed.</li>
-            </ol>
-          </div>
-        </div>
-        <div class="snippet"><pre>noscat mesh join 'noscat:npub1...?relay=wss%3A%2F%2Frelay.example.com'</pre><button type="button">copy</button></div>
-        <div class="prose"><h3>Approve each device on the server</h3><p>While the new device waits:</p></div>
-        <div class="snippet"><pre>noscat mesh requests</pre><button type="button">copy</button></div>
-        <div class="callout">It lists the devices that asked to join and asks <code>y/n</code> for each. <strong>Check the npub</strong> against the one the new device shows on its screen before answering <code>y</code>: the name is the device's own claim, the npub is its identity. Once one app device is in, you can approve the rest from its <strong>Devices</strong> tab instead (any member can approve, and any member's pairing code works).</div>
-      </div>
-
-      <div class="step" id="s7">
-        <div class="step-head"><span class="step-num">7</span><h2>Check it works</h2></div>
+        <div class="step-head"><span class="step-num">4</span><h2>Check it works</h2></div>
         <div class="snippet"><pre>noscat mesh members</pre><button type="button">copy</button></div>
-        <div class="prose"><p>Every device should be listed as <strong>online</strong> and <strong>connected</strong>; in the apps, the ring around the Noscat logo turns green. Try it: send a chat message or a file from your phone to your laptop. It goes device to device, or through your server, encrypted, when the two cannot reach each other directly.</p></div>
+        <div class="prose"><p>Every device should be listed as <strong>online</strong> and <strong>connected</strong>; in the apps, the ring around the Noscat logo turns green. Try it: send a chat message or a file from your phone to your laptop. It goes device to device (or through your server, encrypted, when the two cannot reach each other directly).</p></div>
       </div>
 
       <div class="step" id="daily">
         <h2>Day to day</h2>
         <div class="prose">
           <ul>
-            <li><strong>Adding a device</strong>: step 6 again, with any member's pairing code (in the apps: <strong>Invite a device</strong>).</li>
-            <li><strong>Removing a lost or sold device</strong>: <code>noscat mesh remove &lt;its npub&gt;</code> on any member with the command line; <code>noscat mesh members</code> lists the npubs. Its key no longer opens anything in the mesh, and the relay refuses it within a minute. (The apps cannot remove other devices yet; a phone or computer leaving on its own uses <strong>Forget mesh</strong> in its Settings.)</li>
-            <li><strong>Terminals and access</strong>: each device decides what the others may do to it. The server has no app to ask you, so it refuses terminals until you allow a device: <code>noscat allow laptop control</code>.</li>
-            <li><strong>Updating</strong>: rerun the install line from step 2 and <code>noscat service install</code> with the same options as in step 5. For the relay: read its <a href="https://github.com/Letdown2491/noscat-relay/blob/main/CHANGELOG.md">changelog</a>, then run the lines below (a running program cannot be downloaded over, so the new one replaces it). The two can restart in either order. The apps update like any app.</li>
+            <li><strong>Adding a device</strong>: step 3 again, with any member's pairing code (in the apps: <strong>Invite a device</strong>).</li>
+            <li><strong>Removing a lost or sold device</strong>: on the server (or any member with the command line), <code>noscat mesh remove &lt;its npub&gt;</code>; <code>noscat mesh members</code> lists the npubs. Its key no longer opens anything in the mesh, and every member refuses it as soon as it hears of the removal. (The apps cannot remove other devices yet; a phone or computer leaving on its own uses <strong>Forget mesh</strong> in its Settings.)</li>
+            <li><strong>Terminals and access</strong>: each device decides what the others may do to it (send files and messages, use its forwarded services, open a terminal). The server has no app to ask you, so it refuses terminals until you allow a device: <code>noscat allow laptop control</code>. See the README's "Who may do what".</li>
+            <li><strong>Updating</strong>: on the server, run the install line from step 1 again and <code>noscat service install</code> with the same options as in step 2. The apps update like any app.</li>
           </ul>
         </div>
-        <div class="snippet"><pre>cd ~/noscat-relay
-curl -fsSL -o noscat-relay.new https://github.com/Letdown2491/noscat-relay/releases/latest/download/noscat-relay-linux-amd64
-chmod +x noscat-relay.new &amp;&amp; mv noscat-relay.new noscat-relay
-systemctl --user restart noscat-relay</pre><button type="button">copy</button></div>
       </div>
 
       <div class="step" id="trouble">
@@ -320,16 +245,14 @@ systemctl --user restart noscat-relay</pre><button type="button">copy</button></
         <div class="tablebox"><table>
           <thead><tr><th>What you see</th><th>Likely cause and fix</th></tr></thead>
           <tbody>
-            <tr><td>A device stays "online" but never "connected"</td><td>UDP 41641 is blocked on the server (step 1, including the provider's firewall), or the address in <code>--reachable</code> is wrong.</td></tr>
-            <tr><td>Nothing ever connects (the apps stay amber), though <code>curl</code> works</td><td><code>RELAY_URL</code> in <code>.env</code> does not match the domain exactly (<code>wss://</code>, no trailing slash), so every login is refused. Fix it and restart the relay.</td></tr>
-            <tr><td><code>curl https://relay.example.com</code> fails</td><td>The A record is not there yet, or TCP 80 or 443 is closed (Caddy needs both). <code>sudo journalctl -u caddy -n 50</code> says which.</td></tr>
-            <tr><td>A joining device waits forever</td><td>The request went to a member nobody is approving: run <code>noscat mesh requests</code> on the device whose code you used. Or the code was cut short: use the whole <code>noscat:</code> line.</td></tr>
-            <tr><td>Devices take a long time to connect directly</td><td>UDP 3478 is closed, so STUN does not answer; devices still connect, through the server. Open the port and restart the apps.</td></tr>
+            <tr><td>A device never gets past joining, or stays "online" but never "connected"</td><td>UDP 41641 is blocked on the server (step 1, including the provider's firewall), or the address in <code>--reachable</code> is wrong.</td></tr>
+            <tr><td>A joining device waits forever</td><td>Nobody is approving it: run <code>noscat mesh requests</code> on the device whose code you used. Or the code was cut short: use the whole <code>noscat:</code> line, in single quotes.</td></tr>
+            <tr><td>The two codes differ</td><td>The request is from another device. Answer <code>n</code>, show the pairing code again and scan it once more.</td></tr>
+            <tr><td>The app says to update first</td><td>The device or the mesh runs a Noscat older than 0.11.0. Update it, then join again.</td></tr>
           </tbody>
         </table></div>
-        <div class="snippet"><pre>journalctl --user -u noscat -f           # the server's Noscat device
-journalctl --user -u noscat-relay -f     # the relay</pre><button type="button">copy</button></div>
-        <p class="more">Next, if you need it: <a href="#advanced">Advanced</a>.</p>
+        <div class="prose"><p>Logs:</p></div>
+        <div class="snippet"><pre>journalctl --user -u noscat -f</pre><button type="button">copy</button></div>
       </div>
       </div>
 
@@ -339,134 +262,77 @@ journalctl --user -u noscat-relay -f     # the relay</pre><button type="button">
         <p>Nothing here is needed for the simple setup. Each section stands on its own.</p>
       </div>
 
-      <div class="step" id="settings">
-        <h2>The settings, explained</h2>
-        <div class="prose">
-          <ul>
-            <li><strong><code>RELAY_URL</code></strong> is the address devices use, and it must match exactly (<code>wss://</code>, your domain, no trailing slash): devices log in to the relay with their device key, and each login names the relay it is for, so a login for any other address is refused.</li>
-            <li><strong><code>MEMBERS_COMMAND</code></strong> is how the relay learns who may use it. It runs the command every minute (<code>MEMBERS_REFRESH_SECONDS</code>) and takes the first word of each line as a member's key, which is the npub in <code>noscat mesh members</code> output. A failed or empty answer keeps the previous list, and the last list is saved (<code>members.cache</code>), so the relay and the server's Noscat can restart in either order.</li>
-            <li><strong><code>STUN_ADDR</code></strong> turns on the relay's STUN server. Caddy proxies TCP only, so the UDP port is opened on the server itself.</li>
-            <li><strong><code>--reachable 203.0.113.10:41641</code></strong> tells the mesh where to find the server. Every mesh needs at least one member the others can reach; it carries traffic between two devices that cannot connect directly, without being able to read it.</li>
-            <li><strong><code>mesh private</code></strong> makes every device use only the mesh's relays, log in to them, and stop using public ones. It is stored in the mesh itself, so devices that join later follow it too.</li>
-            <li><strong>The <code>?relay=</code> part of a pairing code</strong> names the mesh's relays, so a new device's join request goes there and nowhere else.</li>
-          </ul>
-          <p class="muted">The relay's other settings (retention, rate limits, message sizes) are in its <code>.env</code> with their defaults, and in the <a href="https://github.com/Letdown2491/noscat-relay#configuration">relay's README</a>.</p>
-        </div>
-      </div>
-
-      <div class="step" id="arm">
-        <h2>An ARM server</h2>
-        <div class="prose"><p>In step 3, and when updating, download <code>noscat-relay-linux-arm64</code> instead of <code>noscat-relay-linux-amd64</code>. Everything else is the same: the install line in step 2 picks the right Noscat by itself.</p></div>
-      </div>
-
-      <div class="step" id="source">
-        <h2>Building from source</h2>
-        <div class="prose">
-          <p>Every release ships prebuilt binaries with <code>SHA256SUMS</code>, but you can build both yourself.</p>
-          <p><strong>Noscat</strong>, with a Rust toolchain: <code>cargo install --locked noscat</code> (other ways on the <a href="./#install">install page</a>). It installs to <code>~/.cargo/bin</code>, so use that path in <code>MEMBERS_COMMAND</code>.</p>
-          <p><strong>The relay</strong>, with Rust 1.89 or later and a C compiler, then carry on from "Open <code>.env</code>" in step 3:</p>
-        </div>
-        <div class="snippet"><pre>git clone https://github.com/Letdown2491/noscat-relay ~/noscat-relay
-cd ~/noscat-relay
-cargo build --release --locked &amp;&amp; cp target/release/noscat-relay .
-cp .env.example .env</pre><button type="button">copy</button></div>
-      </div>
-
-      <div class="step" id="docker">
-        <h2>The relay in Docker</h2>
-        <div class="prose">
-          <p>The relay's repository has a <code>Dockerfile</code> and a <code>docker-compose.yml</code>. Two things differ from the simple setup.</p>
-          <p><strong>The member list comes from a file.</strong> A container cannot run the host's <code>noscat</code>, so the host writes the list and the container reads it. Put the file in its own folder and mount the folder, not the file: the list is replaced by renaming a new file over it, and a mount of the single file would keep showing the old one. Make the folder, then add the line below with <code>crontab -e</code>:</p>
-        </div>
-        <div class="snippet"><pre>mkdir -p ~/noscat-relay/members</pre><button type="button">copy</button></div>
-        <div class="snippet"><pre>* * * * * $HOME/.local/bin/noscat mesh members &gt; $HOME/noscat-relay/members/new &amp;&amp; mv $HOME/noscat-relay/members/new $HOME/noscat-relay/members/members.txt</pre><button type="button">copy</button></div>
-        <div class="prose">
-          <p>In <code>docker-compose.yml</code>, add <code>- ./members:/app/members:ro</code> under <code>volumes</code>, and in <code>.env</code> set <code>MEMBERS_FILE="/app/members/members.txt"</code> in place of <code>MEMBERS_COMMAND</code>.</p>
-          <p><strong>STUN needs its port published.</strong> Set <code>STUN_ADDR=":3478"</code> in <code>.env</code> and uncomment the <code>3478:3478/udp</code> line in <code>docker-compose.yml</code>.</p>
-          <p>Then <code>docker compose up -d</code>. Caddy on the host stays as in step 4.</p>
-        </div>
-        <div class="callout">The compose file publishes the relay on <code>127.0.0.1</code> only and trusts the private address ranges as proxies (<code>TRUSTED_PROXIES</code>), which is safe only while that port stays on loopback.</div>
-      </div>
-
-      <div class="step" id="nginx">
-        <h2>nginx instead of Caddy</h2>
-        <div class="prose"><p>Any reverse proxy that passes WebSockets works. With nginx and a certificate from certbot (<code>sudo apt install nginx certbot python3-certbot-nginx</code>, then <code>sudo certbot --nginx -d relay.example.com</code>), the relay's <code>location</code>, in the <code>server</code> block for your domain, is:</p></div>
-        <div class="snippet"><pre>location / {
-    proxy_pass http://127.0.0.1:3340;
-    proxy_http_version 1.1;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_read_timeout 1h;
-}</pre><button type="button">copy</button></div>
-        <div class="prose"><p>The relay takes the last <code>X-Forwarded-For</code> entry from a proxy on the same machine, which is the address nginx adds. A proxy on another machine is believed only when its address is in the relay's <code>TRUSTED_PROXIES</code>; without that, every device would share the proxy's address and its rate limits.</p></div>
+      <div class="step" id="home">
+        <h2>A computer at home instead of a server</h2>
+        <div class="prose"><p>Any computer that stays on will do. On your router, forward UDP port 41641 to it, then run steps 1 and 2 there. If your home's public address changes now and then, leave the address out, and Noscat finds it by itself:</p></div>
+        <div class="snippet"><pre>noscat --reachable service install</pre><button type="button">copy</button></div>
+        <div class="prose"><p>If it is the mesh's only reachable device, it has no other device to ask, so it asks a public STUN server for its address. That server learns your home's address and nothing about the mesh. Devices that were away while the address changed may not find the mesh until they are back on its network, so a second reachable device helps here most.</p></div>
+        <div class="prose"><p>Some providers put many homes behind one address (CGNAT), and then forwarding a port does nothing. <code>noscat mesh members</code> says whether a device on another network has confirmed that yours can be reached.</p></div>
       </div>
 
       <div class="step" id="second">
         <h2>A second server</h2>
-        <div class="prose">
-          <p>One server is one place that can go down. A second, ideally with another provider, gives the mesh a second relay and a second reachable member.</p>
-          <ol>
-            <li>Set it up with steps 1 to 4, with its own domain (<code>relay2.example.com</code>) and address.</li>
-            <li>Join it to the mesh as a command-line device, with a pairing code from any member, approve it, and install the service with its own address.</li>
-            <li>Add its relay and STUN server to the mesh, on either server.</li>
-          </ol>
-        </div>
-        <div class="snippet"><pre>noscat mesh join 'noscat:npub1...?relay=wss%3A%2F%2Frelay.example.com'
-noscat --reachable 198.51.100.20:41641 service install</pre><button type="button">copy</button></div>
-        <div class="snippet"><pre>noscat mesh relays add wss://relay2.example.com
-noscat mesh stun add 198.51.100.20:3478</pre><button type="button">copy</button></div>
-        <div class="prose"><p>Every member moves to the new relay list by itself; each device uses a new STUN list from its next start. Each relay reads the members from its own server's Noscat, so both admit the same devices.</p></div>
+        <div class="prose"><p>One server is one place that can go down. A second one, ideally with another provider, keeps devices connected while the first is off. Set it up with step 1, with its own address, join it with a pairing code from any member, and approve it:</p></div>
+        <div class="snippet"><pre>noscat --reachable 198.51.100.20:41641 service install
+noscat mesh join 'noscat:npub1...'</pre><button type="button">copy</button></div>
+        <div class="prose"><p>That is all: both are relays, both answer STUN, and pairing codes name both.</p></div>
       </div>
 
       <div class="step" id="move">
-        <h2>Moving an existing mesh</h2>
-        <div class="prose"><p>A mesh that already runs on public relays can move onto your relay without anyone rejoining. Set up the server with steps 1 to 4, join it to the mesh as in <a href="#second" style="color: var(--accent)">A second server</a>, and then, on any member:</p></div>
-        <div class="snippet"><pre>noscat mesh relays add wss://relay.example.com
-noscat mesh private
-noscat mesh relays remove wss://relay.snort.social   # and each other public one
-noscat mesh relays                                   # check
-noscat mesh stun add 203.0.113.10:3478</pre><button type="button">copy</button></div>
-        <div class="prose"><p><code>mesh private</code> is announced on the relays in use until then, so devices that are offline pick it up when they come back. More detail is in the <a href="https://github.com/Letdown2491/noscat-relay#moving-a-mesh-onto-it">relay's README</a>.</p></div>
+        <h2>A mesh from before 0.11.0</h2>
+        <div class="prose"><p>Nobody joins again. Update every device, in any order, and the mesh switches to its own devices as relays by itself once the last one is updated and a reachable device is confirmed from another network.</p></div>
+        <div class="prose">
+          <ul>
+            <li><strong>Keep your noscat-relay running until then.</strong> <code>noscat mesh relays</code>, or the Relays page in the apps, says <code>built in</code> when the mesh has switched, and which devices it is waiting for before that.</li>
+            <li><strong>After the switch</strong> the old relays are only a last resort, for a device that has reached no member for a few minutes. Keep your noscat-relay for that if you like. To do without it, run <code>noscat mesh relays remove wss://relay.example.com</code> and stop it. With it go its domain name, certificate and web server, unless you use them for something else.</li>
+            <li><strong>A device that stays on an older version</strong> keeps the whole mesh on the old relays. Update it, or remove it with <code>noscat mesh remove &lt;its npub&gt;</code>.</li>
+          </ul>
+        </div>
+        <div class="prose"><p>Guides for setting up noscat-relay itself are in <a href="https://github.com/Letdown2491/noscat-relay" style="color: var(--accent)">its README</a>.</p></div>
       </div>
 
       <div class="step" id="lockdown">
         <h2>Locking the server down</h2>
+        <div class="prose"><p>The server is a full member of your mesh, so it deserves the same care as your laptop:</p></div>
         <div class="prose">
-          <p>The server is a full member of your mesh, so it deserves the same care as your laptop.</p>
           <ul>
             <li><strong>SSH keys only</strong>: set <code>PasswordAuthentication no</code> in <code>/etc/ssh/sshd_config</code> once your key works, then <code>sudo systemctl reload ssh</code>.</li>
             <li><strong>Security updates by themselves</strong>: <code>sudo apt install unattended-upgrades</code>.</li>
-            <li><strong>Decide what the server accepts.</strong> Members may send it files and use its services by default, and terminals are refused until you allow a device. If the server is only there to keep the mesh running, refuse the rest too (below). <code>noscat allow &lt;member&gt; &lt;group&gt;</code> makes exceptions; the rules stay on the server, and no other member learns them.</li>
+            <li><strong>Decide what the server accepts.</strong> Members may send it files and use its services by default, and terminals are refused until you allow a device. If the server is only there to keep the mesh running, refuse the rest too:</li>
           </ul>
         </div>
         <div class="snippet"><pre>noscat deny everyone send
 noscat deny everyone services</pre><button type="button">copy</button></div>
+        <div class="prose"><p><code>noscat allow &lt;member&gt; &lt;group&gt;</code> makes exceptions; the rules stay on the server, and no other member learns them.</p></div>
       </div>
 
       <div class="step" id="hide">
         <h2>What this does not hide</h2>
-        <ul class="edges">
-          <li>Your hosting provider sees the server's traffic: which IP addresses talk to it, when, and how much. Not what is said.</li>
-          <li>Your relay's domain name is public: anyone can see it exists (HTTPS certificates are published in public logs), and anyone can look it up. Only your devices can use it.</li>
-          <li>The server is a full member. Anyone who takes it over can do what any member can: invite a device, see who is in the mesh, use whatever your other devices allow it. See <a href="#lockdown" style="color: var(--accent)">Locking the server down</a>.</li>
-          <li>The domain brings in a registrar, a DNS provider and a certificate authority. None of them can read or forge your mesh's messages, but whoever controls the domain could redirect it and see which devices log in, and when. Why it is needed for now, and when that ends, is under <a href="#no-domain" style="color: var(--accent)">Without a domain</a>.</li>
-          <li>Installing downloads from GitHub once (Noscat, the relay and the apps). After that, running the mesh needs no outside site at all.</li>
-        </ul>
+        <div class="prose">
+          <ul>
+            <li><strong>Your hosting provider</strong> sees the server's traffic: which IP addresses talk to it, when, and how much. Not what is said.</li>
+            <li><strong>Anyone who scans your server</strong> can find that something answers on UDP 41641. Only your devices can use it.</li>
+            <li><strong>The server is a full member.</strong> Anyone who takes it over can do what any member can: invite a device, remove others, see who is in the mesh, use whatever your other devices allow it. See <a href="#lockdown" style="color: var(--accent)">Locking the server down</a>.</li>
+            <li><strong>Pairing codes</strong> hold the addresses of up to three reachable devices. They let nobody in by themselves, but don't post them in public.</li>
+            <li><strong>Installing</strong> downloads from GitHub once. After that, running the mesh needs no outside site at all.</li>
+          </ul>
+        </div>
       </div>
 
       <div class="step" id="replace">
         <h2>Replacing a lost server</h2>
-        <div class="prose"><p>The server's identity and mesh state are in <code>~/.local/share/noscat</code>. Do not copy them to a new machine: a new server joins as a new device. Set it up with steps 1 to 4, join it to the mesh from any of your other devices (as in <a href="#second" style="color: var(--accent)">A second server</a>), add its relay and STUN server, and remove the old server's npub (<code>noscat mesh remove &lt;npub&gt;</code>) and its relay (<code>noscat mesh relays remove &lt;url&gt;</code>). Your other devices keep their keys and their place in the mesh. With a second server already in place, the mesh keeps running while you do this.</p></div>
+        <div class="prose"><p>The server's identity and mesh state are in <code>~/.local/share/noscat</code>. Do not copy them to a new machine: a new server joins as a new device. Set it up with step 1, then join it with a pairing code from any of your other devices as in <a href="#second" style="color: var(--accent)">A second server</a>, and remove the old server's npub (<code>noscat mesh remove &lt;npub&gt;</code>). Your other devices keep their keys and their place in the mesh.</p></div>
+        <div class="prose"><p>While no server is there, devices on the same network still find each other; those elsewhere connect again once they learn the new server's address. A device that is far away may have to come home for that once, which is the best reason to have <a href="#second" style="color: var(--accent)">a second server</a>.</p></div>
       </div>
 
-      <div class="step" id="no-domain">
-        <h2>Without a domain</h2>
-        <div class="prose">
-          <p>The domain is there so the relay can have an HTTPS certificate, and for now this guide needs it. A plain <code>ws://</code> relay on the server's IP address works, but we no longer suggest it: the connection to the relay is not encrypted.</p>
-        </div>
-        <div class="callout">Messages stay end-to-end encrypted and signed, so nobody on the way can read or forge them, but anyone between your devices and the server (a café's Wi-Fi, an ISP) can see which device keys log in, when, and how much they send, which is the metadata this setup is meant to hide. Someone who can also change that traffic can reuse a device's login to the relay: they still cannot read or forge anything, but they can see the mesh's traffic pass and post junk that slows it down. A later release is planned to remove the need for the domain: devices would reach the relay through the mesh itself, encrypted end to end and checked against the server's npub, with no domain, DNS or certificate, and the relay would no longer face the internet. This guide will switch to that once it is released.</div>
-        <p class="more">How it works: the protocol is in <a href="https://github.com/Letdown2491/noscat/blob/main/docs/nip-noscat.md">the NIP</a>.</p>
+      <div class="step" id="source">
+        <h2>Building from source</h2>
+        <div class="prose"><p>Every release ships prebuilt binaries. To build Noscat yourself, with a Rust toolchain: <code>cargo install --locked noscat</code> (other ways in <a href="./#install" style="color: var(--accent)"><code>INSTALL.md</code></a>). It installs to <code>~/.cargo/bin</code>.</p></div>
+      </div>
+
+      <div class="step" id="how">
+        <h2>How it works</h2>
+        <div class="prose"><p>The README's Relays section, and the protocol in <a href="https://github.com/Letdown2491/noscat/blob/main/docs/nip-noscat.md" style="color: var(--accent)"><code>nip-noscat.md</code></a>.</p></div>
       </div>
       </div>
     </div>

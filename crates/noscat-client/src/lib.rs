@@ -164,13 +164,24 @@ impl Default for ClientConfig {
     }
 }
 
+/// The code to show while the device `joiner` (an npub) joins with the
+/// pairing code `inviter` (what it scanned): the inviting device shows the
+/// same one with its request ([`JoinRequest::code`]). Takes a moment: not
+/// for a UI thread.
+pub fn pairing_code(joiner: &str, inviter: &str) -> Result<String, ClientError> {
+    Ok(noscat_core::pairing_code(&parse_target(joiner)?, &parse_target(inviter)?))
+}
+
 /// A device that asked to join (scanned this device's QR) and is not a
-/// member yet. Its name is its own claim: compare the npub with the
+/// member yet. Its name is its own claim: compare the code with the
 /// joining device's screen before inviting it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JoinRequest {
     pub npub: String,
+    /// `None` with built-in relays: it cannot say before it is let in.
     pub name: Option<String>,
+    /// What the joining device shows ([`pairing_code`]).
+    pub code: String,
     /// Seconds since it asked.
     pub age_secs: u64,
 }
@@ -190,6 +201,9 @@ pub struct Member {
     /// Reachable from the internet, per its latest advert (this device:
     /// per its own config). Every mesh needs one.
     pub reachable: bool,
+    /// It is reachable, and a member on another network got through to it.
+    /// Until then show a reachable device as not confirmed yet.
+    pub reached: bool,
     /// It offers a terminal (per its latest advert; this device: its own
     /// offer). Show the terminal action only for these; the member still
     /// decides per request.
@@ -207,6 +221,37 @@ pub struct Member {
     /// The services its latest advert names (this device: what it
     /// offers). URLs come with [`Client::mesh_services`].
     pub services: Vec<Service>,
+}
+
+/// How a mesh's devices find each other ([`Client::relay_status`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RelayStatus {
+    /// The mesh's devices are its relays: show "Built in".
+    pub built_in: bool,
+    /// Members (npubs) that have not said they run a relay themselves: they
+    /// need an update, or were not online since theirs. Empty once switched.
+    pub waiting_for: Vec<String>,
+    /// Some reachable member was reached from another network. A mesh does
+    /// not switch before that.
+    pub reached: bool,
+    /// Relays outside the mesh. With built-in ones, the last resort.
+    pub outside: Vec<String>,
+    /// The last resort is in use: no member answers.
+    pub last_resort: bool,
+}
+
+/// Where this device is ([`Client::own_address`]), to help someone make it
+/// reachable.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OwnAddress {
+    /// Its address on the internet, when anyone could tell.
+    pub public: Option<std::net::IpAddr>,
+    /// It holds that address itself: making it reachable takes no router
+    /// settings (a firewall on it may still need an opening).
+    pub direct: bool,
+    /// Its address on the home network: what the router's port forward
+    /// (UDP, [`DEFAULT_LISTEN_PORT`]) must point to.
+    pub local: Option<std::net::IpAddr>,
 }
 
 /// One member's service, as this device reaches it.
@@ -281,9 +326,10 @@ pub enum Event {
     /// This device is no longer in a mesh.
     MeshLeft,
     /// A device asks to be invited: it scanned this device's QR and is
-    /// waiting in [`Client::join`]. Show a prompt; [`Client::invite`]
-    /// with `peer` adds it.
-    JoinRequest { peer: String, name: Option<String> },
+    /// waiting in [`Client::join`]. Show a prompt with `code`, to compare
+    /// with the code on that device's screen; [`Client::invite`] with
+    /// `peer` adds it.
+    JoinRequest { peer: String, name: Option<String>, code: String },
     /// A member asks for a group set to ask (Control). Show a prompt and
     /// answer with [`Client::answer_access`] within
     /// [`ACCESS_ASK_TIMEOUT`]; raised only after
@@ -574,9 +620,9 @@ impl Asks {
     /// Log an outcome. A refusal repeating the previous entry within a
     /// minute refreshes it, so a member retrying in a loop takes one line.
     fn record(&mut self, id: Option<u64>, peer: PublicKey, group: AccessGroup, outcome: AccessOutcome) -> u64 {
-        if id.is_none() {
-            if let Some(last) = self.recent.back_mut() {
-                if last.peer == peer
+        if id.is_none()
+            && let Some(last) = self.recent.back_mut()
+                && last.peer == peer
                     && last.group == group
                     && last.outcome == outcome
                     && last.at.elapsed() < Duration::from_secs(60)
@@ -584,8 +630,6 @@ impl Asks {
                     last.at = Instant::now();
                     return last.id;
                 }
-            }
-        }
         let id = id.unwrap_or_else(|| self.next_id());
         self.recent.push_back(RecentAsk { id, peer, group, at: Instant::now(), outcome });
         while self.recent.len() > ACCESS_RECENT {
@@ -714,6 +758,8 @@ struct Inner {
     max_incoming: u64,
     serving: Mutex<Serving>,
     conns: Mutex<HashMap<PublicKey, Connection>>,
+    /// Those a `TunnelUp` was raised for.
+    announced: Mutex<HashSet<PublicKey>>,
     /// In-flight sends keyed by (peer, path): abort handles.
     sends: Mutex<HashMap<(String, PathBuf), Vec<(u64, tokio::task::AbortHandle)>>>,
     next_transfer_id: AtomicU64,
@@ -874,11 +920,10 @@ fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
             let secret = String::from_utf8(plain).map_err(|_| ClientError::Identity(format!("{} is not text", path.display())))?;
             let identity = Identity::from_secret(secret.trim()).map_err(|e| id(&e))?;
             // A plain file from before the storage key was set: seal it now.
-            if !noscat_core::fsutil::is_sealed(&raw) && noscat_core::fsutil::has_storage_key() {
-                if let Err(e) = noscat_core::fsutil::write_secret(path, &raw) {
+            if !noscat_core::fsutil::is_sealed(&raw) && noscat_core::fsutil::has_storage_key()
+                && let Err(e) = noscat_core::fsutil::write_secret(path, &raw) {
                     tracing::warn!("could not seal {}: {e}", path.display());
                 }
-            }
             Ok(identity)
         }
     }
@@ -949,6 +994,7 @@ impl Inner {
                 online: m.online,
                 last_seen_secs: m.last_seen_secs,
                 reachable: m.reachable,
+                reached: m.reached,
                 control: m.control,
                 connected: !m.this_device && (direct.contains(&m.device) || live.contains(&m.device)),
                 state: m.state,
@@ -1018,11 +1064,10 @@ impl Inner {
 
     /// A live connection to `peer`, reusing one if it is open.
     async fn conn(self: &Arc<Self>, peer: PublicKey) -> Result<Connection, ClientError> {
-        if let Some(c) = self.conns.lock().ok().and_then(|m| m.get(&peer).cloned()) {
-            if c.inner.close_reason().is_none() {
+        if let Some(c) = self.conns.lock().ok().and_then(|m| m.get(&peer).cloned())
+            && c.inner.close_reason().is_none() {
                 return Ok(c);
             }
-        }
         let c = self
             .device
             .streams()
@@ -1040,8 +1085,14 @@ impl Inner {
             let mut m = self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             m.insert(c.peer, c.clone());
         }
+        self.device.note_connection(&c);
         let peer = noscat_core::npub(&c.peer);
-        self.emit(Event::TunnelUp { peer: peer.clone() });
+        // A device being added, or added to, is no member to show yet:
+        // `announce_tunnels` does it when it is.
+        if !self.device.is_outsider(&c.peer) {
+            self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(c.peer);
+            self.emit(Event::TunnelUp { peer: peer.clone() });
+        }
         let me = self.clone();
         self.rt().spawn(async move {
             // `connected` changed: refresh the roster for UIs.
@@ -1084,24 +1135,43 @@ impl Inner {
                 Some(quinn::ConnectionError::LocallyClosed | quinn::ConnectionError::ApplicationClosed(_)) | None => None,
                 Some(e) => Some(e.to_string()),
             };
-            me.emit(Event::TunnelClosed { peer, error });
+            if me.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&c.peer) {
+                me.emit(Event::TunnelClosed { peer, error });
+            }
             let members = me.members().await;
             me.emit(Event::Roster { members });
         });
     }
 
+    /// Raise `TunnelUp` for devices that were linked before they were members.
+    fn announce_tunnels(&self) {
+        let linked: Vec<PublicKey> = self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().copied().collect();
+        for d in linked.into_iter().filter(|d| !self.device.is_outsider(d)) {
+            if self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(d) {
+                self.emit(Event::TunnelUp { peer: noscat_core::npub(&d) });
+            }
+        }
+    }
+
     async fn handle(self: Arc<Self>, pk: PublicKey, peer: String, incoming: Incoming) {
         // The opener is the QUIC peer, authenticated by the handshake: it
         // cannot claim to be another member.
+        let incoming = match incoming {
+            Incoming::Relay(r) => return self.device.serve_relay(pk, r).await,
+            other => other,
+        };
+        if self.device.is_outsider(&pk) {
+            incoming.not_permitted().await;
+            return;
+        }
         let mut incoming = incoming;
-        if let Incoming::Terminal(_) = incoming {
-            if !terminal::SUPPORTED {
+        if let Incoming::Terminal(_) = incoming
+            && !terminal::SUPPORTED {
                 if let Incoming::Terminal(t) = incoming {
                     t.refuse().await;
                 }
                 return;
             }
-        }
         let group = incoming.group();
         // A forward is matched to its service first: a saved service's own
         // rule applies on top of the services group.
@@ -1133,6 +1203,7 @@ impl Inner {
             AdmittedGuard { inner: self.clone(), id }
         });
         match incoming {
+            Incoming::Relay(_) => {}
             Incoming::Text(t) => match t.ack().await {
                 (TextKind::Chat, text) => self.emit(Event::ChatMessage { peer, text }),
                 (TextKind::Clipboard, text) => self.emit(Event::Clipboard { peer, text }),
@@ -1301,23 +1372,21 @@ impl Inner {
         {
             let mut m = self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (id, e) in m.iter_mut() {
-                if revoked(access.rule(&e.peer, AccessGroup::Control), e.by_rule) {
-                    if let Some(tx) = e.end.take() {
+                if revoked(access.rule(&e.peer, AccessGroup::Control), e.by_rule)
+                    && let Some(tx) = e.end.take() {
                         tracing::debug!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
                         let _ = tx.send(());
                         ended += 1;
                     }
-                }
             }
         }
         let mut m = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for a in m.values_mut() {
-            if revoked(rule_for(&access, &a.peer, a.group, a.service.as_deref()), a.by_rule) {
-                if let Some(tx) = a.stop.take() {
+            if revoked(rule_for(&access, &a.peer, a.group, a.service.as_deref()), a.by_rule)
+                && let Some(tx) = a.stop.take() {
                     let _ = tx.send(());
                     ended += 1;
                 }
-            }
         }
         ended
     }
@@ -1625,7 +1694,14 @@ impl Inner {
             loop {
                 let ev = match rx.recv().await {
                     Ok(ev) => ev,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // A missed removal must not leave its rules behind.
+                        let now: Vec<PublicKey> = me.device.members().await.into_iter().map(|m| m.device).collect();
+                        if now.is_empty() {
+                            continue;
+                        }
+                        DeviceEvent::Roster(now)
+                    }
                     Err(_) => return,
                 };
                 match ev {
@@ -1641,6 +1717,7 @@ impl Inner {
                         me.emit(Event::Roster { members });
                         me.refresh_proxy().await;
                         me.emit(Event::ServicesChanged);
+                        me.announce_tunnels();
                     }
                     DeviceEvent::Services { .. } => {
                         me.refresh_proxy().await;
@@ -1653,13 +1730,21 @@ impl Inner {
                         *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         me.emit(Event::MeshLeft);
                     }
-                    DeviceEvent::JoinRequest { device, name } => {
-                        me.emit(Event::JoinRequest { peer: noscat_core::npub(&device), name });
+                    DeviceEvent::JoinRequest { device, name, code } => {
+                        me.emit(Event::JoinRequest { peer: noscat_core::npub(&device), name, code });
                     }
                     DeviceEvent::App(_) => {}
                 }
             }
         });
+        if let Some(mut dialed) = self.device.relay_connections() {
+            let me = self.clone();
+            self.rt().spawn(async move {
+                while let Some(c) = dialed.recv().await {
+                    me.adopt(c);
+                }
+            });
+        }
         let me = self.clone();
         self.rt().spawn(async move {
             while let Some(c) = me.device.streams().accept().await {
@@ -1760,6 +1845,7 @@ impl Client {
             max_incoming: config.max_incoming_bytes.unwrap_or(MAX_INCOMING_BYTES),
             serving: Mutex::new(Serving::default()),
             conns: Mutex::new(HashMap::new()),
+            announced: Mutex::new(HashSet::new()),
             sends: Mutex::new(HashMap::new()),
             next_transfer_id: AtomicU64::new(1),
             forwards: Mutex::new(HashMap::new()),
@@ -1848,14 +1934,50 @@ impl Client {
         self.inner.rt().block_on(self.inner.device.set_name(name));
     }
 
-    /// Start a new mesh with this device as its only member.
+    /// Start a new mesh with this device as its only member. The mesh's
+    /// devices are its relays.
     pub fn create_mesh(&self, name: &str) -> Result<(), ClientError> {
         self.inner.rt().block_on(self.inner.device.create(name))?;
         Ok(())
     }
 
-    /// Add a device (npub or `noscat:` URI) to the mesh. It must be
-    /// running, or waiting in [`Client::join`]. Once the commit is
+    /// Start a new mesh on this device's relays, as before 0.11.0, so
+    /// devices with an older version can be added. Like every such mesh it
+    /// switches to built-in relays by itself ([`Client::relay_status`]).
+    /// For tests and tools; apps use [`Client::create_mesh`].
+    pub fn create_mesh_on_relays(&self, name: &str) -> Result<(), ClientError> {
+        self.inner.rt().block_on(self.inner.device.create_on_relays(name))?;
+        Ok(())
+    }
+
+    /// Whether the mesh's devices are its relays, and, if not yet, which
+    /// members it is waiting for.
+    #[must_use]
+    pub fn relay_status(&self) -> RelayStatus {
+        let r = self.inner.rt().block_on(self.inner.device.relay_status());
+        RelayStatus {
+            built_in: r.built_in,
+            waiting_for: r.waiting_for.iter().map(noscat_core::npub).collect(),
+            reached: r.reached,
+            outside: r.outside,
+            last_resort: r.last_resort,
+        }
+    }
+
+    /// Find this device's addresses, for guidance on making it reachable.
+    /// Asks the mesh's reachable members and STUN servers; public STUN
+    /// servers only when it has neither and is not private by choice. Call
+    /// it when someone looks at that setting, not in the background. Blocks
+    /// for up to a few seconds.
+    #[must_use]
+    pub fn own_address(&self) -> OwnAddress {
+        let a = self.inner.rt().block_on(self.inner.device.own_address());
+        OwnAddress { public: a.public, direct: a.direct, local: a.local }
+    }
+
+    /// Add a device (npub or `noscat:` URI) to the mesh. It must be waiting
+    /// in [`Client::join`]: that is when it offers its key package, for which
+    /// this waits up to a minute (10 s on a mesh on ordinary relays). Once the commit is
     /// published the device is a member; [`Invited::welcome_accepted`]
     /// says whether a relay also took its invitation. Unaccepted (and
     /// unanswered) invitations are resent in the background until the
@@ -1875,7 +1997,7 @@ impl Client {
             .rt()
             .block_on(self.inner.device.pending_joins())
             .into_iter()
-            .map(|p| JoinRequest { npub: noscat_core::npub(&p.device), name: p.name, age_secs: now.saturating_sub(p.asked_at) })
+            .map(|p| JoinRequest { npub: noscat_core::npub(&p.device), name: p.name, code: p.code, age_secs: now.saturating_sub(p.asked_at) })
             .collect()
     }
 
@@ -1889,7 +2011,8 @@ impl Client {
         Ok(())
     }
 
-    /// The mesh's relays (empty outside a mesh).
+    /// The mesh's relays outside its own devices (empty outside a mesh).
+    /// With built-in relays these are the last resort, and may be none.
     #[must_use]
     pub fn mesh_relays(&self) -> Vec<String> {
         self.inner.rt().block_on(self.inner.device.mesh_relays())
@@ -1902,7 +2025,8 @@ impl Client {
         self.inner.rt().block_on(self.inner.device.is_private())
     }
 
-    /// Replace the mesh's relays (1 to 16 `wss://` URLs).
+    /// Replace the mesh's relays (1 to 16 `wss://` URLs). With built-in
+    /// relays the list may be empty: there is no last resort then.
     pub fn set_mesh_relays(&self, relays: &[String]) -> Result<(), ClientError> {
         self.inner.rt().block_on(self.inner.device.set_mesh_relays(relays))?;
         Ok(())
@@ -1915,8 +2039,7 @@ impl Client {
     }
 
     /// Replace the mesh's STUN servers (`ip:port`, no hostnames, at most
-    /// 8; empty removes them). Members use the new list from their next
-    /// start.
+    /// 8; empty removes them). Members use the new list at once.
     pub fn set_mesh_stun(&self, servers: &[String]) -> Result<(), ClientError> {
         self.inner.rt().block_on(self.inner.device.set_mesh_stun(servers))?;
         Ok(())
@@ -1928,12 +2051,38 @@ impl Client {
         Ok(())
     }
 
+    /// Stop the device now, telling the members it is linked to, though
+    /// other handles remain: for a program about to exit. Dropping the last
+    /// handle does the same. Blocks for up to a few seconds; nothing else
+    /// works on this client afterwards. Not from async code.
+    pub fn stop(&self) {
+        if let Ok(mut a) = self.inner.activity.lock() {
+            a.flush();
+        }
+        self.inner.rt().block_on(self.inner.device.shutdown());
+    }
+
     /// This device's pairing URI for QR codes: `noscat:<npub>`, with the
     /// mesh's relays when it is private.
+    ///
+    /// To put it on a screen use [`Self::open_pairing`].
     #[must_use]
     pub fn pairing_uri(&self) -> String {
+        if let Some(hints) = self.inner.device.pairing_hints() {
+            return pairing_uri(self.npub(), &hints);
+        }
         let relays = if self.is_private() { self.mesh_relays() } else { Vec::new() };
         pairing_uri(self.npub(), &relays)
+    }
+
+    /// [`Self::pairing_uri`], for showing it: the requests of devices that
+    /// scan it are then raised here ([`Event::JoinRequest`]), also when only
+    /// another member can hear them. Call it when the code appears, and again
+    /// every few seconds while it stays: its addresses follow the network.
+    #[must_use]
+    pub fn open_pairing(&self) -> String {
+        self.inner.rt().block_on(self.inner.device.show_pairing());
+        self.pairing_uri()
     }
 
     /// Remove a member from the mesh.
@@ -1972,9 +2121,9 @@ impl Client {
 
     /// Re-check network paths after a network change (Wi-Fi to mobile).
     pub fn network_changed(&self) {
-        let dp = self.inner.device.dataplane().clone();
+        let dev = self.inner.device.clone();
         self.inner.rt().spawn(async move {
-            let _ = dp.network_changed().await;
+            let _ = dev.network_changed().await;
         });
     }
 
@@ -2542,11 +2691,10 @@ impl Client {
                 noscat_core::services::save(&self.inner.dir, &next)?;
                 *v = next;
                 // A later service by this name starts without its rule.
-                if let Ok(mut a) = self.inner.access.lock() {
-                    if let Err(e) = a.forget_service(name) {
+                if let Ok(mut a) = self.inner.access.lock()
+                    && let Err(e) = a.forget_service(name) {
                         tracing::warn!("dropping the rule of removed service {name}: {e}");
                     }
-                }
                 true
             }
         };
@@ -2890,6 +3038,7 @@ mod tests {
             online,
             last_seen_secs: None,
             reachable: false,
+            reached: false,
             control: false,
             connected: online,
             state: MemberState::Active,

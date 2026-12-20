@@ -240,8 +240,8 @@ struct UpArgs {
     /// expose for as long as `up` runs (`noscat expose <port>`).
     #[arg(long = "serve-port", hide = true)]
     serve_ports: Vec<u16>,
-    /// Invite every device that asks to join (scanned this device's QR, or
-    /// otherwise knows its npub) without asking. Off by default.
+    /// Add every device that asks to join, without comparing codes. Anyone
+    /// who knows this device's npub and address can then join. Off by default.
     #[arg(long)]
     accept_joins: bool,
 }
@@ -427,17 +427,21 @@ enum MeshCommand {
         /// The mesh's name, shown to its members.
         #[arg(id = "mesh_name", value_name = "NAME")]
         name: String,
+        /// Use relays outside the mesh, as before 0.11, so devices with an
+        /// older version can be added.
+        #[arg(long, hide = true)]
+        on_relays: bool,
     },
-    /// Add a device. It must be running, or waiting in `mesh join`. An
-    /// invitation no relay accepts is resent while this device runs.
+    /// Add a device that is waiting in `mesh join`, or on an app's join
+    /// screen. Compare codes first: `mesh requests` does both.
     Invite {
         /// The device (npub or noscat: URI).
         target: String,
     },
     /// Ask a member to invite this device, wait for the invitation and join.
     Join {
-        /// The member whose QR you scanned (npub or noscat: URI). Only its
-        /// invitation is accepted.
+        /// A member's pairing code, as `noscat mesh qr` prints it there. Put
+        /// it in quotes: it has characters the shell would take.
         inviter: String,
         /// Give up after this many seconds.
         #[arg(long, default_value_t = 600)]
@@ -459,18 +463,17 @@ enum MeshCommand {
     /// Devices that asked to join (scanned this device's QR) in the last
     /// 15 minutes. In a terminal, asks y/n for each and invites on y.
     Requests,
-    /// Print this device's pairing QR. In a private mesh it names the
-    /// mesh's relays, so a new device joins through them.
+    /// Print this device's pairing code, also as a QR. It says where the
+    /// mesh is, and join requests then come to this device.
     Qr,
     /// List the mesh's relays, or change them (any member).
     Relays {
         #[command(subcommand)]
         cmd: Option<RelaysCommand>,
     },
-    /// List the mesh's STUN servers, or change them (any member). Devices learn
-    /// their public address from these instead of public STUN servers; a
-    /// private mesh without any uses none. Applies from each device's next
-    /// start.
+    /// List the mesh's STUN servers, or change them (any member). Devices
+    /// learn their public address from these and from the mesh's reachable
+    /// devices.
     Stun {
         #[command(subcommand)]
         cmd: Option<StunCommand>,
@@ -739,7 +742,7 @@ fn show(reply: Reply) {
 fn request_line(r: &control::RequestRow) -> String {
     let name = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("(no name)");
     let age = if r.age_secs < 60 { "just now".to_string() } else { format!("{} min ago", r.age_secs / 60) };
-    format!("{name}  {}  asked {age}", r.npub)
+    format!("{name}  {}  code {}  asked {age}", r.npub, r.code)
 }
 
 /// `mesh requests`: list pending join requests and, in a terminal, ask
@@ -759,7 +762,7 @@ fn requests(dir: &Path, d: &DeviceArgs) -> Result<()> {
         show(Reply::Requests { requests: list });
         return Ok(());
     }
-    eprintln!("# a name is the device's own claim: check the npub on its screen");
+    eprintln!("# only add a device whose screen shows the same code");
     let stdin = std::io::stdin();
     for r in list {
         eprint!("{}\ninvite? [y/N] ", request_line(&r));
@@ -768,11 +771,10 @@ fn requests(dir: &Path, d: &DeviceArgs) -> Result<()> {
         if stdin.lock().read_line(&mut answer)? == 0 {
             break;
         }
-        if matches!(answer.trim(), "y" | "Y" | "yes") {
-            if let Err(e) = dev.call(&rt, Op::Invite { target: r.npub.clone() }, show) {
+        if matches!(answer.trim(), "y" | "Y" | "yes")
+            && let Err(e) = dev.call(&rt, Op::Invite { target: r.npub.clone() }, show) {
                 eprintln!("# could not invite {}: {e}", r.npub);
             }
-        }
     }
     Ok(())
 }
@@ -854,7 +856,7 @@ fn run_op(dir: &Path, d: &DeviceArgs, op: Op) -> Result<()> {
         ctx.client.pipe_stdio(target).map_err(anyhow::Error::from)
     } else if let Op::Shell { target, cols, rows, term } = op {
         let code = rt.block_on(async {
-            let stream = control::open_shell(&ctx, target, cols, rows, term, |r| show(r)).await.map_err(|e| anyhow::anyhow!(e))?;
+            let stream = control::open_shell(&ctx, target, cols, rows, term, show).await.map_err(|e| anyhow::anyhow!(e))?;
             shell::run(stream).await
         });
         control::remove(dir);
@@ -895,7 +897,7 @@ fn spawn_printer(ctx: &Ctx, accept_joins: bool) {
                 members = client.members();
             }
             ui::print_event(&ev, &members);
-            if let (true, Event::JoinRequest { peer, name }) = (accept_joins, &ev) {
+            if let (true, Event::JoinRequest { peer, name, .. }) = (accept_joins, &ev) {
                 auto_invite(&client, peer.clone(), name.clone());
             }
         }
@@ -931,18 +933,60 @@ fn run_device(dir: &Path, d: &DeviceArgs, accept_joins: bool, setup: impl FnOnce
     spawn_printer(&ctx, accept_joins);
     setup(&ctx.client)?;
     if accept_joins {
-        eprintln!("# 🚪 accepting joins: any device that asks is invited (anyone who knows this npub can ask)");
+        eprintln!("# 🚪 accepting joins: any device that asks is added (anyone who knows this npub and address can ask)");
     }
     if ctx.client.in_mesh() {
         eprintln!("# 🐈 mesh {:?}; scan the QR on a new device to join it", ctx.client.mesh_name().unwrap_or_default());
     } else {
-        eprintln!("# not in a mesh yet: `noscat mesh create <name>` or `noscat mesh join <npub>` (in another terminal)");
+        eprintln!("# not in a mesh yet: `noscat mesh create <name>` or `noscat mesh join '<code>'` (in another terminal)");
     }
-    print_qr(&ctx.client.pairing_uri());
+    // A service's log is no screen: requests stay with the device that
+    // last showed its code.
+    let code = if std::io::IsTerminal::is_terminal(&std::io::stderr()) { ctx.client.open_pairing() } else { ctx.client.pairing_uri() };
+    print_qr(&code);
     ui::spawn_chat_repl(ctx.client.clone(), name_file(dir));
-    loop {
-        std::thread::park();
+    rt.block_on(asked_to_stop())?;
+    eprintln!("# stopping (again to stop at once)");
+    // Members drop a link at once when told it ends. Untold, they refuse
+    // this device's next start for 15 s (FIPS, against replayed handshakes).
+    let client = ctx.client.clone();
+    let stop = rt.spawn_blocking(move || client.stop());
+    rt.block_on(async {
+        tokio::select! {
+            _ = tokio::time::timeout(STOP_WAIT, stop) => {}
+            _ = asked_to_stop() => {}
+        }
+    });
+    control::remove(dir);
+    // Other threads (the chat prompt reads the terminal) never end.
+    std::process::exit(0);
+}
+
+/// The longest a stop waits for the goodbyes.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ctrl-C, or what a service manager sends to stop a program.
+async fn asked_to_stop() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = term.recv() => Ok(()),
+        }
     }
+    #[cfg(windows)]
+    {
+        let mut close = tokio::signal::windows::ctrl_close()?;
+        let mut shutdown = tokio::signal::windows::ctrl_shutdown()?;
+        tokio::select! {
+            r = tokio::signal::ctrl_c() => r,
+            _ = close.recv() => Ok(()),
+            _ = shutdown.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    tokio::signal::ctrl_c().await
 }
 
 fn main() -> Result<()> {
@@ -1121,13 +1165,17 @@ fn main() -> Result<()> {
         }
         Command::Mesh(cmd) => {
             let op = match cmd {
-                MeshCommand::Create { name } => Op::Create { name },
+                MeshCommand::Create { name, on_relays } => Op::Create { name, on_relays },
                 MeshCommand::Invite { target } => Op::Invite { target },
                 MeshCommand::Join { inviter, timeout } => {
                     std::fs::create_dir_all(&dir)?;
                     let npub = noscat_client::identity_npub(&identity(&dir))?;
-                    eprintln!("# on {inviter}, run `noscat mesh invite {npub}` (or scan this QR in the app):");
-                    print_qr(&npub);
+                    let code = noscat_client::pairing_code(&npub, &inviter)?;
+                    if noscat_client::parse_pairing_relays(&inviter).is_empty() {
+                        eprintln!("# ⚠️  an npub alone doesn't say where its mesh is: if this finds nothing, use the whole code `noscat mesh qr` prints there, in quotes");
+                    }
+                    let _ = noscat_client::parse_pairing_target(&inviter).map(|pk| eprintln!("# asking {} to let this device ({npub}) in", noscat_core::npub(&pk)));
+                    eprintln!("# approve it there (in the app, or with `noscat mesh requests`) only if it shows this code: {code}");
                     Op::Join { inviter, timeout_secs: timeout }
                 }
                 MeshCommand::Remove { target } => Op::Remove { target },
@@ -1210,7 +1258,7 @@ mod tests {
             assert_eq!(cli.device.name.as_deref(), Some("Laptop"), "{args:?}");
         }
         let cli = parse(&["mesh", "create", "home", "--name", "Laptop"]).unwrap();
-        let Command::Mesh(MeshCommand::Create { name }) = cli.command else { panic!("not mesh create") };
+        let Command::Mesh(MeshCommand::Create { name, .. }) = cli.command else { panic!("not mesh create") };
         assert_eq!(name, "home");
         // Without --name, a command's own name never becomes the device's.
         let cli = parse(&["shared", "add", "photos", "immich@pi"]).unwrap();

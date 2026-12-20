@@ -106,6 +106,11 @@ pub trait ForwardingPolicy: Debug + Send + Sync + 'static {
         self.decide(request)
     }
 
+    /// An inbound handshake proved this identity, which application admission
+    /// refused. No link was made. A replayed handshake calls this too.
+    /// `from`: where it came from, when that is an IP address.
+    fn refused(&self, _identity: &PeerIdentity, _from: Option<std::net::SocketAddr>) {}
+
     /// Optional coalesced wake after usable allowance changes. This is advisory:
     /// queued packets still require a fresh decision under the current policy.
     fn admission_notify(&self) -> Option<Arc<tokio::sync::Notify>> {

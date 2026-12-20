@@ -3,6 +3,10 @@
 //! commands on the same directory go through (members, invite), and
 //! chat, send and pipe from the other device.
 
+#[path = "../../noscat-core/tests/common/mod.rs"]
+mod common;
+use common::mock_relay;
+
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -44,7 +48,10 @@ impl Rig {
     fn cmd(&self, d: &Dev, args: &[&str]) -> Command {
         let mut c = Command::new(BIN);
         c.arg("--dir").arg(&d.dir);
-        c.args(["--relay", &self.relay, "--listen", &d.listen.to_string(), "--no-lan", "--stun", "stun:127.0.0.1:9", "--proxy-port", "0"]);
+        if !self.relay.is_empty() {
+            c.args(["--relay", &self.relay]);
+        }
+        c.args(["--listen", &d.listen.to_string(), "--no-lan", "--stun", "stun:127.0.0.1:9", "--proxy-port", "0"]);
         for p in &self.peers {
             c.args(["--peer", p]);
         }
@@ -162,7 +169,7 @@ fn wait_for(log: &std::sync::Mutex<String>, what: &str) {
 #[test]
 fn cli_end_to_end() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
 
     let (da, db) = (tmp("a"), tmp("b"));
@@ -174,7 +181,7 @@ fn cli_end_to_end() {
     };
 
     // One-shot mesh commands, each starting and stopping its device.
-    rig.ok(&a, &["mesh", "create", "home"]);
+    rig.ok(&a, &["mesh", "create", "home", "--on-relays"]);
     let join = rig.cmd(&b, &["mesh", "join", &a.npub, "--timeout", "60"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // `mesh requests` (not in a terminal, so it only lists) shows B once
     // B has asked; B published its key package before asking.
@@ -288,7 +295,7 @@ fn cli_end_to_end() {
 #[test]
 fn up_accept_joins() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
 
     let (da, dc) = (tmp("a"), tmp("c"));
@@ -299,7 +306,7 @@ fn up_accept_joins() {
         peers: vec![format!("{}@{}", a.npub, a.listen), format!("{}@{}", c.npub, c.listen)],
     };
 
-    rig.ok(&a, &["mesh", "create", "home"]);
+    rig.ok(&a, &["mesh", "create", "home", "--on-relays"]);
     let mut up = rig
         .cmd(&a, &["up", "--accept-joins", "--out", tmp("inbox").to_str().unwrap()])
         .stdin(Stdio::piped())
@@ -337,10 +344,45 @@ fn up_accept_joins() {
 /// A device started for one command (here a join nobody answers; at boot,
 /// a relay's MEMBERS_COMMAND) holds the directory: `up` waits for it
 /// instead of exiting, and a second `up` still fails at once.
+/// The way the help text tells it, with nothing but the two devices: create,
+/// qr, join there, requests, invite.
+#[test]
+fn a_mesh_without_relays_by_the_book() {
+    let (da, db) = (tmp("a"), tmp("b"));
+    let a = Dev { npub: id(&da), dir: da, listen: free_udp() };
+    let b = Dev { npub: id(&db), dir: db, listen: free_udp() };
+    let rig = Rig { relay: String::new(), peers: vec![format!("{}@{}", a.npub, a.listen), format!("{}@{}", b.npub, b.listen)] };
+    rig.ok(&a, &["mesh", "create", "home"]);
+    let mut up = rig
+        .cmd(&a, &["up", "--out", tmp("inbox").to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let log = capture(&mut up);
+    wait_for(&log, "Ctrl-C to quit");
+    let qr = rig.ok(&a, &["mesh", "qr"]);
+    let code = qr.lines().find(|l| l.starts_with("noscat:npub")).expect("a pairing code").to_string();
+    assert!(code.contains(".noscat"), "{code}");
+    let mut join = rig.cmd(&b, &["mesh", "join", &code, "--timeout", "60"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let joining = capture(&mut join);
+    wait_for(&log, "asks to join with code");
+    let shown = noscat_client::pairing_code(&b.npub, &code).unwrap();
+    wait_for(&joining, &shown);
+    let asking = rig.ok(&a, &["mesh", "requests"]);
+    assert!(asking.contains(&b.npub) && asking.contains(&shown), "{asking}");
+    rig.ok(&a, &["mesh", "invite", &b.npub]);
+    assert!(join.wait().unwrap().success());
+    assert!(rig.ok(&b, &["mesh", "members"]).contains("2 member(s)"));
+    let _ = up.kill();
+    let _ = up.wait();
+}
+
 #[test]
 fn up_waits_for_a_command_holding_the_directory() {
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (da, dx) = (tmp("a"), tmp("x"));
     let a = Dev { npub: id(&da), dir: da, listen: free_udp() };
@@ -388,5 +430,57 @@ fn up_waits_for_a_command_holding_the_directory() {
 
     let _ = up.kill();
     let _ = up.wait();
+    drop(relay);
+}
+
+/// A stopped `up` tells the members it is linked to, so they accept its next
+/// start at once. Killed without a word, it waits about 15 s.
+#[cfg(unix)]
+#[test]
+fn a_stopped_device_is_back_at_once() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let relay = rt.block_on(mock_relay());
+    let url = rt.block_on(relay.url()).to_string();
+    let (da, db) = (tmp("a"), tmp("b"));
+    let a = Dev { npub: id(&da), dir: da, listen: free_udp() };
+    let b = Dev { npub: id(&db), dir: db, listen: free_udp() };
+    let rig = Rig { relay: url, peers: vec![format!("{}@{}", a.npub, a.listen), format!("{}@{}", b.npub, b.listen)] };
+    let up = |d: &Dev| {
+        let mut c = rig
+            .cmd(d, &["up", "--out", tmp("inbox").to_str().unwrap()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = capture(&mut c);
+        (c, log)
+    };
+    let (mut ua, la) = up(&a);
+    wait_for(&la, "not in a mesh yet");
+    rig.ok(&a, &["mesh", "create", "home", "--on-relays"]);
+    let (mut ub, lb) = up(&b);
+    wait_for(&lb, "not in a mesh yet");
+    let mut join = rig.cmd(&b, &["mesh", "join", &a.npub, "--timeout", "30"]).spawn().unwrap();
+    rig.ok(&a, &["mesh", "invite", &b.npub]);
+    assert!(join.wait().unwrap().success());
+    wait_for(&lb, "connected to");
+
+    assert!(Command::new("kill").arg(ub.id().to_string()).status().unwrap().success());
+    let code = ub.wait().unwrap();
+    assert!(code.success(), "stopped with {code}");
+    let t = Instant::now();
+    let (mut ub, lb) = up(&b);
+    wait_for(&lb, "Ctrl-C to quit");
+    while !rig.ok(&b, &["mesh", "members"]).contains(", connected") {
+        assert!(t.elapsed() < Duration::from_secs(40), "never linked again");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(t.elapsed() < Duration::from_secs(10), "back after {:?}", t.elapsed());
+
+    for c in [&mut ua, &mut ub] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
     drop(relay);
 }

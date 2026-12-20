@@ -30,6 +30,7 @@ what happens from the tag on, in order.
 - [ ] The workspace version in `Cargo.toml` equals the tag (the publish
       step refuses a mismatch). The desktop's `Cargo.toml` and the Android
       app's `versionName` carry the same version; `versionCode` is bumped.
+- [ ] The development patches to the noscat-relay checkout are gone once noscat-relay is published: `[patch.crates-io]` in the root `Cargo.toml`, `tests/netrig/node` and `tests/mdk-interop`, and the mounts in both `run.sh` and in noscat-android's `scripts/build-native.sh`. Update the lock files after it.
 - [ ] The netns suite passes: `tests/netrig/run.sh`; so does
       `tests/mdk-interop/run.sh`.
 - [ ] Builds of the commit run on our own devices (a server, the desktop
@@ -53,6 +54,14 @@ repository has no CI:
 3. Push `main`, tag, push the tag, and create the GitHub release with the
    binaries, `SHA256SUMS` and that section as its notes. Put changes that need the
    operator to act first.
+
+## noscat-fips-core and noscat-relay on crates.io
+
+noscat's CI builds against the published ones, so this comes before its push is green:
+
+1. When `third_party/nvpn-fips-core` changed, its version is raised, in its `Cargo.toml` and in the root one.
+2. Push noscat's `main`, then `gh workflow run deps.yml -f relay_tag=v0.5.0` (without the tag when noscat-relay did not change). It skips what is already there. The crates.io token must allow both names.
+3. Run CI again if it started before they were there.
 
 ## 1. noscat
 
@@ -81,17 +90,10 @@ Manual, from the release's assets:
 
 Only once the crates are on crates.io:
 
-1. In `Cargo.toml`'s `[patch.crates-io]`, remove the two noscat lines.
-   While noscat carries a patched FIPS (`third_party/` in noscat), point
-   `nvpn-fips-core` at the noscat tag instead of the local path, as the
-   comment there shows; with no `third_party/` left, remove the whole
-   section.
+1. In `Cargo.toml`'s `[patch.crates-io]`, remove the whole section (it is only there during development).
 2. `cargo fetch` (in the dev container; it updates `Cargo.lock` for the
-   new sources, while `cargo update -p nvpn-fips-core` fails because the
-   locked one no longer matches). Build with `--locked`, and check
-   `Cargo.lock` points the noscat crates at crates.io and
-   `nvpn-fips-core` at the noscat tag: an unused patch is only a warning,
-   and without it the app gets the unpatched FIPS. Check the final lock
+   new sources). Build with `--locked`, and check `Cargo.lock` points every
+   noscat crate at crates.io. Check the final lock
    file for withdrawn packages too (see Before tagging).
 3. Check README and AGENTS still match the build.
 4. Commit, push, wait for CI, then `git tag v0.7.0 && git push origin
@@ -103,9 +105,6 @@ Only once the crates are on crates.io:
 
 1. `scripts/build-release.sh 0.7.0`: builds the published `noscat-ffi`
    optimized and a signed `app-release.apk` (needs `keystore.properties`).
-   From 0.8.0 the script patches `nvpn-fips-core` to noscat's copy at the
-   same tag (`third_party/` in noscat), so the noscat tag must be pushed
-   first.
 2. Check README and AGENTS still match the build.
 3. Commit, push, `git tag v0.7.0 && git push origin v0.7.0`, and attach
    the APK with its notes, written as for noscat: `gh release create v0.7.0 app/build/outputs/apk/release/app-release.apk --notes-file notes.md`.

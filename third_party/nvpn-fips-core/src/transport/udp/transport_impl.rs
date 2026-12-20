@@ -150,9 +150,11 @@ async fn udp_receive_loop(
     packet_tx: PacketTx,
     mtu: u16,
     stats: Arc<UdpStats>,
+    answer_stun: bool,
 ) {
     debug!(transport_id = %transport_id, "UDP receive loop starting");
     let mut recv_error_backoff = UdpReceiveErrorBackoff::default();
+    let mut stun = StunAnswers::new(answer_stun);
 
     #[cfg(any(
         target_os = "linux",
@@ -232,6 +234,12 @@ async fn udp_receive_loop(
                             continue;
                         };
                         stats.record_recv(len);
+
+                        if let Some(reply) = stun.reply(&backing[i][..len], remote_addr) {
+                            let _ = socket.send_to(&reply, &remote_addr).await;
+                            reset_recv_buffer(&mut backing[i]);
+                            continue;
+                        }
 
                         // Peek before swap: punch probes / acks are
                         // discarded without consuming a buffer move.
@@ -396,6 +404,12 @@ async fn udp_receive_loop(
                         };
                         stats.record_recv(len);
 
+                        if let Some(reply) = stun.reply(&backing[i][..len], remote_addr) {
+                            let _ = socket.send_to(&reply, &remote_addr).await;
+                            backing[i].clear();
+                            continue;
+                        }
+
                         if is_punch_packet(&backing[i][..len]) {
                             trace!(
                                 transport_id = %transport_id,
@@ -478,6 +492,11 @@ async fn udp_receive_loop(
                     recv_error_backoff.received_packet();
                     stats.record_recv(len);
                     stats.set_kernel_drops(kernel_drops as u64);
+
+                    if let Some(reply) = stun.reply(&buf[..len], remote_addr) {
+                        let _ = socket.send_to(&reply, &remote_addr).await;
+                        continue;
+                    }
 
                     if is_punch_packet(&buf[..len]) {
                         trace!(

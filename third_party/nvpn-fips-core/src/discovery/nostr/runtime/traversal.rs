@@ -144,7 +144,7 @@ impl NostrDiscovery {
 
         let observation = observe_traversal_addresses(
             &base_socket,
-            &self.config.stun_servers,
+            &self.config.current_stun_servers(),
             self.config.share_local_candidates,
             TRAVERSAL_STUN_TIMEOUT,
             self.host_network.as_deref(),
@@ -562,7 +562,7 @@ impl NostrDiscovery {
             bind_traversal_udp_socket(bind_interface.as_deref(), self.host_network.as_deref())?;
         let observation = observe_traversal_addresses(
             &base_socket,
-            &self.config.stun_servers,
+            &self.config.current_stun_servers(),
             self.config.share_local_candidates,
             TRAVERSAL_STUN_TIMEOUT,
             self.host_network.as_deref(),

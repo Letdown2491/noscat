@@ -142,7 +142,8 @@ impl NostrDiscovery {
     /// GCP/Azure external IPs) and which the operator has explicitly
     /// chosen via `bind_addr`.
     async fn stun_observe_public_ip(&self, advertise_port: u16) -> Option<SocketAddr> {
-        if self.config.stun_servers.is_empty() {
+        let stun_servers = self.config.current_stun_servers();
+        if stun_servers.is_empty() {
             return None;
         }
         let bind_interface = self.bind_interface.read().await.clone();
@@ -158,7 +159,7 @@ impl NostrDiscovery {
         };
         let observed = match observe_traversal_addresses(
             &socket,
-            &self.config.stun_servers,
+            &stun_servers,
             false,
             ADVERT_STUN_TIMEOUT,
             self.host_network.as_deref(),

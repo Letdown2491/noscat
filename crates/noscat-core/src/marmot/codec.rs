@@ -36,6 +36,11 @@ pub const NOSCAT_PRIVATE: u16 = 0xf3a1;
 /// port. Absent: shared meshes use public STUN servers, private meshes none.
 /// Not required, so other Marmot clients ignore it.
 pub const NOSCAT_STUN: u16 = 0xf3a2;
+/// `noscat.built-in-relays.v1`: present (with empty state) once every
+/// device is a relay and the mesh needs no other. Never removed. The
+/// routing component's relays stay as a last resort. Not required, so
+/// other Marmot clients ignore it.
+pub const NOSCAT_BUILT_IN: u16 = 0xf3a3;
 /// Marmot encrypted media policy v2. White Noise requires it in every new
 /// group. noscat never sends media; it supports the component in the sense
 /// Marmot means (it can be a member of a group that carries the policy and
@@ -49,7 +54,7 @@ pub const REQUIRED_COMPONENTS: [u16; 4] = [ADMIN_POLICY, NOSTR_ROUTING, IDENTITY
 /// itself plus every app component it supports. The key package's
 /// `app_components` tag carries only the app components (ids from
 /// [`FIRST_APP_COMPONENT`]), as MDK checks.
-pub const SUPPORTED_COMPONENTS: [u16; 10] = [
+pub const SUPPORTED_COMPONENTS: [u16; 11] = [
     APP_COMPONENTS,
     GROUP_PROFILE,
     ADMIN_POLICY,
@@ -59,6 +64,7 @@ pub const SUPPORTED_COMPONENTS: [u16; 10] = [
     NOSCAT_MESH,
     NOSCAT_PRIVATE,
     NOSCAT_STUN,
+    NOSCAT_BUILT_IN,
     ENCRYPTED_MEDIA_V2,
 ];
 
@@ -159,7 +165,7 @@ pub fn decode_components(bytes: &[u8]) -> Result<BTreeSet<u16>, CodecError> {
     }
     let mut ids = BTreeSet::new();
     let mut prev: Option<u16> = None;
-    for c in body.chunks_exact(2) {
+    for c in body.as_chunks::<2>().0 {
         let id = u16::from_be_bytes([c[0], c[1]]);
         if prev.is_some_and(|p| id <= p) {
             return err("component list is not sorted and unique");
@@ -193,7 +199,7 @@ pub fn decode_admins(bytes: &[u8]) -> Result<BTreeSet<[u8; 32]>, CodecError> {
     }
     let mut out = BTreeSet::new();
     let mut prev: Option<[u8; 32]> = None;
-    for c in body.chunks_exact(32) {
+    for c in body.as_chunks::<32>().0 {
         let mut k = [0u8; 32];
         k.copy_from_slice(c);
         if prev.is_some_and(|p| k <= p) {
@@ -398,6 +404,11 @@ pub fn stun_list(servers: &[String]) -> Result<Vec<String>, CodecError> {
         return err("a mesh lists at most 8 STUN servers");
     }
     Ok(set.into_iter().collect())
+}
+
+/// Check `noscat.built-in-relays.v1` state: always empty.
+pub fn validate_built_in(bytes: &[u8]) -> Result<(), CodecError> {
+    if bytes.is_empty() { Ok(()) } else { err("built-in relays state must be empty") }
 }
 
 /// Check `noscat.private.v1` state: always empty.

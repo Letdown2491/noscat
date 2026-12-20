@@ -4,7 +4,7 @@ The public surface the client apps consume: `noscat-client` (Rust, embedded
 directly by noscat-desktop) and `noscat-ffi` (UniFFI, consumed by
 noscat-android and later mobile platforms).
 
-> **Current as of 0.10.0.** If your `Cargo.lock` pins a newer version than
+> **Current as of 0.11.0.** If your `Cargo.lock` pins a newer version than
 > this stamp, distrust this file and read the crate source; if you change
 > the public surface, update this file in the same commit.
 
@@ -95,7 +95,7 @@ without starting anything.
 
 Also exported: `parse_pairing_target(&str)` (a QR's `noscat:` URI, a bare
 npub or hex key to a public key; what the join screens use to validate
-input), `parse_pairing_relays(&str)` and `pairing_uri(npub, relays)` (a
+input), `pairing_code(joiner, inviter)` (new in 0.11.0: eight characters such as `K7QM-2XPA` that both screens show while a device joins; `inviter` is the scanned code as it is; takes a moment and 64 MB, so not on a UI thread), `parse_pairing_relays(&str)` and `pairing_uri(npub, relays)` (a
 private mesh's relay hints in a pairing URI), `DEFAULT_RELAYS` / `default_relays()`, `MAX_INCOMING_BYTES`
 (64 GiB) and `DEFAULT_LISTEN_PORT` (41641, used when reachable). New in
 0.8.0: `Service { name, port, kind }`, `ServiceKind { Web, Tcp }` and
@@ -121,19 +121,24 @@ Mesh:
 | `in_mesh()` / `mesh_name()` | `bool` / `Option<String>` | |
 | `device_name()` | `String` | This device's name, as members see it. |
 | `set_device_name(name)` | `()` | Rename; blocks until the advert carrying it is published, so members see it within seconds. Blank is ignored. The caller saves the name for the next start (config `device_name`). |
-| `create_mesh(name)` | `()` | New mesh with this device as the only member. |
-| `invite(target)` | `Invited` | Add a device (npub or `noscat:` URI). The device must be running or waiting in `join`. Once this returns the device is a member. `Invited { welcome_accepted }`: whether a relay also took its invitation (the Welcome). When `false`, say "added, invitation not delivered yet": the Welcome is resent in the background (wrapped afresh each time) while a client runs for this directory, until the device shows up or a week passes, and `Member::state` is `Pending` meanwhile. A relay accepting it is not proof of delivery either, so it is resent (more slowly) until the device is seen. A used key package (one an earlier Add consumed) is refused; with nothing else to use, the error says the device must publish a fresh one (`noscat join`). (New in 0.7.0; was `()`.) With none of the mesh's relays reachable it fails with an error starting "no relay reachable" (new in 0.8.0): within about 10 seconds, or after the 15 second publish wait when a relay still looked connected (nothing had been sent on it since the network went away): show it as is, the device is cut off from the relays, not the invitee at fault. |
-| `join(inviter, timeout)` | `()` | Wait for the inviter's invitation and join. The scanned QR (the inviter) is the trust anchor: invitations from anyone else are ignored. Pass the scanned code whole: when it names relays (`?relay=`, a private mesh's), the join goes through them alone, logged in (NIP-42). A device the mesh still lists (reinstalled with the same identity, or it never got its invitation) joins the same way: the inviter readmits it (new in 0.8.0; before, nothing happened and invite refused it as already a member). |
-| `mesh_relays()` / `is_private()` | `Vec<String>` / `bool` | The mesh's relays; whether it is private. |
-| `set_mesh_relays(relays)` | `()` | Replace the mesh's relays (1 to 16 `wss://` URLs). Every member moves to the new list. |
-| `mesh_stun()` / `set_mesh_stun(servers)` | `Vec<String>` / `()` | The mesh's STUN servers (`ip:port`, no hostnames, at most 8; empty removes them). Each device uses them from its next start; config `stun_servers` overrides them. Without any, a shared mesh uses public STUN servers and a private mesh none. The FFI has `meshStun()` and `setMeshStun(servers)` (both blocking). |
-| `set_private(bool)` | `()` | Make the mesh private (every device uses only the mesh's relays, logs in to them with NIP-42, leaves its own and the public ones) or shared again. Noscat logs in to no other relay. |
-| `pairing_uri()` | `String` | What the pairing QR shows: `noscat:<npub>`, plus `?relay=` for each of a private mesh's relays. |
+| `create_mesh(name)` | `()` | New mesh with this device as the only member. Since 0.11.0 its devices are its relays. |
+| `create_mesh_on_relays(name)` | `()` | New in 0.11.0, for tests and tools. A mesh on this device's relays, as before 0.11.0, so devices with an older version can be added. It switches to built-in relays by itself like any such mesh. |
+| `invite(target)` | `Invited` | Add a device (npub or `noscat:` URI). The device must be waiting in `join`: that is when it offers its key package. Without one this fails after 60 seconds with built-in relays, 10 on other relays (it may have to wait: not for a UI thread). Once this returns the device is a member. `Invited { welcome_accepted }`: whether a relay also took its invitation (the Welcome). When `false`, say "added, invitation not delivered yet": the Welcome is resent in the background (wrapped afresh each time) while a client runs for this directory, until the device shows up or a week passes, and `Member::state` is `Pending` meanwhile. A relay accepting it is not proof of delivery either, so it is resent (more slowly) until the device is seen. A used key package (one an earlier Add consumed) is refused; with nothing else to use, the error says the device must publish a fresh one (`noscat mesh join '<code>'` there). (New in 0.7.0; was `()`.) With none of the mesh's relays reachable it fails with an error starting "no relay reachable" (new in 0.8.0): within about 10 seconds, or after the 15 second publish wait when a relay still looked connected (nothing had been sent on it since the network went away): show it as is, the device is cut off from the relays, not the invitee at fault. |
+| `join(inviter, timeout)` | `()` | Wait for the inviter's invitation and join. The scanned QR is the trust anchor: only an invitation from that device is accepted or, with built-in relays, from another member its code names, into a mesh the scanned device is in. Pass the scanned code whole: when it names relays (`?relay=`, a private mesh's), the join goes through them alone, logged in (NIP-42). A device the mesh still lists (reinstalled with the same identity, or it never got its invitation) joins the same way: the inviter readmits it (new in 0.8.0; before, nothing happened and invite refused it as already a member). |
+| `mesh_relays()` / `is_private()` | `Vec<String>` / `bool` | The mesh's relays outside its own devices; with built-in relays these are the last resort and may be none. Whether the mesh is private (one with built-in relays always is). |
+| `relay_status()` | `RelayStatus` | New in 0.11.0. `{ built_in, waiting_for, reached, outside, last_resort }`. `built_in`: the mesh's devices are its relays: show "Built in". Until then, `waiting_for` lists the members (npubs) that have not said they run a relay themselves (they need an update, or were not online since theirs), and `reached` says whether some reachable member was reached from another network: a mesh switches by itself once the first is empty and the second true. `outside`: the relays outside the mesh. `last_resort`: those are in use, since no member answers. `Event::Roster` follows a switch: read it again then. |
+| `own_address()` | `OwnAddress` | New in 0.11.0. `{ public, direct, local }` (each address optional), to explain how to make this computer reachable. `direct`: it holds the public address itself, so there is no router to set up. `local`: where a router's port forward (UDP, `DEFAULT_LISTEN_PORT`) must point. Asks the mesh's reachable members and STUN servers, and public STUN servers only when it has neither and is not private by choice: call it when someone looks at that setting, not in the background. Blocks for up to a few seconds. |
+| `set_mesh_relays(relays)` | `()` | Replace the mesh's relays (1 to 16 `wss://` URLs). Every member moves to the new list. With built-in relays it may be empty (new in 0.11.0): there is no last resort then. |
+| `mesh_stun()` / `set_mesh_stun(servers)` | `Vec<String>` / `()` | The mesh's STUN servers (`ip:port`, no hostnames, at most 8; empty removes them). Members use a new list at once (from their next start before 0.11.0); config `stun_servers` overrides them. Without any, a shared mesh uses public STUN servers and a private mesh none; with built-in relays the mesh's reachable devices answer instead. The FFI has `meshStun()` and `setMeshStun(servers)` (both blocking). |
+| `set_private(bool)` | `()` | Make the mesh private (every device uses only the mesh's relays, logs in to them with NIP-42, leaves its own and the public ones) or shared again. Noscat logs in to no other relay. Fails in a mesh with built-in relays, which is always private. |
+| `stop()` | | New in 0.11.0. Stop the device now, telling linked members, though other handles remain (for a program about to exit). Dropping the last handle does the same. Blocks; not from async code. |
+| `pairing_uri()` | `String` | What the pairing QR shows: `noscat:<npub>`, plus `?relay=` for each of a private mesh's relays, or with built-in relays for this device and up to 3 reachable members, with their addresses. To put it on a screen use `open_pairing()`. |
+| `open_pairing()` | `String` | New in 0.11.0. `pairing_uri()`, for showing it. Also tells the mesh that this device shows its code: requests of devices that scan it then come here (`JoinRequest`), even when only another member can hear them. Call it when the code appears and every 15 seconds or so while it stays, since its addresses change. Blocks for a moment. |
 | `remove(target)` | `()` | Remove a member. Every member is an admin and may do this. Fails with "no relay reachable ..." when none of the mesh's relays is (see `invite`); so do `leave`, `set_mesh_relays`, `set_private` and `set_mesh_stun`, which commit too (new in 0.8.0). |
-| `leave(timeout)` | `()` | Leave; waits for another member to commit it. With none in time it forgets the mesh locally anyway: the request stays on the relays and the next member to come online completes it. The last member just forgets the mesh. When there is nothing to leave, the error message contains "this device is not in a mesh". |
-| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state, services`. `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: a join request from that device readmits it, so offer to join again from there). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s; a member it cannot reach is dialed less and less often, down to every 10 minutes, until a dial succeeds or it goes offline), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
+| `leave(timeout)` | `()` | Leave; waits for another member to commit it. With none in time it forgets the mesh locally anyway: the request stays on the relays and the next member to come online completes it. With built-in relays and no other member connected it fails at once (new in 0.11.0): nobody would hear of it. The last member just forgets the mesh. When there is nothing to leave, the error message contains "this device is not in a mesh". |
+| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state, services`. `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `reached` (new in 0.11.0): it is reachable and a member on another network got through to it; until then show a reachable device as not confirmed yet. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: a join request from that device readmits it, so offer to join again from there). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s; a member it cannot reach is dialed less and less often, down to every 10 minutes, until a dial succeeds or it goes offline), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
 | `member_age_secs(npub)` / `member_online(npub)` | `Option<u64>` / `bool` | Presence from adverts (sent every 2 minutes, fresh for 10). |
-| `join_requests()` | `Vec<JoinRequest>` | `npub, name, age_secs`: devices that asked to join in the last 15 minutes and are not members yet, oldest first. Read from the relays, so a process started after the request (a CLI next to a service) sees it too; the `JoinRequest` event is the live signal. Invite one with `invite(npub)`. Not in the FFI (the apps use the event). |
+| `join_requests()` | `Vec<JoinRequest>` | `npub, name, age_secs, code` (`code` new in 0.11.0, see `pairing_code`; `name` is always `None` with built-in relays): devices that asked to join in the last 15 minutes and are not members yet, oldest first. On other relays they are read from those, so a process started after the request (a CLI next to a service) sees them too. With built-in relays a device knows only what it heard, or was told, since it started: a joining device calls every few seconds. These include requests for another member's code, which raise no event here. The `JoinRequest` event is the live signal. Invite one with `invite(npub)`. Not in the FFI (the apps use the event). |
 | `network_changed()` | `()` | Re-check paths after a network switch. Apps call it when the platform reports a new default network (Wi-Fi to cellular and back): without it, paths through the old address take minutes to time out. |
 | `events()` | `Option<Receiver<Event>>` | Take the receiver once; pump it forever. |
 
@@ -260,7 +265,7 @@ Peers are bech32 npubs.
 | Variant | Fields | Meaning |
 |---|---|---|
 | `Listening` | `npub, addr` | Receiving is set up; the pairing QR banner belongs here. |
-| `TunnelUp` | `peer` | A connection with a member is up (dialed or accepted). |
+| `TunnelUp` | `peer` | A connection with a member is up (dialed or accepted). A device linked while it was being added gets it once it is a member. |
 | `TunnelClosed` | `peer, error` | It ended; `error` set when not a clean close. From 0.9, not sent when a newer connection to the same member had already opened (the older one ending, often by timing out, closes nothing the app sees). |
 | `TransferStarted` | `id, peer, name, size, incoming, path` | A transfer began, either direction; `id` names it in every later transfer event. `path` is the source of a send, `None` on a receive. |
 | `TransferDone` | `id, peer, path` | Whole file verified (sha256) and in place. On send, `path` is the source; on receive, the final file, whose name may differ from the sent one when it was taken. |
@@ -280,7 +285,7 @@ Peers are bech32 npubs.
 | `ServicesChanged` | | A member's services changed, or the name of one that has some (so its URLs), or the roster: read `mesh_services()` again. New in 0.8.0. |
 | `MeshChangeUndone` | | A membership change of ours lost a race with another member's; retry it. |
 | `MeshLeft` | | Removed, or left. |
-| `JoinRequest` | `peer, name` | A device that scanned this device's QR (or otherwise knows its npub) asks to be invited: prompt, then `invite(peer)`. Only while in a mesh; at most once per request. |
+| `JoinRequest` | `peer, name, code` | A device that scanned this device's QR (or otherwise knows its npub) asks to be invited: show a prompt with `code`, which the person compares with the code on that device's screen, then `invite(peer)`. Drop the prompt when `peer` is in the roster, or after 15 minutes (another member may have added it). With built-in relays the device has no name before it is added. Only while in a mesh; at most once per request. |
 | `AccessRequest` | `id, peer, group` | A member asks for a group set to ask: prompt (allow once, always allow, deny), then `answer_access(id, ..)` within `ACCESS_ASK_TIMEOUT` (60 s). Only after `set_access_prompts(true)`. |
 | `AccessResolved` | `id, peer, group, outcome` | An asked request ended (answered here, by the CLI, or timed out): close its prompt. |
 | `AccessRefused` | `peer, group, service?` | The rules refused a member something (new in 0.10.0; `service` when a service's rule did): refresh Activity. A member retrying the same thing raises it at most once a second, and once more when that second is up, so the last count is always announced. A new variant, so exhaustive matches need it. |
@@ -332,7 +337,7 @@ same `mesh_dir`), and otherwise run the device just for the call.
 | `mesh_members(dir, relays?)` | The members. Presence (`online`, `last_seen_secs`) is only known while a client runs for `dir`. |
 | `mesh_sync(dir, wait_secs, relays?)` | The members after catching up: immediate when a client runs for `dir`, else after running the device for `wait_secs`. |
 | `mesh_create(dir, name, relays?)` | New mesh with this device as the only member. |
-| `mesh_invite(dir, npub, relays?)` | Add a device; it must be running or in `mesh_join`. Returns `Boolean` (new in 0.7.0): whether a relay accepted its invitation; `false` = added, invitation not delivered yet (see `invite` above; resent while a client runs for `dir`). |
+| `mesh_invite(dir, npub, relays?)` | Add a device; it must be in `mesh_join`. Returns `Boolean` (new in 0.7.0): whether a relay accepted its invitation; `false` = added, invitation not delivered yet (see `invite` above; resent while a client runs for `dir`). |
 | `mesh_remove(dir, npub, relays?)` | Remove a member. |
 | `mesh_leave(dir, timeout_secs, relays?)` | Leave; waits for another member to complete it (see `leave` above for the timeout case). Deleting `dir` afterwards, once no client runs on it, makes the next join a new device. |
 
@@ -408,6 +413,8 @@ New in 0.10.0 (LAN services): `Service` gains `host?` (a string, "192.168.1.50";
 
 New in 0.10.0 (backup hosts): records `SharedService { name, hosts }` and `SharedHost { npub, service }`; `sharedServices()`, `setSharedService(service)`, `removeSharedService(name)`, `sharedUrl(name)` and `sharedHost(name)`, as in the client.
 
+New in 0.11.0: `openPairing()`, `MeshMember.reached`, `JoinRequest.code`, the record `RelayStatus { builtIn, waitingFor, reached, outside, lastResort }` with `relayStatus()`, `setMeshRelays(relays)` (an empty list turns the last resort off in a mesh with built-in relays), and the function `pairingCode(joiner, inviter)`, all as in the client and all blocking. There is no `ownAddress`: a phone is never the reachable device.
+
 Threading contract (the Android app's rules 5 and 6, restated because they
 are the ones apps keep violating):
 
@@ -423,8 +430,8 @@ The Rust `Event` set with `path: String` instead of `PathBuf`,
 without `path`, and `Roster { members: List<MeshMember> }`. New in 0.5:
 `TransferStarted` (with `path: String?`) and an `id` on every transfer
 event, `MeshJoined`, `Roster`, `MemberSeen`, `MeshChangeUndone`, `MeshLeft`,
-`JoinRequest { peer, name? }` (a device that scanned this one's QR asks
-to be invited: show a prompt, then `invite(peer)`). New in 0.6: `AccessRequest { id, peer, group }`,
+`JoinRequest { peer, name?, code }` (a device that scanned this one's QR asks
+to be invited: show a prompt with `code`, then `invite(peer)`; `code` is new in 0.11.0). New in 0.6: `AccessRequest { id, peer, group }`,
 `AccessResolved { id, peer, group, outcome }`, `AccessRefused { peer, group, service? }` (new in 0.10.0), `TerminalWaiting { peer }`,
 `TerminalOpened { id, peer }`, `TerminalClosed { id, peer, secs, error? }`,
 `TerminalOutput { session, data: ByteArray }` and
@@ -439,17 +446,22 @@ to be invited: show a prompt, then `invite(peer)`). New in 0.6: `AccessRequest {
   membership, written 0600 and atomically), `mesh-history.json` (the
   rollback snapshots of recent commits, written with each commit; state
   from 0.7 moves its history there on first open) and `relay-sync.json`
-  (where the relay subscription resumes). The identity lives wherever
+  (where the relay subscription resumes). Since 0.11.0 also `relay/` (the
+  events this device keeps for its mesh), `addresses.json` (where members were
+  last reachable), `nearby.json` (where they were last on this network) and
+  `posted.json` (what the last resort has). A `relay/` that cannot be read is
+  moved to `relay-unreadable/` and starts empty: the others have what was in it. The identity lives wherever
   `IdentitySource` says; the CLI and apps keep `identity.nsec` next to
   the state.
 - A mesh is a Marmot group (MLS). Noscat meshes interoperate with
   White Noise and other MDK clients: a White Noise account can be invited
-  into a mesh and a Noscat device into a White Noise group. Only Noscat
+  into a mesh on outside relays (not one with built-in relays, which it
+  cannot reach) and a Noscat device into a White Noise group. Only Noscat
   devices use the data plane.
 - Every member is an admin. Two members changing membership within
   seconds of each other converge on one result; the loser sees
   `MeshChangeUndone` (ADR 0007).
-- `join` accepts only an invitation from the named inviter.
+- `join` accepts only an invitation from the named inviter, or another member its code names.
 - After joining, a device drops its key package's private keys and asks
   the relays to delete the published package (NIP-09); members refuse a
   key package an earlier Add consumed. Invitations are resent until the

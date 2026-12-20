@@ -4,18 +4,20 @@ members = ["crates/noscat-core", "crates/noscat", "crates/noscat-client", "crate
 exclude = ["third_party"]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 license = "MIT"
 authors = ["noscat contributors"]
 repository = "https://github.com/Letdown2491/noscat"
 
 [workspace.dependencies]
+scrypt = { version = "0.11", default-features = false }
+if-addrs = "0.15"
 # The version on this workspace dependency must stay in lockstep with the
 # workspace version: crates.io rejects path-only dependencies, so the
 # published `noscat` crate pins `noscat-core` by this version.
-noscat-core = { path = "crates/noscat-core", version = "0.10.0" }
-noscat-client = { path = "crates/noscat-client", version = "0.10.0" }
+noscat-core = { path = "crates/noscat-core", version = "0.11.0" }
+noscat-client = { path = "crates/noscat-client", version = "0.11.0" }
 nostr = { version = "0.45.8", features = ["nip44", "nip59"] }
 nostr-sdk = { version = "0.45.7" }
 secp256k1 = { version = "0.30", default-features = false, features = ["alloc", "std", "rand"] }
@@ -35,11 +37,11 @@ base64 = "0.22"
 chacha20poly1305 = "0.11"
 tls_codec = "0.5"
 ed25519-dalek = "3"
-# 0.5 data plane (ADR 0002, 0003). Pinned exactly: the fork moves fast.
-# Without default features: once FIPS makes BlueZ BLE and the nftables
-# gateway optional (our copy in third_party does already), glibc builds
-# leave out bluer (libdbus) and the GPL rustables, which noscat never uses.
-nvpn-fips-core = { version = "=0.4.124", default-features = false }
+# The data plane (ADR 0002, 0003): our copy of nvpn-fips-core, published
+# under this name until FIPS releases the fixes (third_party/README.md).
+# Pinned exactly. Without default features glibc builds leave out bluer
+# (libdbus) and the GPL rustables, which noscat never uses.
+noscat-fips-core = { path = "third_party/nvpn-fips-core", version = "=0.1.0", default-features = false }
 # FIPS speaks nostr 0.44 events; adverts cross the seam as JSON.
 fips-nostr = { package = "nostr", version = "0.44", default-features = false, features = ["std"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
@@ -66,13 +68,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
 
-# FIPS with fixes not released upstream yet (third_party/README.md says
-# which, and when each copy goes). A path patch: every build of this
-# workspace uses it, and the apps' release builds patch to the same copy
-# at the noscat tag. Crates published from here still name the crates.io
-# version, so `cargo install noscat` gets the unpatched crate.
 [patch.crates-io]
-nvpn-fips-core = { path = "third_party/nvpn-fips-core" }
+# DEVELOPMENT of 0.11.0: the checkout beside this one. Goes once
+# noscat-relay 0.5.0 is on crates.io.
+noscat-relay = { path = "../noscat-relay" }
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -84,3 +83,11 @@ strip = true
 # slower. Not panic = "abort": a panic in one background task would take
 # the whole device down instead of that task.
 codegen-units = 1
+
+# The pairing code is slow on purpose: not ten times slower in debug builds.
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

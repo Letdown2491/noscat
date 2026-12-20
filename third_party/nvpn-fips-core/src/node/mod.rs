@@ -428,6 +428,8 @@ pub struct Node {
     /// initiated against an mDNS-observed endpoint is what proves the
     /// peer holds the matching private key.
     lan_discovery: Option<Arc<crate::discovery::lan::LanDiscovery>>,
+    /// Where peers were seen on the local network, the newest last.
+    lan_seen: std::collections::VecDeque<crate::discovery::lan::LanDiscoveredPeer>,
     /// Host-global fixed-UDP rendezvous and authenticated capability roster.
     /// It never changes application-owned outbound connectivity.
     local_rendezvous: local_rendezvous::LocalRendezvous,

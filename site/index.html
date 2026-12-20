@@ -58,12 +58,12 @@
       <p class="note">Version {{version}}, MIT licensed, written in Rust.</p>
     </div>
 
-    <div class="term" role="img" aria-label="A terminal: a Raspberry Pi creates a mesh, a laptop asks to join, the Pi invites it, and the laptop sends a file and opens a shell on the Pi.">
+    <div class="term" role="img" aria-label="A terminal: a Raspberry Pi creates a mesh, a laptop asks to join, both show the same code, the Pi lets it in, and the laptop sends a file and opens a shell on the Pi.">
       <pre><span class="host b">pi $</span> noscat mesh create home
 <span class="host b">pi $</span> noscat up --reachable
-<span class="sep"></span><span class="host">laptop $</span> noscat mesh join noscat:npub1x7k…q9m
-<span class="sep"></span><span class="out"># 🙋 laptop (npub1f3a…2vd) asks to join;</span>
-<span class="out">#    type `invite npub1f3a…2vd` to add it</span>
+<span class="sep"></span><span class="host">laptop $</span> noscat mesh join 'noscat:npub1x7k…'
+<span class="sep"></span><span class="out"># 🙋 npub1f3a…2vd asks to join with code</span>
+<span class="out">#    QQG6-HG29; type `invite npub1f3a…2vd`</span>
 invite npub1f3a…2vd
 <span class="sep"></span><span class="host">laptop $</span> noscat send ./report.pdf npub1x7k…q9m
 <span class="host">laptop $</span> noscat shell pi <span class="cursor"></span></pre>
@@ -79,7 +79,7 @@ invite npub1f3a…2vd
     <div class="but">
       <div>
         <h3>No company in the control plane</h3>
-        <p>Membership is a Marmot group (MLS, the IETF group encryption standard) carried by ordinary Nostr relays. Use public ones or run your own.</p>
+        <p>Membership is a Marmot group (MLS, the IETF group encryption standard) carried by Nostr relays, and the relays are your own devices. No domain, certificate or outside server is needed.</p>
       </div>
       <div>
         <h3>No coordinator, no owner</h3>
@@ -100,57 +100,10 @@ invite npub1f3a…2vd
 <section class="band raised" id="how">
   <div class="wrap">
     <div class="section-head">
-      <h2>Membership goes through a relay. Your data doesn’t.</h2>
+      <h2>Your devices are the whole network.</h2>
     </div>
-    <div class="seg" role="group" aria-label="Which mesh to show">
-      <button type="button" data-show="plane-private" aria-pressed="true">Private mesh</button>
-      <button type="button" data-show="plane-shared" aria-pressed="false">On public relays</button>
-    </div>
-
-    <div class="planes" id="plane-shared" hidden>
-      <div class="diagram"><svg viewBox="0 0 720 380" role="img" aria-label="Three public Nostr relays above four devices. Dashed lines from devices to relays carry encrypted membership; solid lines between devices carry data directly.">
-            <g>
-              <rect x="40" y="24" width="190" height="44" rx="10" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-opacity="0.7"/>
-              <text x="135" y="51" text-anchor="middle">relay.snort.social</text>
-              <rect x="265" y="24" width="190" height="44" rx="10" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-opacity="0.7"/>
-              <text x="360" y="51" text-anchor="middle">relay.ditto.pub</text>
-              <rect x="490" y="24" width="190" height="44" rx="10" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-opacity="0.7"/>
-              <text x="585" y="51" text-anchor="middle">nostr.mom</text>
-            </g>
-            <g stroke="var(--accent-2)" stroke-width="1.5" stroke-dasharray="4 6" fill="none" stroke-opacity="0.8">
-              <path d="M110 230 L135 68"/><path d="M290 300 L360 68"/><path d="M450 220 L585 68"/><path d="M450 220 L360 68"/><path d="M620 290 L585 68"/>
-            </g>
-            <g stroke="var(--accent)" stroke-width="3" fill="none">
-              <path class="data-line" d="M110 230 L290 300"/><path class="data-line" d="M110 230 L450 220"/><path class="data-line" d="M290 300 L450 220"/><path class="data-line" d="M450 220 L620 290"/><path class="data-line" d="M290 300 L620 290"/>
-            </g>
-            <g>
-              <circle cx="110" cy="230" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="110" y="268" text-anchor="middle">laptop</text><text x="110" y="286" text-anchor="middle" class="sub">behind NAT</text>
-              <circle cx="290" cy="300" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="290" y="338" text-anchor="middle">phone</text><text x="290" y="356" text-anchor="middle" class="sub">on mobile data</text>
-              <circle cx="450" cy="220" r="18" fill="var(--accent)"/>
-              <text x="450" y="262" text-anchor="middle">raspberry pi</text><text x="450" y="280" text-anchor="middle" class="sub">--reachable</text>
-              <circle cx="620" cy="290" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="620" y="328" text-anchor="middle">desktop</text><text x="620" y="346" text-anchor="middle" class="sub">same LAN: mDNS</text>
-            </g>
-          </svg>
-</div>
-      <div class="legend">
-        <div>
-          <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="4 5"/></svg>
-          <h3>Membership over Nostr</h3>
-          <p>Invitations, removals, key packages and presence travel as MLS messages through public relays. The relays never learn who is in a mesh, what the devices are called or where they are.</p>
-        </div>
-        <div>
-          <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg>
-          <h3>Data device to device</h3>
-          <p>Files, chat and forwarded ports go over FIPS, an encrypted overlay keyed by the same identities, with QUIC streams on top. Devices behind NAT connect directly where they can and through a reachable member otherwise.</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="planes" id="plane-private">
-      <div class="diagram"><svg viewBox="0 0 720 400" role="img" aria-label="Your own server at the top runs the relay, STUN and a reachable Noscat device. Four devices below talk to it and to each other. Public relays and public STUN servers off to the sides are never contacted.">
+    <div class="planes">
+      <div class="diagram"><svg viewBox="0 0 720 400" role="img" aria-label="One reachable device at the top, such as a small server, runs Noscat. Four devices below talk to it and to each other. Public relays and public STUN servers off to the sides are never contacted.">
             <g>
               <rect x="20" y="30" width="170" height="60" rx="10" fill="none" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 5"/>
               <text x="105" y="57" text-anchor="middle" class="ghost">public relays</text>
@@ -161,8 +114,8 @@ invite npub1f3a…2vd
             </g>
             <rect x="225" y="10" width="270" height="122" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
             <text x="360" y="34" text-anchor="middle">your server (a small VPS)</text>
-            <text x="360" y="56" text-anchor="middle" class="sub">noscat-relay: members only</text>
-            <text x="360" y="75" text-anchor="middle" class="sub">STUN on UDP 3478</text>
+            <text x="360" y="56" text-anchor="middle" class="sub">Noscat, --reachable</text>
+            <text x="360" y="75" text-anchor="middle" class="sub">one open port: UDP 41641</text>
             <g stroke="var(--accent-2)" stroke-width="1.5" stroke-dasharray="4 6" fill="none" stroke-opacity="0.85">
               <path d="M110 250 L250 132"/><path d="M280 320 L300 132"/><path d="M460 320 L420 132"/><path d="M630 250 L470 132"/>
             </g>
@@ -171,7 +124,6 @@ invite npub1f3a…2vd
               <path class="data-line" d="M110 250 L280 320"/><path class="data-line" d="M280 320 L460 320"/><path class="data-line" d="M460 320 L630 250"/>
             </g>
             <circle cx="360" cy="132" r="17" fill="var(--accent)"/>
-            <text x="360" y="94" text-anchor="middle" class="sub">Noscat, --reachable</text>
             <g>
               <circle cx="110" cy="250" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
               <text x="110" y="288" text-anchor="middle">laptop</text><text x="110" y="306" text-anchor="middle" class="sub">café Wi-Fi</text>
@@ -187,8 +139,8 @@ invite npub1f3a…2vd
       <div class="legend">
         <div>
           <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="4 5"/></svg>
-          <h3>Your relay, members only</h3>
-          <p>noscat-relay serves only your mesh's devices, which log in with their keys. Your devices stop using public relays, and because the relay also runs STUN, no public STUN server learns their addresses.</p>
+          <h3>Every device is a relay</h3>
+          <p>Invitations, removals and presence travel as MLS messages between your devices, each of which keeps them for the others. Only members can ask for them, and no public relay or STUN server is contacted.</p>
         </div>
         <div>
           <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg>
@@ -295,7 +247,7 @@ scoop install noscat</pre><button type="button">copy</button></div>
   <div class="wrap proto">
     <div class="section-head">
       <h2>The protocol is documented</h2>
-      <p class="lede">Everything Noscat sends is specified in a draft NIP, so other clients can be written against it. A White Noise account can also be invited into a mesh.</p>
+      <p class="lede">Everything Noscat sends is specified in a draft NIP, so other clients can be written against it.</p>
     </div>
     <div class="cta">
       <a class="btn ghost" href="https://github.com/Letdown2491/noscat/blob/main/docs/nip-noscat.md">Read the NIP</a>

@@ -11,8 +11,8 @@
 
 [package]
 edition = "2024"
-name = "nvpn-fips-core"
-version = "0.4.124"
+name = "noscat-fips-core"
+version = "0.1.0"
 authors = [
     "Nostr VPN contributors",
     "Johnathan Corgan <jcorgan@corganlabs.com>",
@@ -23,10 +23,10 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Nostr VPN's reusable FIPS mesh, endpoint, transport, and protocol library"
+description = "Noscat's copy of nvpn-fips-core 0.4.124, with fixes its authors have not released yet"
 readme = "README.md"
 license = "MIT"
-repository = "https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/fips"
+repository = "https://github.com/Letdown2491/noscat"
 resolver = "2"
 
 [features]

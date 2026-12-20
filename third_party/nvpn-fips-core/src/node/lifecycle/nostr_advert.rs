@@ -11,6 +11,7 @@ impl Node {
 
         let mut endpoints = Vec::new();
         let mut has_udp_nat = false;
+        let stun_servers = self.config.node.discovery.nostr.current_stun_servers();
 
         for (transport_id, handle) in &self.transports {
             if self.is_local_rendezvous_transport(transport_id) || !handle.is_operational() {
@@ -77,7 +78,7 @@ impl Node {
                                 None => {}
                             }
                         }
-                    } else {
+                    } else if !stun_servers.is_empty() {
                         endpoints.push(OverlayEndpointAdvert {
                             transport: OverlayTransportKind::Udp,
                             addr: "nat".to_string(),
@@ -186,8 +187,7 @@ impl Node {
             identifier: ADVERT_IDENTIFIER.to_string(),
             version: ADVERT_VERSION,
             endpoints,
-            stun_servers: has_udp_nat
-                .then(|| self.config.node.discovery.nostr.stun_servers.clone()),
+            stun_servers: has_udp_nat.then_some(stun_servers),
         })
     }
 

@@ -43,7 +43,7 @@ pub use identity::{IdentitySource, ResolvedIdentity, resolve_identity};
 pub use neighbor_rotation::NeighborRotationConfig;
 pub use node::{
     BloomConfig, BuffersConfig, CacheConfig, ControlConfig, DiscoveryConfig, LimitsConfig,
-    NodeConfig, NostrDiscoveryConfig, NostrDiscoveryPolicy, NostrPeerfindingSource,
+    LiveStunServers, NodeConfig, NostrDiscoveryConfig, NostrDiscoveryPolicy, NostrPeerfindingSource,
     RateLimitConfig, RekeyConfig, RetryConfig, RoutingConfig, RoutingMode, SessionConfig,
     SessionMmpConfig, TreeConfig,
 };
@@ -660,7 +660,10 @@ impl Config {
             .iter()
             .any(|(_, cfg)| cfg.advertise_on_nostr() && !cfg.is_public());
 
-        if nostr.enabled && has_nat_udp_advert && nostr.stun_servers.is_empty() {
+        if nostr.enabled
+            && has_nat_udp_advert
+            && nostr.live_stun_servers.get().is_none()
+            && nostr.stun_servers.is_empty() {
             return Err(ConfigError::Validation(
                 "NAT UDP advert publishing requires `node.discovery.nostr.stun_servers` to be non-empty".to_string(),
             ));

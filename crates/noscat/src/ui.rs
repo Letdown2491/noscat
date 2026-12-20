@@ -1,7 +1,7 @@
 //! Terminal output: event narration (`# ` lines on stderr), the pairing
 //! QR, the member table and the chat prompt of `noscat up`.
 
-use noscat_client::{Client, Event, Member};
+use noscat_client::{Client, Event, Member, OwnAddress, RelayStatus};
 
 use crate::clipboard;
 use crate::control::{Row, RowState};
@@ -42,6 +42,64 @@ pub fn age(secs: u64) -> String {
     }
 }
 
+/// What `noscat mesh relays` says.
+pub fn relay_lines(s: &RelayStatus, private: bool, members: &[Member]) -> Vec<String> {
+    let mut out = Vec::new();
+    if s.built_in {
+        out.push("relays: built in (every device of this mesh is one)".to_string());
+        if s.outside.is_empty() {
+            return out;
+        }
+        out.push(match s.last_resort {
+            true => "in use now, because no member answers:".into(),
+            false => "asked only when no member answers (`noscat mesh relays remove <url>` stops that):".into(),
+        });
+    } else {
+        out.push(format!(
+            "mesh relays ({}):",
+            if private { "private: devices use only these relays and log in to them" } else { "shared: devices also use their own relays" }
+        ));
+    }
+    out.extend(s.outside.iter().map(|r| format!("  {r}")));
+    if s.built_in {
+        return out;
+    }
+    if !s.waiting_for.is_empty() {
+        let name = |npub: &String| members.iter().find(|m| m.npub == *npub).and_then(|m| m.name.clone()).unwrap_or_else(|| npub.clone());
+        let names: Vec<String> = s.waiting_for.iter().map(name).collect();
+        out.push(format!("the mesh stops needing these once every device runs Noscat 0.11 or newer; waiting for {}", names.join(", ")));
+    } else if !s.reached && members.len() > 1 {
+        out.push("the mesh stops needing these once a device that can be reached from the internet is confirmed from another network".into());
+    }
+    out
+}
+
+/// What to do about a mesh with no device, or only one, that the internet
+/// reaches. Nothing when there is nothing to do.
+pub fn reachable_lines(members: &[Member], here: &OwnAddress) -> Vec<String> {
+    let reachable: Vec<&Member> = members.iter().filter(|m| m.reachable).collect();
+    if reachable.iter().filter(|m| m.reached).count() > 1 || members.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = vec![match reachable.len() {
+        0 => "no device of this mesh can be reached from the internet: devices on different networks may not find each other".to_string(),
+        n if n > 1 => return vec!["not every device set up to be reached from the internet is confirmed yet: that takes a device on another network".to_string()],
+        _ => "only one device can be reached from the internet: a second one keeps the others connected while it is off".to_string(),
+    }];
+    if reachable.iter().any(|m| m.this_device) {
+        return out;
+    }
+    out.push(match (here.direct, here.local) {
+        (true, _) => "this computer is directly on the internet: start it with `noscat up --reachable`".into(),
+        (false, Some(local)) => format!(
+            "to make it this computer: forward UDP port {} on your router to {local}, then start it with `noscat up --reachable`",
+            noscat_client::DEFAULT_LISTEN_PORT
+        ),
+        (false, None) => "to make it this computer: start it with `noscat up --reachable`".into(),
+    });
+    out
+}
+
 /// What an invite reports: added, and whether a relay took the invitation.
 pub fn invited_line(target: &str, welcome_accepted: bool) -> String {
     if welcome_accepted {
@@ -58,7 +116,7 @@ pub fn print_members(mesh: Option<&str>, rows: &[Row]) {
     match mesh {
         Some(name) => println!("mesh {name:?}, {} member(s)", rows.len()),
         None => {
-            println!("not in a mesh (create one with `noscat mesh create <name>` or join with `noscat mesh join <npub>`)");
+            println!("not in a mesh (create one with `noscat mesh create <name>` or join with `noscat mesh join '<code>'`)");
             return;
         }
     }
@@ -76,7 +134,11 @@ pub fn print_members(mesh: Option<&str>, rows: &[Row]) {
                 (_, None) => "not seen yet".to_string(),
             }
         };
-        let reach = if r.reachable { ", reachable" } else { "" };
+        let reach = match (r.reachable, r.reached) {
+            (true, true) => ", reachable",
+            (true, false) => ", reachable (not confirmed yet)",
+            _ => "",
+        };
         // Only a running `up` keeps connections, so only say "connected"
         // when it is; its absence claims nothing.
         let conn = if r.connected { ", connected" } else { "" };
@@ -180,10 +242,10 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             Some(e) => eprintln!("# ⚠️  terminal for {} could not start: {e}", label(members, peer)),
             None => eprintln!("# 🖥️  {}'s terminal session {id} ended after {secs} s", label(members, peer)),
         },
-        Event::JoinRequest { peer, name } => {
+        Event::JoinRequest { peer, name, code } => {
             let who = name.as_deref().unwrap_or("a device");
             eprintln!(
-                "# 🙋 {who} ({peer}) asks to join; type `invite {peer}` to add it \
+                "# 🙋 {who} ({peer}) asks to join with code {code}; if its screen shows the same code, type `invite {peer}` to add it \
                  (or, from another terminal, `noscat mesh requests`)"
             );
         }

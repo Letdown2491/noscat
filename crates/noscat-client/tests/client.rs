@@ -1,6 +1,10 @@
 //! Two clients against an in-process relay: create, invite, join, chat,
 //! a file transfer, forwards to the default service and to a served port.
 
+#[path = "../../noscat-core/tests/common/mod.rs"]
+mod common;
+use common::mock_relay;
+
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -101,7 +105,7 @@ fn roundtrip(local: SocketAddr, msg: &[u8]) -> Vec<u8> {
 fn two_clients_end_to_end() {
     watchdog("two_clients_end_to_end", 180);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
 
     let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
@@ -125,7 +129,7 @@ fn two_clients_end_to_end() {
     let (ea, eb) = (a.events().unwrap(), b.events().unwrap());
 
     // Mesh.
-    a.create_mesh("home").unwrap();
+    a.create_mesh_on_relays("home").unwrap();
     assert_eq!(a.mesh_name().as_deref(), Some("home"));
     let joiner = {
         let b = b.clone();
@@ -276,7 +280,7 @@ fn two_clients_end_to_end() {
 fn dropping_the_client_frees_the_directory() {
     watchdog("dropping_the_client_frees_the_directory", 180);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let dir = tmp("reuse");
     let cfg = || ClientConfig {
@@ -291,7 +295,7 @@ fn dropping_the_client_frees_the_directory() {
     };
 
     let first = Client::start(cfg()).unwrap();
-    first.create_mesh("home").unwrap();
+    first.create_mesh_on_relays("home").unwrap();
     let helper = Client::running(&dir).expect("registered while running");
     assert!(matches!(Client::start(cfg()), Err(ClientError::Busy(_))), "a second client must not open a running directory");
     drop(helper);
@@ -324,7 +328,7 @@ fn join_over(rt: &tokio::runtime::Runtime, a_relays: Vec<String>, url: &str) {
     };
     let a = Client::start(cfg(&ida, a_relays, "relay-a")).unwrap();
     let b = Client::start(cfg(&idb, vec![url.to_string()], "relay-b")).unwrap();
-    a.create_mesh("home").unwrap();
+    a.create_mesh_on_relays("home").unwrap();
     let joiner = {
         let b = b.clone();
         let inviter = a.npub().to_string();
@@ -342,7 +346,7 @@ fn join_over(rt: &tokio::runtime::Runtime, a_relays: Vec<String>, url: &str) {
 fn a_dead_relay_does_not_block() {
     watchdog("a_dead_relay_does_not_block", 180);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let dead = format!("ws://127.0.0.1:{}", free_tcp_port());
     let t0 = std::time::Instant::now();
@@ -378,7 +382,7 @@ fn a_relay_that_comes_up_later_is_used() {
     // alpha's connection task retries every 10 seconds at first.
     let deadline = std::time::Instant::now() + Duration::from_secs(40);
     loop {
-        if a.create_mesh("home").is_ok() {
+        if a.create_mesh_on_relays("home").is_ok() {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "alpha never reached the relay");
@@ -406,7 +410,7 @@ fn a_relay_that_comes_up_later_is_used() {
 fn join_requests_are_listed_until_invited() {
     watchdog("join_requests_are_listed_until_invited", 180);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
     let cfg = |id: &noscat_core::Identity, name: &str| ClientConfig {
@@ -422,7 +426,7 @@ fn join_requests_are_listed_until_invited() {
     };
     let a = Client::start(cfg(&ida, "req-a")).unwrap();
     let b = Client::start(cfg(&idb, "req-b")).unwrap();
-    a.create_mesh("home").unwrap();
+    a.create_mesh_on_relays("home").unwrap();
     assert!(a.join_requests().is_empty());
 
     let joiner = {
@@ -467,7 +471,7 @@ fn mesh_pair(url: &str) -> (Client, Client, Receiver<Event>, Receiver<Event>) {
     let mut a = Client::start(cfg(&ida, pa, "viewer")).unwrap();
     let mut b = Client::start(cfg(&idb, pb, "host")).unwrap();
     let (ea, eb) = (a.events().unwrap(), b.events().unwrap());
-    a.create_mesh("home").unwrap();
+    a.create_mesh_on_relays("home").unwrap();
     let joiner = {
         let b = b.clone();
         let inviter = a.npub().to_string();
@@ -507,7 +511,7 @@ fn an_unanswered_ask_is_refused_after_the_timeout() {
     use noscat_client::{AccessAnswer, AccessGroup, AccessOutcome, ACCESS_ASK_TIMEOUT};
     watchdog("an_unanswered_ask_is_refused_after_the_timeout", 240);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, ea, eb) = mesh_pair(&url);
     let (an, bn) = (a.npub().to_string(), b.npub().to_string());
@@ -529,7 +533,10 @@ fn an_unanswered_ask_is_refused_after_the_timeout() {
     assert!(err.to_string().contains("not permitted"), "{err}");
     assert!(started.elapsed() >= ACCESS_ASK_TIMEOUT, "refused before the timeout: {:?}", started.elapsed());
     wait(&eb, "resolved", |e| match e {
-        Event::AccessResolved { id: rid, outcome, .. } if *rid == id => Some(assert_eq!(*outcome, AccessOutcome::TimedOut)),
+        Event::AccessResolved { id: rid, outcome, .. } if *rid == id => {
+            let _: () = assert_eq!(*outcome, AccessOutcome::TimedOut);
+            Some(())
+        },
         _ => None,
     });
     assert_eq!(b.access_requests()[0].outcome, AccessOutcome::TimedOut);
@@ -547,7 +554,7 @@ fn a_terminal_runs_cmd_on_windows() {
     use noscat_client::{AccessGroup, AccessRule};
     watchdog("a_terminal_runs_cmd_on_windows", 240);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, _ea, eb) = mesh_pair(&url);
     let (an, bn) = (a.npub().to_string(), b.npub().to_string());
@@ -582,7 +589,7 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
     use noscat_client::{AccessAnswer, AccessGroup, AccessOutcome};
     watchdog("a_terminal_asks_first_then_runs_a_real_shell", 240);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, ea, eb) = mesh_pair(&url);
     let (an, bn) = (a.npub().to_string(), b.npub().to_string());
@@ -706,7 +713,7 @@ fn blocking_a_member_ends_what_it_has_open() {
     use noscat_client::{AccessGroup, AccessRule};
     watchdog("blocking_a_member_ends_what_it_has_open", 240);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, _ea, eb) = mesh_pair(&url);
     let (an, bn) = (a.npub().to_string(), b.npub().to_string());
@@ -758,7 +765,7 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
     use noscat_client::{AccessGroup, AccessRule};
     watchdog("a_removed_member_loses_its_allows_and_keeps_its_blocks", 300);
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, _ea, _eb) = mesh_pair(&url);
     let idc = noscat_core::Identity::generate();
@@ -809,8 +816,13 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
 
     a.remove(&cn).unwrap();
     b_lists(&cn, false);
+    // Its rules go right after it does.
+    let deadline = Instant::now() + T;
+    while b.access_of(&cn).unwrap().control != AccessRule::Ask {
+        assert!(Instant::now() < deadline, "a removed member keeps an allow");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let rules = b.access_of(&cn).unwrap();
-    assert_eq!(rules.control, AccessRule::Ask, "a removed member keeps an allow");
     assert_eq!(rules.send, AccessRule::Deny, "a removed member loses a block");
 
     // Added back with the same key: still the defaults, and still blocked.
@@ -848,7 +860,7 @@ fn the_default_service_can_be_another_device_on_the_lan() {
         return;
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let relay = rt.block_on(nostr_relay_builder::MockRelay::run()).unwrap();
+    let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, ea, _eb) = mesh_pair(&url);
     let svc = {

@@ -344,6 +344,7 @@ impl Node {
         {
             debug!(%error, "Failed to refresh local advert after network rebind");
         }
+        self.redial_seen_lan_peers().await;
 
         Ok(refreshed)
     }

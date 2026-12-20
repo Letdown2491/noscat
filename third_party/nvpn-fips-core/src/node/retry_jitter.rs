@@ -9,6 +9,9 @@ const QUIET_TRAVERSAL_DIRECT_REFRESH_JITTER_MS: u64 = 10_000;
 // deadline while the per-tick peer budget below prevents a probe storm.
 const ACTIVE_DIRECT_REFRESH_RETRY_DELAY_MS: u64 = 1_000;
 const ACTIVE_DIRECT_REFRESH_RETRY_JITTER_MS: u64 = 1_000;
+// A pair that cannot go direct (two symmetric NATs, say) must not punch every
+// second forever: each refresh in a row waits twice as long as the last.
+const ACTIVE_DIRECT_REFRESH_RETRY_MAX_MS: u64 = 60_000;
 const ACTIVE_DIRECT_REFRESH_NO_TRANSPORT_COOLDOWN_MS: u64 = 30_000;
 
 fn node_addr_jitter_ms(node_addr: &NodeAddr, max_ms: u64) -> u64 {
@@ -25,9 +28,12 @@ fn quiet_traversal_refresh_jitter_ms(node_addr: &NodeAddr) -> u64 {
     node_addr_jitter_ms(node_addr, QUIET_TRAVERSAL_DIRECT_REFRESH_JITTER_MS)
 }
 
-fn active_direct_refresh_retry_delay_ms(node_addr: &NodeAddr) -> u64 {
-    ACTIVE_DIRECT_REFRESH_RETRY_DELAY_MS.saturating_add(node_addr_jitter_ms(
-        node_addr,
-        ACTIVE_DIRECT_REFRESH_RETRY_JITTER_MS,
-    ))
+fn active_direct_refresh_retry_delay_ms(node_addr: &NodeAddr, refreshes: u32) -> u64 {
+    ACTIVE_DIRECT_REFRESH_RETRY_DELAY_MS
+        .saturating_add(node_addr_jitter_ms(
+            node_addr,
+            ACTIVE_DIRECT_REFRESH_RETRY_JITTER_MS,
+        ))
+        .saturating_mul(1 << refreshes.min(16))
+        .min(ACTIVE_DIRECT_REFRESH_RETRY_MAX_MS)
 }

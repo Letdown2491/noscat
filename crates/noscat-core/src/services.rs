@@ -167,11 +167,10 @@ pub fn check_lan_host(ip: IpAddr) -> Result<(), String> {
 pub fn from_tags<'a>(tags: impl IntoIterator<Item = &'a Vec<String>>) -> Vec<Service> {
     let mut out: Vec<Service> = Vec::new();
     for t in tags {
-        if let Some(s) = Service::from_tag(t) {
-            if out.len() < MAX_SERVICES && !out.iter().any(|o| o.name == s.name) {
+        if let Some(s) = Service::from_tag(t)
+            && out.len() < MAX_SERVICES && !out.iter().any(|o| o.name == s.name) {
                 out.push(s);
             }
-        }
     }
     out
 }

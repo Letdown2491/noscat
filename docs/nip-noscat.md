@@ -2,7 +2,7 @@
 
 `draft` `optional`
 
-Version: Noscat 0.10.0.
+Version: Noscat 0.11.0.
 
 ---
 
@@ -10,14 +10,15 @@ Version: Noscat 0.10.0.
 
 Noscat joins a person's devices (or a small trusted group's) into a
 private mesh with no coordinator and no root privileges. Membership is a
-Marmot group (MLS, RFC 9420) carried by Nostr relays. Data travels
+Marmot group (MLS, RFC 9420) carried by Nostr relays, which since 0.11.0
+are the devices themselves. Data travels
 device to device over FIPS, an end-to-end encrypted overlay keyed by
 Nostr identities, with QUIC streams on top for file transfer, text, TCP
 forwarding and terminals.
 
 Relays carry only Marmot traffic: key packages, gift-wrapped Welcomes
-and encrypted group messages. They never see who is in a mesh, device
-names, addresses or data.
+and encrypted group messages. A relay outside the mesh never sees who is
+in it, device names, addresses or data.
 
 ## Motivation
 
@@ -59,7 +60,7 @@ between devices. Noscat is the profile that combines them, so that:
 | Layer | What | Where |
 |---|---|---|
 | Identity | Nostr keypair per device | local |
-| Membership | Marmot group with the Noscat mesh profile | relays (encrypted) |
+| Membership | Marmot group with the Noscat mesh profile | relays (encrypted): the devices' own, reached over FIPS, or outside ones |
 | Presence and endpoints | advert, an app message inside the group | relays (encrypted) |
 | Transport | FIPS sessions between members | direct UDP, or relayed by a member |
 | Streams | QUIC over FIPS service datagrams | inside FIPS |
@@ -88,6 +89,7 @@ and carries, without requiring it:
 | `0xf3a0` | `noscat.mesh.v1` | `opaque name<V>` (UTF-8, at most 64 bytes) |
 | `0xf3a1` | `noscat.private.v1` | empty; present means the mesh is private |
 | `0xf3a2` | `noscat.stun.v1` | `opaque servers<V>`: a list of `opaque server<V>` |
+| `0xf3a3` | `noscat.built-in-relays.v1` | empty; present means the mesh's devices are its relays (since Noscat 0.11.0) |
 
 `noscat.mesh.v1` marks the group as a Noscat mesh and names it. Because
 it is not required, non-noscat Marmot clients can join; they simply
@@ -111,15 +113,16 @@ their public address, typically the mesh's own relay. Each server is an
 IP literal and a port in canonical form (`198.51.100.7:3478`,
 `[2001:db8::1]:3478`): no hostnames, so a mesh's STUN never needs DNS.
 The list holds 1 to 8 servers, sorted by bytes and unique; any admin
-replaces it (AppDataUpdate) or removes it. A device uses it from its next
-start. Without the component, a shared mesh's devices use public STUN
+replaces it (AppDataUpdate) or removes it. Devices use a new list at
+once (before 0.11.0, from their next start). Without the component, and
+without built-in relays (see Built-in relays), a shared mesh's devices use public STUN
 servers and a private mesh's devices use none: they advertise no NAT
 address and connect through the reachable member, so no third party
 learns their addresses.
 
 A Noscat device's leaf and key package advertise support for `0x0001`
 and `0x8001`, `0x8003`, `0x8004`, `0x8009`, `0x800b`, `0x800c`,
-`0xf3a0`, `0xf3a1` and `0xf3a2`. `0x800b` (encrypted media v2) is listed because MDK clients
+`0xf3a0`, `0xf3a1`, `0xf3a2` and `0xf3a3`. `0x800b` (encrypted media v2) is listed because MDK clients
 require it in every new group; Noscat never sends media and leaves the
 policy unchanged. Per Marmot, the key package event's `app_components`
 tag lists exactly the advertised ids from `0x8000` up.
@@ -127,6 +130,8 @@ tag lists exactly the advertised ids from `0x8000` up.
 The leaf's MLS capabilities list extension `0x0006` (AppDataDictionary)
 and proposals `0x0008` (AppDataUpdate) and `0x000a` (SelfRemove), and
 nothing from the RFC 9420 default ranges.
+
+`noscat.built-in-relays.v1` says that the mesh's devices are its relays (see Built-in relays). An admin adds it once (an AppDataUpdate with empty state); a commit that removes it is invalid. While it is present, members MUST NOT add a key package whose `app_components` tag does not list `0xf3a3`: the device behind it could not follow the mesh.
 
 ### Every member is an admin
 
@@ -157,6 +162,13 @@ retained key opens arrives: it may be a witness for that branch.
 Without these, two admins committing one member's leave at once could
 each keep their own branch for good.
 
+In a mesh with built-in relays the order changes. Each device's relay is always in reach of that device, so every split can commit on both sides, and a removed device could commit alone. Whether the component is present in the state at the fork, which is the same for everyone, decides which rule holds:
+
+- A device keeps every competing commit it can read whose branch leaves its own history within the last 5 commits, with the witnesses of each, its own commits and the branches it left included. A group message opens only with the key of the state it was made on, which says where it belongs. Any two branches are compared from the last commit they share to their tips. So devices that have the same messages pick the same branch, in whatever order the messages came. Before, only the competing branch's first commit counts.
+- A branch's depth is the number of its commits made by devices that were members at the fork and that the other branch does not remove. A removal counts for this only when the device that made it was a member at the fork and is not itself removed on the other branch; two devices that remove each other both stop counting. Witnesses count under the same two conditions, and neither tip's committer counts. So a removed device cannot win by adding commits, or by adding devices that commit for it.
+- Three branches can beat each other in a circle. So the tips, the device's own included, are taken in the order of their commit digests, and each is compared with the best so far.
+- A device whose removal is on a branch of greater depth than its own (the witness boost included) forgets the group.
+
 ### Splits
 
 A membership change happens only once a relay has accepted its commit:
@@ -182,7 +194,29 @@ Two consequences:
   losing side's devices cannot rewind: the winning branch's messages stay
   unreadable to them, and they rejoin by readmission (below), which the
   winning branch's members answer. Changes made on the losing side are
-  lost and have to be made again.
+  lost and have to be made again, except removals in a mesh with built-in
+  relays (below).
+
+With built-in relays there are no islands without a relay: a device that reaches no other member commits on its own relay, and the branches meet when the devices do.
+
+A removal MUST NOT be undone by the way two branches meet, so in a mesh with built-in relays a device remembers the last removals it applied: who, by whom, and when. When another branch or a readmission replaces its state and the removed device is a member again, it refuses that device on its data plane at once, and:
+
+- after another branch won, it makes the removal again, unless that branch added the device after the removal. The members that know of it take turns, 3 seconds apart, in the order used for readmission (below).
+- after a readmission it cannot tell what happened meanwhile, so it asks the group, repeating every 10 minutes: an app message of kind `4456`, whose content is the removed device's npub, with a tag `["at", "<unix seconds>"]` for when it was removed. A member that applied a later Add of that device answers with the same message and a tag `["kept", "1"]`; one that was there the whole time and saw none answers with `["kept", "0"]`, and the asking device makes the removal again. With no answer for an hour the asking device takes the removal as the truth and makes it again: the device can be added back.
+
+A removal made by a device that is no longer a member is not made again. Messages of this kind from a non-admin, from the device they are about, or from a device held out this way are ignored.
+
+### Built-in relays
+
+Since Noscat 0.11.0 every device runs a Nostr relay of its own, for its mesh only. Its URL is `ws://<npub>.noscat`. The name is never resolved: a client opens a relay stream (tag 6) to that member, and speaks the Nostr relay protocol (NIP-01 in WebSocket framing, with NIP-42 and NIP-77) on it. The relay serves current members, and devices being added (see Joining). It stores the event kinds this document uses, whoever sent them, so any member that was online can bring another one up to date; Noscat also copies group events it gets elsewhere into its own relay.
+
+In a mesh with `noscat.built-in-relays.v1`, devices use the relays of the members they are linked to and their own, and nothing else. They are private in the sense of `noscat.private.v1`, whether that component is present or not. The relays in `0x8004` that are not members' are the last resort.
+
+To keep the devices' stores small, group events carry a NIP-40 `expiration` tag when their content is short-lived: adverts an hour, kinds `4455` and `4458` 15 minutes, kind `4457` a day. Other group events carry none.
+
+**The switch.** A mesh made by an earlier version, or on relays outside it, switches by itself. Until then its devices use their own relays, those of the members whose adverts carry `["relay", "1"]`, and the outside ones, all at once. A member switches the mesh, with one commit that adds the component, when every member's latest advert carries that tag and at least one reachable member is known to be reached (see Adverts). The members take turns, 5 seconds apart. The commit also goes to every outside relay in use, for members that were off at the time. There is no way back.
+
+**The last resort.** A device that has reached no other member's relay for 3 minutes also uses the outside relays in `0x8004`, until 30 seconds after it reaches one again. Reachable devices post there, without staying connected, every group event without an expiration that their own relay has and the outside one did not take yet, and an advert at least daily and whenever their address or the epoch changes; that advert expires after 30 days. So a device that was away while every address it knew changed can find the mesh. An empty list in `0x8004` turns the last resort off.
 
 ### Joining
 
@@ -194,7 +228,8 @@ member fetches the key package, commits the Add, publishes the commit
 
 A device that joins because its user scanned another device's QR code
 MUST accept a Welcome only from that device (the gift wrap's rumor
-author). The QR is the trust anchor; without it anyone could invite a
+author), or from another device the code names, and then only into a group
+that has the scanned device as a member. The QR is the trust anchor; without it anyone could invite a
 device into their own mesh.
 
 While waiting, the joining device SHOULD send that device a join request
@@ -269,6 +304,10 @@ seconds per place before it starts (Noscat adds up to 2 seconds of
 jitter); by then the readmission of a member before it has consumed the
 package. Two readmissions that do race converge like any two commits.
 
+A request can be settled before it is answered: the two found the same branch while the member waited for its turn, or the member was off and reads an old request when it starts. Readmitting a device that is not behind throws it out until its Welcome arrives. So a member MUST NOT answer when it has read something the requester sent on its branch after the request was made, nor when it moved to another branch itself while it waited. A device that is still behind asks again.
+
+A device that can read a commit that removes its leaf and adds its own pubkey again in one step was readmitted without being behind. It MUST NOT treat that as its removal: it keeps its group state and its key package until the Welcome arrives.
+
 A requester that holds group state accepts a Welcome, while in the mesh,
 for one of its key packages into the same MLS group (the group id is known
 only to members), from an admin of the resulting group, and replaces its
@@ -301,6 +340,22 @@ resend is a fresh gift wrap: NIP-59 backdates a wrap's `created_at` by
 up to two days, and joiners look back three, so an old wrap would fall
 out of view.
 
+### Joining a mesh with built-in relays
+
+The pairing code names members (see Pairing QR codes). Nobody in the mesh knows the joining device yet, so it cannot send a join request, and it is let in first:
+
+1. The joining device dials the named members over FIPS, and keeps trying. They refuse it. A refused FIPS handshake proves the caller's key, so one that goes on for 3 seconds, from a device that is neither a member nor removed since a code was last shown, takes the place of the join request. The device's name is not known yet.
+   The member that hears it may not be the one whose code was scanned, which can be out of the joining device's reach. So a member that shows its code sends the group an empty app message of kind `4457` (again at most every 5 minutes while it shows it), and a request is for the member that showed its code last, within a day. Another member that hears one sends the group an app message of kind `4458`, at most once a minute for each device: the content is the joining device's npub, the tag `["to", "<npub>"]` names the member it is for, and `["at", "<ip>:<port>"]` says where it was heard from. Only that member prompts its user. With no code shown, the member that hears the request does. Members bound the requests they take by address, since keys cost nothing.
+2. Both screens show the pairing code check (below), and a member's user approves.
+3. That member sends the group an app message of kind `4455`, whose content is the joining device's npub. For 15 minutes each member accepts links from that device, serves it relay streams and answers every other stream with "not permitted". At most 16 devices are let in this way at once, 4 of them named by one member, and no member's carries its traffic to others.
+4. The joining device puts its key package on the members' relays as they accept it. The member commits the Add and sends the Welcome as above.
+
+**The check.** Both devices show `scrypt(P = joining device's key || scanned device's key, S = "noscat-pairing-code-v1", N = 2^16, r = 8, p = 1, 10 bytes)`, keys as 32 raw bytes: the first 40 bits, as eight characters of `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, five bits each from the most significant, with a `-` in the middle (`J1X6-VBJX`). The user compares them. It stands for the joining device's key, so a stranger's request shows another code, and finding a key with the same one takes about 2^40 scrypt runs for each scanned device. A member MUST NOT add either of two devices that ask at the same time with the same code.
+
+In a mesh on outside relays the request travels as above, and both devices show the same check.
+
+A device that is in no mesh uses only its own relay, and publishes its key package elsewhere only while it joins, so a member of a mesh on outside relays can add it only then.
+
 ## Adverts
 
 Every member sends an advert inside the group when it joins, on every
@@ -311,7 +366,7 @@ application message whose inner event is:
 |---|---|
 | kind | `21195` |
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
-| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
+| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1"]` on the first advert a device publishes after it starts; `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["relay", "1"]` when the device runs a relay of its own (since Noscat 0.11.0); `["reaches", "<npub>", ...]`, the reachable members this device got through to from another network (at most 16, see below); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
 
 A member is online while its latest advert is under 10 minutes old.
 Members feed the FIPS advert to their data plane; it is how they learn
@@ -325,6 +380,10 @@ advert at once instead of at its next tick: always for `hello` (answers
 never carry it, so it cannot echo), and for the second case at most once
 per 10 seconds per member. Devices that predate `hello` ignore it, and only answer the
 second case.
+
+### Reached members
+
+`reachable` is a device's own claim. To check it, members send a STUN Binding request to the address in the reachable member's FIPS advert, from a fresh UDP socket, so that no router or firewall has seen this device talk to it on that port. An answer proves that strangers get in, if the request did come from another network: the address the answer shows for the asker, and the one asked, must be public, and they must differ (for IPv6, in their first 56 bits). The asker then lists the member in `reaches`. It asks again every hour, or after a minute when there was no answer, and drops the member after two failures in a row. A member is known to be reached when it claims to be reachable and another member lists it.
 
 ### Services
 
@@ -392,6 +451,8 @@ On every roster change the device replaces its peer list; a removed
 device loses its links and sessions before the change returns.
 A device relays traffic only between two of its current members, and answers probes (service port 4434) only from them (since Noscat 0.9.0). A member that has not yet applied a removal still links the removed device, and without these rules other members would carry its traffic and answer it.
 
+STUN: since Noscat 0.11.0 a device answers STUN Binding requests (RFC 8489) on the same UDP port as FIPS while it is set up to be reachable, from anyone, at a limited rate, with no other STUN method and no answer larger than it needs. In a mesh with built-in relays, devices learn their public address from the reachable members, and from the servers in `noscat.stun.v1` if there are any, but from no public server. One exception: a device that claims to be reachable without naming its address, in a mesh where no other member is reachable, MAY ask a public server.
+
 Reachability: every mesh needs at least one member reachable from the
 others (a forwarded port, a server, a public IPv6 address). Members
 behind NAT reach each other directly where hole punching works and
@@ -426,6 +487,8 @@ answers "not permitted" when its rules say no:
 | send | file (tag 1), text (tag 2) |
 | services | forward (tag 3), open (tag 5) |
 | control | protocols that act on the device as its user (terminal, from 0.6) |
+
+Relay streams (tag 6) are in no group: membership alone opens them, also for a blocked member, since a mesh with built-in relays cannot work without them. They give access to the relay's events and nothing else.
 
 The accepter takes the opener's identity from the stream's connection,
 which the QUIC handshake authenticates; the header carries no claim of
@@ -529,6 +592,16 @@ finishes the stream. The opener finishing its side ends the session.
 Devices that cannot host a terminal (phones) answer `1`, and do not set
 `["control", "1"]` in their adverts.
 
+### Relay (tag 6)
+
+```
+opener:   [6]
+accepter: [0] accepted, anything else refused
+then a WebSocket handshake by the opener (RFC 6455, path "/"), and the Nostr relay protocol
+```
+
+Since Noscat 0.11.0 (see Built-in relays). Devices open it only to members whose adverts carry `["relay", "1"]`, to any member once the mesh has built-in relays, and to the devices a pairing code names.
+
 ## Pairing QR codes
 
 A QR code (or text) carries one device's address:
@@ -546,12 +619,15 @@ noscat:<npub>?relay=<url>&relay=<url>
   such a code publishes its key package and join request there, logs in
   there (NIP-42) and waits for its invitation there, using no other
   relay.
+- In a mesh with built-in relays, `relay` names members instead: `ws://<npub>.noscat#<ip>:<port>` (percent-encoded), first the scanned device and then up to 3 members with a public address. The fragment is where that member can be reached, and is left out when nobody knows. The scanned device gives its address on the home network when it has no public one. A version before 0.11.0 finds no relay it can use in such a code, so it cannot join.
 - The payload is public. Scanning it lets the scanner invite the device
   or name it as the only device whose invitation to accept.
 
 ## Interoperability
 
-- A Noscat mesh can invite a White Noise (or any MDK) account. It
+- A Noscat mesh on outside relays can invite a White Noise (or any MDK)
+  account; one with built-in relays cannot, since such an account has no
+  way to its relays. It
   becomes a full member (admin included) and sees the mesh's messages;
   it does not use the data plane.
 - A Noscat device can be invited into a White Noise group and exchange
@@ -574,7 +650,8 @@ noscat:<npub>?relay=<url>&relay=<url>
 - Relays learn that a device publishes key packages and receives gift
   wraps, and which `h` routing ids it follows. They do not learn group
   membership, names or endpoints.
-- Endpoints (IP addresses) are visible to other members only.
+- Endpoints (IP addresses) are visible to other members, and since 0.11.0 to
+  whoever sees a pairing code: it names up to 4 devices with an address.
 - Noscat's services proxy listens on loopback, so other users of the same
   machine can reach members' web services through it, as they can a
   forward. Web pages cannot use it to reach another origin's service: it

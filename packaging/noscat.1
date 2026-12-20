@@ -1,4 +1,4 @@
-.TH NOSCAT 1 "2026" "noscat 0.10.0" "User Commands"
+.TH NOSCAT 1 "2026" "noscat 0.11.0" "User Commands"
 .SH NAME
 noscat \- like netcat, but over your own device mesh: npub-addressed, end-to-end encrypted, no root, no accounts
 .SH SYNOPSIS
@@ -10,12 +10,11 @@ noscat \- like netcat, but over your own device mesh: npub-addressed, end-to-end
 .B noscat
 joins your devices into a private mesh. Each device has its own
 self-generated Nostr identity (a keypair: no email, no phone number, no
-account) and is addressed by its npub. Membership is a Marmot group (MLS)
-carried by Nostr relays; every member can verify who is in the mesh and
-any member can manage it. Data goes device to device over FIPS, an
+account) and is addressed by its npub. Membership is a Marmot group (MLS) carried by Nostr relays, and those relays are the devices themselves: each runs one that only members can use. Every member can verify who is in the mesh and any member can manage it.
+Data goes device to device over FIPS, an
 end-to-end encrypted overlay keyed by the same identities, with QUIC
-streams on top. Relays never see who is in a mesh, device names,
-addresses or data. Only members can reach a device, and a device can only
+streams on top. No other server is involved.
+Only members can reach a device, and a device can only
 reach members.
 .PP
 The protocol is specified in
@@ -48,8 +47,7 @@ fails at once.
 .SH COMMANDS
 .TP
 .B id
-Print this device's npub and its pairing QR (which encodes
-.IR noscat:<npub> ).
+Print this device's npub, also as a QR.
 .TP
 .B keygen
 Generate a throwaway identity and print its npub. With
@@ -75,9 +73,7 @@ the LAN (192.168.1.50:80): members the services group allows reach it,
 and it sees this device's address, not theirs.
 .TP
 .B \-\-accept\-joins
-Invite every device that sends a join request, without asking. A join
-request only needs this device's npub, which is not secret, so use it
-while setting devices up and turn it off afterwards.
+Add every device that asks to join, without comparing codes. Anyone who knows this device's npub and address can then join, so use it while setting devices up and turn it off afterwards.
 .RE
 .TP
 .BI "expose add " "name port\fR|\fIaddress\fB:\fIport" " \fR[\fB\-\-tcp\fR] [\fB\-\-allow\fR \fImember\fR]... [\fB\-\-everyone\fR|\fB\-\-nobody\fR]"
@@ -306,41 +302,34 @@ is a member's npub, or the
 text of its QR.
 .SH MESHES
 A mesh is a Marmot (MLS) group. Every member is an admin: any member can
-invite and remove, and losing any one device loses nothing. Changing the
-mesh (its members, relays, STUN servers, or whether it is private) needs
-one of its relays: with none reachable, the change fails with "no relay
-reachable" and nothing changes. Connections between members go on.
+invite and remove, and losing any one device loses nothing. Changes reach connected members at once and the others when they come back. Of two changes made at the same moment one wins, and the other device says so. A mesh made before 0.11.0 uses outside relays until it switches (see
+.BR RELAYS );
+until then a change needs one of them and fails with "no relay reachable" without.
 .TP
 .BI "mesh create " name
 Start a new mesh with this device as its only member.
 .TP
-.BI "mesh join " inviter
-Ask the member
-.I inviter
-(the device whose QR you scanned) to invite this device, wait for the
-invitation and join. Only that member's invitation is accepted.
+.BI "mesh join " code
+Ask to join the mesh that the pairing
+.I code
+belongs to, as
+.B mesh qr
+prints it on a member. Put it in quotes. This device then shows a short code and waits; the member shows one too, and whoever approves it there compares the two. Only an invitation from a member the code names is accepted.
 .B \-\-timeout <secs>
-gives up (default 600). On a device the mesh still lists (it never
-opened its invitation, or lost its state), the request asks for
-readmission: a member gives it a fresh place in the mesh, with no
-removal and no prompt. A running device that fell behind the mesh for
-good asks for that by itself.
+gives up (default 600). On a device the mesh still lists (it never opened its invitation, or lost its state), the request asks for readmission: a member gives it a fresh place in the mesh, with no removal and no prompt. A running device that fell behind the mesh for good asks for that by itself. A device older than 0.11.0 cannot join a mesh that uses built\-in relays.
 .TP
 .BI "mesh invite " target
-Add a device. It must be running, or waiting in
-.BR "mesh join" .
-A running
+Add a device that is waiting in
+.B mesh join
+or on an app's join screen. Compare the codes on both devices first;
+.B mesh requests
+shows them. A running
 .B up
-prints each join request with the
+prints each join request with its code and the
 .B invite
-line to type. When no relay accepts the invitation, the device is still
-added and the output says its invitation is not delivered yet; it is
-resent while this device runs, for up to a week, and
+line to type. When the invitation cannot be delivered yet, the device is still added and the output says so; it is resent while this device runs, for up to a week, and
 .B mesh members
-shows the device as joining until it arrives. A key package that an
-earlier invitation used up is refused: the device must publish a fresh
-one by running
-.BR "mesh join" .
+shows the device as joining until it arrives.
 .TP
 .BI "mesh remove " target
 Remove a member. Each member cuts it off as soon as it processes the
@@ -352,58 +341,49 @@ Leave the mesh. Another member completes it;
 waits for that (default 120). The last member just forgets the mesh.
 .TP
 .B mesh requests
-List the devices that asked to join (scanned this device's QR) in the
-last 15 minutes and are not members yet. In a terminal, ask y/n for each
-and invite it on y. Works next to a running service: requests are read
-from the relays.
+List the devices that asked to join in the last 15 minutes and are not members yet, each with its short code. In a terminal, ask y/n for each and add it on y: answer y only if the new device shows the same code. Works next to a running service.
 .TP
 .B mesh members
 List the members, their names, presence, which are connected (data can
 flow to them now; only known while
 .B up
-runs) and which are reachable, with a note when none is. A member can be
-online (its advert arrived over the relays) without being connected. A
+runs) and which the internet can reach. When none or only one can, it says what to change on this computer to make it one. A member can be online without being connected. A
 member added since this device joined shows as joining until it is heard
 from, and as never joined after a week without a word (run
 .B mesh join
 on it again: a member readmits it).
 .TP
 .B mesh qr
-Print this device's pairing QR. In a private mesh it also names the
-mesh's relays
-.RB ( noscat:<npub>?relay=... ),
-so a device that scans it joins through them alone.
+Print this device's pairing code, also as a QR. It names this device and up to three reachable members with their addresses, so a new device finds the mesh without any server. Join requests then come to this device. The code lets nobody in by itself.
 .TP
 .B mesh relays \fR[\fBadd\fR|\fBremove\fR \fIurl\fR...]
-List the mesh's relays and whether it is private, or add and remove
-some. Any member can change them; every member moves to the new list.
+Say whether the mesh's relays are built in (its own devices), and list its relays outside the mesh, or add and remove some. With built\-in relays those are the last resort, used only while no member answers; with none listed there is no last resort. Before the switch it says which devices it is waiting for (see
+.BR RELAYS ).
 .TP
 .B mesh stun \fR[\fBadd\fR|\fBremove\fR \fIip:port\fR...]
 List the mesh's STUN servers, or add and remove some (IP addresses with a
-port, no hostnames; at most 8). Devices learn their public address from
-these instead of public STUN servers, typically from noscat-relay's
-.BR STUN_ADDR .
-Each device uses a new list from its next start. Without any, a shared
-mesh uses public STUN servers and a private mesh uses none (its devices
-connect through the reachable member).
+port, no hostnames; at most 8). The mesh's reachable devices already tell the others their public address, so this is rarely needed. A mesh on outside relays that lists none uses public STUN servers, or none when it is private.
 .TP
 .B mesh private
-Make the mesh private: every device uses only the mesh's relays, logs in
-to them with NIP-42 as its device key, and stops using its own and the
-public ones. For a members-only relay such as noscat-relay; add it with
+Only for a mesh on outside relays (one with built\-in relays is always private, and this fails there): every device uses only the mesh's relays, logs in to them with NIP\-42 as its device key, and stops using its own and the public ones. For a members\-only relay such as noscat\-relay; add it with
 .B mesh relays add
 first. Noscat never logs in to any other relay.
 .TP
 .B mesh shared
-Make the mesh shared again: devices use their own relays too, and log in
-nowhere.
+Undo
+.BR "mesh private" :
+devices use their own relays too, and log in nowhere.
 .PP
-Every mesh needs at least one member the others can reach from the
-internet: a home server with a forwarded UDP port, a VPS, or anything with
-a public IPv6 address. Run it with
+A mesh whose devices are on different networks needs at least one member the others can reach from the internet: a home server with a forwarded UDP port, a VPS, or anything with a public IPv6 address. Run it with
 .BR \-\-reachable .
 Members behind NAT reach each other directly where they can and through
 that member otherwise. Members on the same LAN find each other by mDNS.
+.SH RELAYS
+Every device runs a small Nostr relay inside Noscat that only the mesh's members can use, through the mesh itself. There is nothing to set up, and no domain name, certificate or outside server is needed.
+.PP
+A mesh made before 0.11.0 keeps the relays it was made with and switches by itself, once every device runs 0.11.0 or newer and one that can be reached from the internet is confirmed from another network.
+.B noscat mesh relays
+says "built in" from then on; keep your own relay running until it does. The switch cannot be undone, and a device on an older version cannot be added after it. The old relays stay as the last resort: a device that has reached no member for a few minutes looks for the mesh there.
 .SH PORTS
 A member's
 .I default service
@@ -486,8 +466,7 @@ The device state directory (default: see
 .BR "THE DEVICE" ).
 .TP
 .B \-\-relay <url>
-A relay to use (repeatable). Default: relay.snort.social, relay.ditto.pub
-and nostr.mom. A mesh also keeps the relays it was created with.
+A relay outside the mesh to use (repeatable), in a mesh that has not switched to built\-in relays. Default: relay.snort.social, relay.ditto.pub and nostr.mom.
 .TP
 .B \-\-listen <addr>
 UDP address of the data plane. Default: any free port, 41641 with
@@ -500,9 +479,7 @@ else the hostname.
 .TP
 .B \-\-reachable [<addr>]
 This device is reachable from the internet. Give its public address, or
-nothing to learn it by STUN (the mesh's STUN servers, or public ones in a
-shared mesh; in a private mesh without STUN servers the address is
-required). Forward UDP 41641 to it, or set
+nothing to learn it: from the mesh's other reachable devices, or from a public STUN server when there is none (a private mesh on outside relays asks no public server: give the address there). Forward UDP 41641 to it, or set
 .BR \-\-listen .
 .TP
 .B \-\-peer <npub@ip:port>
@@ -518,11 +495,8 @@ serves members' web services on 127.0.0.1 (default 7080; see
 .BR SERVICES ).
 .TP
 .BI \-\-stun " host:port"
-A STUN server for learning this device's public address (repeatable).
-Overrides the mesh's own
-.RB ( "mesh stun" );
-without it, a shared mesh that lists none uses public STUN servers and a
-private mesh uses none.
+A STUN server for learning this device's public address (repeatable), instead of the mesh's reachable devices and its own list
+.RB ( "mesh stun" ).
 .TP
 .B \-\-verbose
 Info-level logs, plus the FIPS warnings hidden by default because they are
@@ -565,13 +539,12 @@ A first device, reachable from the internet:
     noscat up \-\-reachable
 .fi
 .PP
-A second device (scan or copy the first one's npub), then approve on the
-first with the printed
+A second device, with the pairing code the first one printed. When both show the same short code, approve it on the first with the printed
 .B invite
 line:
 .PP
 .nf
-    noscat mesh join npub1...
+    noscat mesh join 'noscat:npub1...'
 .fi
 .PP
 A web app on a home server, opened from a laptop's browser:

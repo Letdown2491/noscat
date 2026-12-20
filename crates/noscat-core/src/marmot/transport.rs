@@ -61,6 +61,7 @@ pub fn seal_group_event(
     group_event_key: &[u8; 32],
     nostr_group_id: &[u8; 32],
     mls_bytes: &[u8],
+    expires: Option<u64>,
 ) -> Result<Event, TransportError> {
     let cipher = ChaCha20Poly1305::new(group_event_key.into());
     let mut nonce = [0u8; 12];
@@ -74,6 +75,7 @@ pub fn seal_group_event(
     let ephemeral = Keys::generate();
     EventBuilder::new(Kind::Custom(GROUP_KIND), B64.encode(payload))
         .tag(Tag::parse(["h", &hex::encode(nostr_group_id)]).map_err(|e| TransportError(e.to_string()))?)
+        .tags(expires.map(|t| Tag::expiration(Timestamp::from_secs(t))))
         .finalize(&ephemeral)
         .map_err(|e| TransportError(e.to_string()))
 }
@@ -540,13 +542,13 @@ mod tests {
     fn group_event_round_trip_and_tag_rules() {
         let key = [7u8; 32];
         let gid = [3u8; 32];
-        let ev = seal_group_event(&key, &gid, b"mls bytes").unwrap();
+        let ev = seal_group_event(&key, &gid, b"mls bytes", None).unwrap();
         let (h, payload) = open_group_envelope(&ev).unwrap();
         assert_eq!(h, gid);
         assert_eq!(decrypt_group_payload(&key, &payload).unwrap(), b"mls bytes");
         assert!(decrypt_group_payload(&[8u8; 32], &payload).is_none());
         // Two events never share an author.
-        let ev2 = seal_group_event(&key, &gid, b"x").unwrap();
+        let ev2 = seal_group_event(&key, &gid, b"x", None).unwrap();
         assert_ne!(ev.pubkey, ev2.pubkey);
         // An extra tag makes it malformed.
         let extra = EventBuilder::new(Kind::Custom(GROUP_KIND), ev.content.clone())

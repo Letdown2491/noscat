@@ -1,18 +1,14 @@
 # third_party
 
 Copies of dependencies with fixes their upstream has not released yet.
-The workspace's `[patch.crates-io]` (root `Cargo.toml`) points at them, so
-every build from this repository uses them: local builds, CI, the
-release binaries, and the apps' release builds, which patch to the same
-copy at the noscat tag. Crates published to crates.io still name the
-upstream version, so `cargo install noscat` gets the unpatched crate
-until upstream releases the fix.
 
 ## nvpn-fips-core 0.4.124
 
+Published to crates.io as `noscat-fips-core` since 0.11.0, so `cargo install noscat` and the apps get the fixes too. Its version is its own: raise it with every change here, along with the `=` version in the root `Cargo.toml`, and publish it before noscat (`docs/releasing.md`).
+
 The published crate (MIT licensed, by the FIPS authors:
 <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/fips>)
-with four patches:
+with ten patches:
 
 | Patch | Files | Why |
 |---|---|---|
@@ -20,6 +16,12 @@ with four patches:
 | An underlay fallback for the other unixes | `src/transport/udp/mod.rs`, `src/transport/udp/underlay.rs` | FreeBSD does not build without it (changes nothing on Linux, macOS, Android, iOS or Windows) |
 | BlueZ BLE and the nftables gateway are features (`bluez-ble`, `linux-gateway`), on by default as before; noscat turns default features off (root `Cargo.toml`) | `Cargo.toml`, `build.rs`, `src/lib.rs` | On glibc Linux the crate always pulled in `bluer` (libdbus) and `rustables` (GPL-3.0, with bindgen and libclang), which noscat never uses: our binaries then carried GPL code and needed libdbus. Patch 0003 in `docs/upstream/patches/` is the same change for the upstream repository |
 | An idle link reached by NAT traversal is refreshed after one missed heartbeat (two intervals of quiet, 20 s by default), not after one interval; a link whose sent traffic goes unanswered still refreshes after one | `src/node/handlers/mmp.rs`, `src/node/handlers/mod.rs`, `src/node/tests/unit/liveness_window.rs` | A heartbeat that arrives on time already leaves one interval of quiet, so idle links were refreshed in the background every few minutes for nothing. 0.9.0 repeats routing announcements less often to save idle traffic, which made links quiet enough to show it (`tests/netrig/run.sh island idle`) |
+| The forwarding policy hears of inbound handshakes that admission refused | `src/node/acl.rs`, `src/node/forwarding_policy.rs` | With built-in relays, a device that scanned a pairing code has no way to ask to join before it is admitted: its refused handshake is the request |
+| A UDP socket rebuilt after a network change keeps the port the system picked | `src/transport/udp/mod.rs`, `src/transport/udp/tests.rs` | mDNS went on announcing the old port, so a phone back on Wi-Fi got no direct link on its LAN until the app restarted |
+| The STUN servers can be changed while running | Under `src/config/`: `mod.rs`, `node.rs`, `node/discovery.rs`; under `src/discovery/nostr/runtime/`: `advert.rs`, `traversal.rs` | With built-in relays the servers are the mesh's reachable devices, which come, go and move |
+| The UDP transport can answer STUN Binding requests | `src/config/transport.rs`; under `src/transport/udp/`: `stun_answer.rs` (new), `mod.rs`, `transport_impl.rs`, `tests.rs` | Reachable devices tell the others their public address, with no second port to open in a router. At most 20 answers a second to one address and 1,000 in all |
+| Attempts at a direct path back off from 1 to 2 s to 60 s while they fail | `src/node/`: `retry.rs`, `retry_jitter.rs`, `retry_tests.rs`, `core_impl.rs`, `mod.rs`, `tests/unit/retry_basics.rs` | A pair that can only talk through a third device tried every second or two for good: for some of ten idle devices, over half of their traffic |
+| After a network change, peers are dialed at once at the last address they had on a local network | `src/node/lifecycle/lan_discovery.rs`, `src/node/lifecycle/network.rs` | Devices listen for each other on the LAN in a window a minute apart, so one that came home could take a minute to be linked directly |
 
 The clock difference is measured when the whole offer and answer exchange
 takes under 1 s (before FIPS resends an offer), and remembered per peer
@@ -28,14 +30,12 @@ exchange's timestamps allow it; with none, it keeps FIPS's own timing
 (2 s after the answer arrives), so a first attempt with a slow exchange
 can still miss.
 
-Everything else is the published 0.4.124 as is (`.cargo-ok`,
+Everything else is the published 0.4.124 as is, apart from the name, version, description and repository in `Cargo.toml`, `README.md` and the added `LICENSE` (`.cargo-ok`,
 `.cargo_vcs_info.json` and `Cargo.toml.orig` left out). To check:
 download `https://static.crates.io/crates/nvpn-fips-core/nvpn-fips-core-0.4.124.crate`,
 unpack it and `diff -r` it against this directory.
 
 **When it goes:** once a FIPS release carries these fixes, delete this
-directory and the `[patch.crates-io]` entries (root `Cargo.toml`,
-`tests/netrig/node`, `tests/mdk-interop`, and the apps' release
-builds), and bump `nvpn-fips-core`. When bumping FIPS before then, redo
+directory and depend on that `nvpn-fips-core` instead. When bumping FIPS before then, redo
 the copy from the new version and reapply the patches that are still
 needed.

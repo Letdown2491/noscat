@@ -18,7 +18,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The relays of the island scenarios (src/bin/relay.rs).
 nostr-relay-builder = "0.44"
 
-# The FIPS the workspace ships (its [patch.crates-io]; a standalone crate
-# does not inherit it).
 [patch.crates-io]
-nvpn-fips-core = { path = "../../../third_party/nvpn-fips-core" }
+# DEVELOPMENT of 0.11.0, as in the workspace: goes once noscat-relay 0.5.0
+# is on crates.io.
+noscat-relay = { path = "../../../../noscat-relay" }

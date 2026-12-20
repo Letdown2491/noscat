@@ -123,6 +123,23 @@ pub enum NostrPeerfindingSource {
     External,
 }
 
+/// STUN servers that replace [`NostrDiscoveryConfig::stun_servers`] while the
+/// node runs. The application keeps a clone and sets the list, which may be
+/// empty: then no address is learned and no NAT endpoint advertised.
+#[derive(Debug, Clone, Default)]
+pub struct LiveStunServers(std::sync::Arc<std::sync::RwLock<Option<Vec<String>>>>);
+
+impl LiveStunServers {
+    /// Use these servers from now on.
+    pub fn set(&self, servers: Vec<String>) {
+        *self.0.write().unwrap_or_else(|p| p.into_inner()) = Some(servers);
+    }
+
+    pub(crate) fn get(&self) -> Option<Vec<String>> {
+        self.0.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+}
+
 /// Nostr-mediated overlay endpoint discovery (`node.discovery.nostr.*`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +161,9 @@ pub struct NostrDiscoveryConfig {
     /// values are informational and are not treated as egress targets.
     #[serde(default = "NostrDiscoveryConfig::default_stun_servers")]
     pub stun_servers: Vec<String>,
+    /// Set by the application, not by a file.
+    #[serde(skip)]
+    pub live_stun_servers: LiveStunServers,
     /// Physical interface for STUN and UDP traversal sockets.
     ///
     /// This should match the UDP carrier's `bind_interface` when FIPS runs
@@ -298,6 +318,7 @@ impl Default for NostrDiscoveryConfig {
             peerfinding_source: NostrPeerfindingSource::default(),
             advert_relays: Self::default_advert_relays(),
             stun_servers: Self::default_stun_servers(),
+            live_stun_servers: LiveStunServers::default(),
             bind_interface: None,
             share_local_candidates: false,
             app: Self::default_app(),
@@ -350,6 +371,11 @@ impl NostrDiscoveryConfig {
             "wss://offchain.pub".to_string(),
             "wss://temp.iris.to".to_string(),
         ]
+    }
+
+    /// The STUN servers in use now.
+    pub fn current_stun_servers(&self) -> Vec<String> {
+        self.live_stun_servers.get().unwrap_or_else(|| self.stun_servers.clone())
     }
 
     fn default_stun_servers() -> Vec<String> {

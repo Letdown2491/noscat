@@ -55,17 +55,6 @@
   });
   window.addEventListener("hashchange", follow);
 
-  /* diagram switch */
-  each("[data-show]", function (b) {
-    b.addEventListener("click", function () {
-      each("[data-show]", function (o) {
-        var on = o === b;
-        o.setAttribute("aria-pressed", String(on));
-        document.getElementById(o.getAttribute("data-show")).hidden = !on;
-      });
-    });
-  });
-
   /* copy buttons */
   each(".snippet button", function (b) {
     b.addEventListener("click", function () {
@@ -83,33 +72,27 @@
   /* after the tabs, so the page has its final height */
   follow();
 
-  /* guide: fill in your domain and address everywhere */
-  var dom = document.getElementById("in-domain"), ip = document.getElementById("in-ip");
-  if (!dom || !ip) return;
-  var DEF_DOMAIN = "relay.example.com", DEF_IP = "203.0.113.10";
-  var targets = Array.prototype.slice.call(document.querySelectorAll(".steps pre, .steps code, .guide-body pre, .guide-body code"));
+  /* guide: fill in your server's address everywhere */
+  var ip = document.getElementById("in-ip");
+  if (!ip) return;
+  var DEF_IP = "203.0.113.10";
+  var targets = Array.prototype.slice.call(document.querySelectorAll(".steps pre, .steps code"));
   targets.forEach(function (el) { el.setAttribute("data-orig", el.textContent); });
-  function clean(v, isDomain) {
-    v = (v || "").trim();
-    if (isDomain) v = v.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
-    return v;
-  }
   function render() {
-    var d = clean(dom.value, true) || DEF_DOMAIN, a = clean(ip.value, false) || DEF_IP;
-    var map = {}; map[DEF_DOMAIN] = d; map[DEF_IP] = a;
+    var a = ip.value.trim() || DEF_IP;
     targets.forEach(function (el) {
       var orig = el.getAttribute("data-orig");
-      if (orig.indexOf(DEF_DOMAIN) < 0 && orig.indexOf(DEF_IP) < 0) return;
+      if (orig.indexOf(DEF_IP) < 0) return;
       el.textContent = "";
-      orig.split(/(relay\.example\.com|203\.0\.113\.10)/).forEach(function (part) {
-        if (map[part] !== undefined) {
-          var m = document.createElement("mark"); m.className = "ph"; m.textContent = map[part]; el.appendChild(m);
+      orig.split(/(203\.0\.113\.10)/).forEach(function (part) {
+        if (part === DEF_IP) {
+          var m = document.createElement("mark"); m.className = "ph"; m.textContent = a; el.appendChild(m);
         } else if (part) el.appendChild(document.createTextNode(part));
       });
     });
-    save("nc-domain", dom.value); save("nc-ip", ip.value);
+    save("nc-ip", ip.value);
   }
-  dom.value = load("nc-domain") || ""; ip.value = load("nc-ip") || "";
-  dom.addEventListener("input", render); ip.addEventListener("input", render);
+  ip.value = load("nc-ip") || "";
+  ip.addEventListener("input", render);
   render();
 })();

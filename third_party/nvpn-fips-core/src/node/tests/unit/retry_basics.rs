@@ -128,6 +128,7 @@ async fn test_process_pending_retries_is_budgeted_per_tick() {
                 retry_after_ms: 0,
                 reconnect: true,
                 expires_at_ms: None,
+                direct_refreshes: 0,
             },
         );
         addrs.push(node_addr);
@@ -297,6 +298,7 @@ async fn active_direct_refresh_retries_are_background_budgeted() {
                 retry_after_ms: 0,
                 reconnect: true,
                 expires_at_ms: None,
+                direct_refreshes: 0,
             },
         );
         addrs.push(node_addr);
@@ -355,6 +357,7 @@ async fn active_direct_refresh_no_transport_is_cooled_down() {
             retry_after_ms: 0,
             reconnect: true,
             expires_at_ms: None,
+            direct_refreshes: 0,
         },
     );
 
