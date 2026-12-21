@@ -362,7 +362,7 @@ async fn main() -> Result<()> {
                 .map_or_else(|| "never".into(), |t| format!("{t:.1}s"))
         );
     }
-    streams.close();
+    streams.close().await;
     dp.shutdown().await.ok();
     Ok(())
 }

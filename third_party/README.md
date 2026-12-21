@@ -8,7 +8,7 @@ Published to crates.io as `noscat-fips-core` since 0.11.0, so `cargo install nos
 
 The published crate (MIT licensed, by the FIPS authors:
 <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/fips>)
-with ten patches:
+with eleven patches:
 
 | Patch | Files | Why |
 |---|---|---|
@@ -21,6 +21,7 @@ with ten patches:
 | The STUN servers can be changed while running | Under `src/config/`: `mod.rs`, `node.rs`, `node/discovery.rs`; under `src/discovery/nostr/runtime/`: `advert.rs`, `traversal.rs` | With built-in relays the servers are the mesh's reachable devices, which come, go and move |
 | The UDP transport can answer STUN Binding requests | `src/config/transport.rs`; under `src/transport/udp/`: `stun_answer.rs` (new), `mod.rs`, `transport_impl.rs`, `tests.rs` | Reachable devices tell the others their public address, with no second port to open in a router. At most 20 answers a second to one address and 1,000 in all |
 | Attempts at a direct path back off from 1 to 2 s to 60 s while they fail | `src/node/`: `retry.rs`, `retry_jitter.rs`, `retry_tests.rs`, `core_impl.rs`, `mod.rs`, `tests/unit/retry_basics.rs` | A pair that can only talk through a third device tried every second or two for good: for some of ten idle devices, over half of their traffic |
+| With UDP GRO on, a UDP transport receives into 16 slots instead of 128 (`UDP_GRO_RECV_SLOTS`) | `src/transport/udp/mod.rs`, `src/transport/udp/transport_impl.rs` | Each GRO slot is 64 KB, so every transport took 8 MB, including each socket a NAT traversal adopts. Repeated traversals allocated and freed those 8 MB again and again, and a device's memory grew from 53 to 118 MB in the three-hour soak (`tests/netrig/run.sh soak`). A GRO slot holds many datagrams, so 16 receive as much |
 | After a network change, peers are dialed at once at the last address they had on a local network | `src/node/lifecycle/lan_discovery.rs`, `src/node/lifecycle/network.rs` | Devices listen for each other on the LAN in a window a minute apart, so one that came home could take a minute to be linked directly |
 
 The clock difference is measured when the whole offer and answer exchange

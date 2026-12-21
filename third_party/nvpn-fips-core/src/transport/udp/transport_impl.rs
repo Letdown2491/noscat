@@ -204,7 +204,13 @@ async fn udp_receive_loop(
         // With UDP_GRO enabled, the backing slot is large enough for a
         // coalesced kernel receive and is split back into ordinary FIPS
         // datagrams before dataplane fast ingress or packet-channel delivery.
-        let mut backing: Vec<Vec<u8>> = (0..BATCH)
+        // noscat: with UDP_GRO each slot is 64 KB, so 128 of them took 8 MB
+        // for every UDP transport, including each socket a NAT traversal
+        // adopts. Repeated traversals allocated and freed those 8 MB again
+        // and again, and the heap grew with the fragments. A GRO slot holds
+        // many coalesced datagrams, so fewer slots receive as much.
+        let slots = if udp_gro_enabled { UDP_GRO_RECV_SLOTS } else { BATCH };
+        let mut backing: Vec<Vec<u8>> = (0..slots)
             .map(|_| packet_tx.recv_buffer(recv_buf_size))
             .collect();
         let mut addrs: [Option<std::net::SocketAddr>; BATCH] = std::array::from_fn(|_| None);

@@ -97,7 +97,7 @@ T0=$(date +%s)
 dump() {
   for _l in ${DUMP:-}; do echo "--- $_l log"; grep -v "^[█▀ ]*$" "/logs/$_l.log" | cut -c1-240 | tail -80; done
 }
-fail() { echo "FAIL: $*"; dump; exit 1; }
+fail() { echo "FAIL: $*"; dump; [ -d /keep ] && cp /logs/* /keep/ 2>/dev/null; exit 1; }
 # until_ok <secs> <what> <command...>: retry every 2 s.
 until_ok() {
   _t=$1; _what=$2; shift 2

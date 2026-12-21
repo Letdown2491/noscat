@@ -70,6 +70,8 @@ const LINUX_UDP_RCVBUF_ERRORS_POLL_INTERVAL: Duration = Duration::from_secs(10);
     test
 ))]
 pub(crate) const UDP_RECV_BATCH_SIZE: usize = 128;
+/// noscat: receive slots when UDP_GRO is on, each `UDP_GRO_RECV_BUFFER_SIZE`.
+pub(crate) const UDP_GRO_RECV_SLOTS: usize = 16;
 
 #[cfg(target_os = "linux")]
 const UDP_GRO_RECV_BUFFER_SIZE: usize = u16::MAX as usize;
