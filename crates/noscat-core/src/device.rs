@@ -3881,6 +3881,9 @@ fn note_item(&self, event: &Event) {
         self.inner.streams.close().await;
         let _ = self.inner.dp.shutdown().await;
         self.inner.client.shutdown().await;
+        // Its database closes now, not when the last task serving it ends:
+        // until then Windows would not let the state folder be deleted.
+        self.inner.embed.host.relay.close().await;
     }
 }
 
