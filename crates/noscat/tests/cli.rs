@@ -377,7 +377,7 @@ fn a_mesh_without_relays_by_the_book() {
 }
 
 /// A device started for one command (here a join nobody answers; at boot,
-/// a relay's MEMBERS_COMMAND) holds the directory: `up` waits for it
+/// a relay's `MEMBERS_COMMAND`) holds the directory: `up` waits for it
 /// instead of exiting, and a second `up` still fails at once.
 #[test]
 fn up_waits_for_a_command_holding_the_directory() {

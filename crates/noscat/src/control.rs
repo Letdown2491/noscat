@@ -504,7 +504,7 @@ pub async fn exec(
             loop {
                 match rx.recv().await {
                     Ok(Event::TransferProgress { id: i, sent, total, .. }) if i == id => {
-                        let tenth = if total == 0 { 10 } else { sent * 10 / total };
+                        let tenth = (sent * 10).checked_div(total).unwrap_or(10);
                         if last_tenth != Some(tenth) {
                             last_tenth = Some(tenth);
                             line(out, format!("{}% of {}", tenth * 10, path.display()));
@@ -684,7 +684,7 @@ pub async fn exec(
                     }
                 }
                 for p in &quick {
-                    line(out, format!("  {:<20} port {:<5} quick expose, while its command runs", p, p));
+                    line(out, format!("  {p:<20} port {p:<5} quick expose, while its command runs"));
                 }
             }
             let others: Vec<_> = all.iter().filter(|m| !m.this_device).collect();

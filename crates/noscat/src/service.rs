@@ -7,6 +7,7 @@
 // Each platform uses only part of this module.
 #![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code, unused_imports))]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -71,7 +72,10 @@ fn xml_escape(s: &str) -> String {
 /// The launchd agent running `argv`, logging to `log`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn launchd_plist(label: &str, argv: &[String], log: &Path) -> String {
-    let args: String = argv.iter().map(|a| format!("        <string>{}</string>\n", xml_escape(a))).collect();
+    let args: String = argv.iter().fold(String::new(), |mut s, a| {
+        let _ = writeln!(s, "        <string>{}</string>", xml_escape(a));
+        s
+    });
     let log = xml_escape(&log.to_string_lossy());
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\

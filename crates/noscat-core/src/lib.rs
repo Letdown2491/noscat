@@ -113,7 +113,8 @@ pub fn pairing_uri(npub: &str, relays: &[String]) -> String {
             if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
                 uri.push(b as char);
             } else {
-                uri.push_str(&format!("%{b:02X}"));
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                uri.extend(['%', HEX[usize::from(b >> 4)] as char, HEX[usize::from(b & 15)] as char]);
             }
         }
     }

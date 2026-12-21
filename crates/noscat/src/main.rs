@@ -4,6 +4,9 @@
 //! command on the same directory goes through that process's control
 //! channel (`control.rs`), or starts the device itself when none runs.
 
+// Doc comments here are the `--help` text, where backticks would show.
+#![allow(clippy::doc_markdown)]
+
 // First: its macros replace std's in every module after it.
 #[macro_use]
 mod output;

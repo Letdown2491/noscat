@@ -8,6 +8,9 @@
 //! app's running [`NoscatClient`] for that directory when there is one,
 //! and otherwise run the device just for the call.
 
+// UniFFI hands every argument over by value.
+#![allow(clippy::needless_pass_by_value)]
+
 use std::sync::Arc;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -514,9 +517,9 @@ pub enum Event {
 
 /// The FFI form of a client event; `None` for events the apps do not
 /// take yet.
-fn event(ev: noscat_client::Event) -> Option<Event> {
+fn event(ev: noscat_client::Event) -> Event {
     use noscat_client::Event as E;
-    Some(match ev {
+    match ev {
         E::Listening { npub, addr } => Event::Listening { npub, port: addr.port() },
         E::TunnelUp { peer } => Event::TunnelUp { peer },
         E::TunnelClosed { peer, error } => Event::TunnelClosed { peer, error },
@@ -558,7 +561,7 @@ fn event(ev: noscat_client::Event) -> Option<Event> {
         E::TerminalClosed { id, peer, secs, error } => Event::TerminalClosed { id, peer, secs, error },
         E::TerminalOutput { session, data } => Event::TerminalOutput { session, data },
         E::TerminalExited { session, code, error } => Event::TerminalExited { session, code, error },
-    })
+    }
 }
 
 /// The event sink the app registers; called from a background thread.
@@ -597,7 +600,7 @@ pub struct ForwardInfo {
 
 // ---- device directory functions ---------------------------------------------
 
-/// Write noscat's logs at `filter` (a RUST_LOG filter, e.g.
+/// Write noscat's logs at `filter` (a `RUST_LOG` filter, e.g.
 /// `noscat_core=debug`) to the file at `path`, appending, for diagnosing a
 /// start or a connection; phones have no stderr. The first call wins; the
 /// later ones do nothing. Call before the client starts to see its start.
@@ -811,7 +814,7 @@ impl NoscatClient {
         let rx = client.events().ok_or_else(|| NoscatError::Failed("event receiver already taken".into()))?;
         std::thread::spawn(move || {
             for ev in rx {
-                let Some(ev) = event(ev) else { continue };
+                let ev = event(ev);
                 // A throwing callback must not end event delivery.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener.on_event(ev)));
             }
@@ -886,7 +889,7 @@ impl NoscatClient {
         self.client.network_changed();
     }
 
-    /// Listen on 127.0.0.1:local_port; each connection goes to the
+    /// Listen on `127.0.0.1:local_port`; each connection goes to the
     /// member's default service. Returns the forward id.
     pub fn forward(&self, target_npub: String, local_port: u16) -> Result<u64, NoscatError> {
         Ok(self.client.forward(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port))))
@@ -921,8 +924,8 @@ impl NoscatClient {
         self.client.serve_port(port, enabled);
     }
 
-    /// Listen on 127.0.0.1:local_port; each connection goes to port
-    /// remote_port on the member (one of its services). Returns the
+    /// Listen on `127.0.0.1:local_port`; each connection goes to port
+    /// `remote_port` on the member (one of its services). Returns the
     /// forward id (new in 0.8.0).
     pub fn forward_port(&self, target_npub: String, local_port: u16, remote_port: u16) -> u64 {
         self.client.forward_port(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port)), remote_port)
@@ -1039,12 +1042,12 @@ impl NoscatClient {
         self.client.cancel_transfer(&target_npub, Path::new(&path))
     }
 
-    /// Accept files from members into out_dir.
+    /// Accept files from members into `out_dir`.
     pub fn receive_file(&self, out_dir: String) {
         self.client.receive_file(PathBuf::from(out_dir));
     }
 
-    /// Send a chat message; delivery arrives as ChatDelivered or ChatFailed.
+    /// Send a chat message; delivery arrives as `ChatDelivered` or `ChatFailed`.
     pub fn send_chat(&self, target_npub: String, text: String) {
         self.client.send_chat(&target_npub, &text);
     }
@@ -1158,7 +1161,7 @@ impl NoscatClient {
         self.client.set_access_prompts(on);
     }
 
-    /// Answer an AccessRequest event.
+    /// Answer an `AccessRequest` event.
     pub fn answer_access(&self, id: u64, answer: AccessAnswer) -> Result<(), NoscatError> {
         let answer = match answer {
             AccessAnswer::Once => noscat_client::AccessAnswer::Once,
@@ -1192,16 +1195,16 @@ impl NoscatClient {
     }
 
     /// Open a terminal on a member. Blocks until its shell started (a
-    /// TerminalWaiting event fires while the member asks its user; up to a
+    /// `TerminalWaiting` event fires while the member asks its user; up to a
     /// minute); never on the main thread. Output and the end arrive as
-    /// TerminalOutput and TerminalExited events with the handle's id.
+    /// `TerminalOutput` and `TerminalExited` events with the handle's id.
     pub fn open_terminal(&self, target_npub: String, cols: u16, rows: u16) -> Result<Arc<Terminal>, NoscatError> {
         let h = self.client.start_terminal(&target_npub, cols, rows, "xterm-256color").map_err(NoscatError::fail)?;
         Ok(Arc::new(Terminal { handle: h }))
     }
 
-    /// Receive files into out_dir and bridge members' default-service
-    /// streams to 127.0.0.1:bridge_port when given. Returns the data
+    /// Receive files into `out_dir` and bridge members' default-service
+    /// streams to `127.0.0.1:bridge_port` when given. Returns the data
     /// plane's UDP port.
     pub fn up(&self, out_dir: String, bridge_port: Option<u16>) -> Result<u16, NoscatError> {
         let bridge_to = bridge_port.map(|p| std::net::SocketAddr::from(([127, 0, 0, 1], p)));

@@ -58,7 +58,7 @@ const PUBLISH_ATTEMPTS: u32 = 3;
 const RELAY_CONNECT_WAIT: Duration = Duration::from_secs(10);
 /// Relay lists are republished after this even when unchanged.
 const RELAY_LIST_REFRESH_SECS: u64 = 7 * 24 * 3600;
-/// Gift wraps carry a created_at randomized up to two days into the past.
+/// Gift wraps carry a `created_at` randomized up to two days into the past.
 const GIFT_WRAP_LOOKBACK_SECS: u64 = 3 * 24 * 60 * 60;
 /// Overlap when resuming the group subscription after a restart.
 /// Join requests older than this are stale (the asker stopped waiting).
@@ -335,14 +335,14 @@ pub struct PendingJoin {
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct SyncState {
-    /// Newest group event created_at processed.
+    /// Newest group event `created_at` processed.
     since: u64,
     /// Relay lists last published, by kind: the relays and when. They are
     /// republished only when the relays change or the copy gets old, not on
     /// every start (each one-shot CLI command starts the device).
     #[serde(default)]
     relay_lists: HashMap<u16, (Vec<String>, u64)>,
-    /// Group events received lately, event id (hex) to created_at: what
+    /// Group events received lately, event id (hex) to `created_at`: what
     /// this device already has, for NIP-77 catch-up.
     #[serde(default)]
     items: HashMap<String, u64>,
@@ -512,7 +512,7 @@ pub struct Device {
 
 impl Device {
     /// Hold a spawned task until shutdown. Finished ones are dropped here:
-    /// a JoinHandle keeps its task's allocation (sized for the whole
+    /// a `JoinHandle` keeps its task's allocation (sized for the whole
     /// future) alive, and retries add one every few seconds for as long as
     /// a relay refuses.
     fn keep(&self, h: tokio::task::JoinHandle<()>) {
@@ -776,6 +776,7 @@ fn stun_of(
 }
 
 /// Whether `relay` is a relay outside the mesh's own devices.
+#[allow(clippy::ptr_arg)] // `filter(ordinary)` over `String`s
 fn ordinary(relay: &String) -> bool {
     crate::embed::device_of(relay).is_none()
 }
@@ -792,7 +793,7 @@ impl Device {
     pub async fn start(identity: Identity, cfg: DeviceConfig) -> Result<Self, DeviceError> {
         // Phase timings at debug level, for diagnosing a slow start.
         let t0 = std::time::Instant::now();
-        let phase = |what: &str| tracing::debug!(ms = t0.elapsed().as_millis() as u64, "device start: {what}");
+        let phase = |what: &str| tracing::debug!(ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX), "device start: {what}");
         let join_relays = union(&cfg.join_relays, &[]);
         std::fs::create_dir_all(&cfg.dir).map_err(|e| DeviceError::Other(e.to_string()))?;
         crate::fsutil::sweep_temp_files(&cfg.dir);
@@ -2247,7 +2248,7 @@ fn note_item(&self, event: &Event) {
                 let _ = tokio::time::timeout(wait, dev.inner.roster_changed.notified()).await;
                 let (redo, ask) = {
                     let g = dev.inner.group.lock().await;
-                    if !g.is_admin() { (Vec::new(), Vec::new()) } else { (g.removals_to_redo(), g.removals_to_ask()) }
+                    if g.is_admin() { (g.removals_to_redo(), g.removals_to_ask()) } else { (Vec::new(), Vec::new()) }
                 };
                 turns.retain(|d, _| redo.contains(d));
                 asked.retain(|d, _| ask.iter().any(|(a, _)| a == d));
@@ -3970,7 +3971,7 @@ mod tests {
                         taken += usize::from(fetched.copy(subscription_id.as_str(), &event.id));
                     }
                 }
-                _ => {}
+                ClientNotification::Shutdown => {}
             }
         }
         assert_eq!(live_announced, 0, "nostr-sdk now announces live copies: FetchedFirst may be needless");

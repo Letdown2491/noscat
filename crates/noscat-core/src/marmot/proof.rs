@@ -11,7 +11,7 @@ use secp256k1::{Secp256k1, XOnlyPublicKey};
 pub const PROOF_KIND: u16 = 450;
 const PROOF_D: &str = "marmot.account-identity-proof.v2";
 const PROOF_CONTENT: &str = "Authorize this MLS leaf key for my Marmot account";
-/// Encoded proof length: signer (32) + created_at (8) + signature (64).
+/// Encoded proof length: signer (32) + `created_at` (8) + signature (64).
 pub const PROOF_LEN: usize = 104;
 
 /// A proof that failed to decode or verify. Never carries input bytes.

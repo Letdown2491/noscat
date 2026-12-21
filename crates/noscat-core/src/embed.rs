@@ -390,7 +390,7 @@ pub fn load_addresses(dir: &Path, file: &str) -> HashMap<PublicKey, Vec<SocketAd
     crate::fsutil::read_json(&dir.join(file)).ok().flatten().unwrap_or_default()
 }
 
-pub fn save_addresses(dir: &Path, file: &str, a: &HashMap<PublicKey, Vec<SocketAddr>>) {
+pub fn save_addresses<S: std::hash::BuildHasher>(dir: &Path, file: &str, a: &HashMap<PublicKey, Vec<SocketAddr>, S>) {
     if let Ok(b) = serde_json::to_vec(a) {
         let _ = crate::fsutil::write_secret(&dir.join(file), &b);
     }
@@ -519,7 +519,7 @@ mod tests {
         a.extend(&ask[4..]);
         assert_eq!(seen_at(&a, &ask), None, "no attributes");
         a.extend([0x80, 0x22, 0, 5, b'h', b'e', b'l', b'l', b'o', 0, 0, 0]);
-        a.extend([0, 0x20, 0, 8, 0, 1, 0x13 ^ 0x21, 0x88 ^ 0x12, 203 ^ 0x21, 0x12, 113 ^ 0xa4, 9 ^ 0x42]);
+        a.extend([0, 0x20, 0, 8, 0, 1, 0x13 ^ 0x21, 0x88 ^ 0x12, 0xcb ^ 0x21, 0x12, 0x71 ^ 0xa4, 0x09 ^ 0x42]);
         assert_eq!(seen_at(&a, &ask), Some("203.0.113.9:5000".parse().unwrap()));
         assert_eq!(seen_at(&a[..a.len() - 1], &ask), None, "cut short");
         assert_eq!(seen_at(&a, &[8u8; 20]), None, "someone else's answer");

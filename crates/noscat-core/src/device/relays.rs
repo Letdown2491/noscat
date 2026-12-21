@@ -363,12 +363,14 @@ impl Device {
     /// Ask the relays the mesh had before while no member answers, and leave
     /// them when one does. A reachable device also posts its address there.
     pub(super) fn spawn_last_resort(&self) {
+        /// The addresses and the version of what was posted.
+        type Posted = (Vec<std::net::SocketAddr>, Option<u64>);
         let dev = self.clone();
         let h = tokio::spawn(async move {
             let mut since = std::time::Instant::now();
             let mut was_alone = true;
             // What was posted last, whether all of it was taken, and when.
-            let mut posted: Option<((Vec<std::net::SocketAddr>, Option<u64>), bool, std::time::Instant)> = None;
+            let mut posted: Option<(Posted, bool, std::time::Instant)> = None;
             loop {
                 tokio::time::sleep(Duration::from_secs(15)).await;
                 let relays = dev.mesh_relays().await;

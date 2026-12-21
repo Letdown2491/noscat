@@ -50,9 +50,10 @@ pub fn relay_lines(s: &RelayStatus, private: bool, members: &[Member]) -> Vec<St
         if s.outside.is_empty() {
             return out;
         }
-        out.push(match s.last_resort {
-            true => "in use now, because no member answers:".into(),
-            false => "asked only when no member answers (`noscat mesh relays remove <url>` stops that):".into(),
+        out.push(if s.last_resort {
+            "in use now, because no member answers:".into()
+        } else {
+            "asked only when no member answers (`noscat mesh relays remove <url>` stops that):".into()
         });
     } else {
         out.push(format!(
@@ -176,7 +177,6 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             Some(e) => eprintln!("# ⚠️  connection to {} failed: {e}", label(members, peer)),
             None => eprintln!("# 🔁 connection to {} closed", label(members, peer)),
         },
-        Event::TransferStarted { .. } => {}
         Event::TransferDone { peer, path, .. } => {
             eprintln!("# ✅ {} <-> {}", label(members, peer), printable(&path.display().to_string()));
         }
@@ -184,7 +184,6 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             "# ⚠️  transfer ended incomplete: partial kept at {} (a resend of the same file resumes)",
             printable(&path.display().to_string())
         ),
-        Event::TransferProgress { .. } => {}
         Event::TransferFailed { error, .. } => eprintln!("# ⚠️  transfer failed: {error}"),
         Event::TransferCancelled { path, .. } => {
             eprintln!("# ✋ transfer cancelled: {}", printable(&path.display().to_string()));
@@ -214,8 +213,6 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         },
         Event::MeshJoined { name } => eprintln!("# ✅ in mesh {name:?}"),
         Event::Roster { members } => eprintln!("# 👥 mesh now has {} member(s)", members.len()),
-        Event::ServicesChanged => {}
-        Event::MemberSeen { .. } => {}
         Event::MeshChangeUndone => {
             eprintln!("# ⚠️  another member changed the mesh at the same moment and won; retry your change");
         }
@@ -232,8 +229,14 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             let what = service.as_deref().unwrap_or(group.name());
             eprintln!("# 🔐 refused {} {what} (`noscat access` shows the rules)", label(members, peer));
         }
-        // Viewer output belongs to the app that opened the session.
-        Event::TerminalOutput { .. } | Event::TerminalExited { .. } => {}
+        // Nothing to print: progress shows elsewhere, and viewer output
+        // belongs to the app that opened the session.
+        Event::TransferStarted { .. }
+        | Event::TransferProgress { .. }
+        | Event::ServicesChanged
+        | Event::MemberSeen { .. }
+        | Event::TerminalOutput { .. }
+        | Event::TerminalExited { .. } => {}
         Event::TerminalWaiting { peer } => eprintln!("# ⏳ waiting for {} to approve", label(members, peer)),
         Event::TerminalOpened { id, peer } => {
             eprintln!("# 🖥️  {} opened a terminal here (session {id}; `noscat sessions` lists, `noscat sessions end {id}` ends it)", label(members, peer));

@@ -27,6 +27,7 @@
 //! take a label, and with it a browser origin (cookies, storage), from
 //! the member that had it, nor its old name during the rename redirect.
 
+use std::fmt::Write as _;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
@@ -128,7 +129,7 @@ pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, S
     }
     for (i, l) in labels.iter_mut().enumerate() {
         if count[l.as_str()] > 1 {
-            *l = npubs[i].clone();
+            l.clone_from(&npubs[i]);
         }
     }
     let mut slots: Vec<Option<MemberStatus>> = members.drain(..).map(Some).collect();
@@ -929,11 +930,15 @@ async fn index<W: AsyncWrite + Unpin>(w: &mut W, proxy: &Proxy, dir: &[Entry], s
         } else {
             " (offline)"
         };
-        body.push_str(&format!("<h2>{}{state}</h2><ul>", esc(&display_name(e))));
+        let _ = write!(body, "<h2>{}{state}</h2><ul>", esc(&display_name(e)));
         for s in &e.services {
             match proxy.url(e, s) {
-                Some(url) => body.push_str(&format!("<li><a href=\"{0}\">{1}</a> <small>{0}</small></li>", esc(&url), esc(&s.name))),
-                None => body.push_str(&format!("<li>{} <small>TCP, port {}: forward a local port to it</small></li>", esc(&s.name), s.port)),
+                Some(url) => {
+                    let _ = write!(body, "<li><a href=\"{0}\">{1}</a> <small>{0}</small></li>", esc(&url), esc(&s.name));
+                }
+                None => {
+                    let _ = write!(body, "<li>{} <small>TCP, port {}: forward a local port to it</small></li>", esc(&s.name), s.port);
+                }
             }
         }
         body.push_str("</ul>");

@@ -18,7 +18,7 @@ pub const GROUP_PROFILE: u16 = 0x8001;
 pub const ADMIN_POLICY: u16 = 0x8003;
 /// `marmot.transport.nostr.routing.v1`.
 pub const NOSTR_ROUTING: u16 = 0x8004;
-/// `marmot.member.account-identity-proof.v2` (LeafNode only).
+/// `marmot.member.account-identity-proof.v2` (`LeafNode` only).
 pub const IDENTITY_PROOF: u16 = 0x8009;
 /// `marmot.group.lifecycle.v1`.
 pub const LIFECYCLE: u16 = 0x800c;
@@ -89,6 +89,7 @@ fn err<T>(msg: impl Into<String>) -> Result<T, CodecError> {
 }
 
 /// Append a canonical (shortest) QUIC variable-length integer.
+#[allow(clippy::cast_possible_truncation)] // each cast follows its range check
 pub fn put_varint(value: u64, out: &mut Vec<u8>) {
     if value < 64 {
         out.push(value as u8);

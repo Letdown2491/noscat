@@ -1,0 +1,3 @@
+# Product names in documentation that are not code, so they need no
+# backticks ("..": the defaults too).
+doc-valid-idents = ["OpenMLS", "WireGuard", "UniFFI", "WebSockets", "WebSocket", ".."]

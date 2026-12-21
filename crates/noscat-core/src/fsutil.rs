@@ -227,7 +227,7 @@ fn write_atomic_with(path: &Path, contents: &[u8], private: bool) -> io::Result<
     Ok(())
 }
 
-/// OpenOptions for a secret file: owner-only on unix, plain elsewhere
+/// `OpenOptions` for a secret file: owner-only on unix, plain elsewhere
 /// (Windows and the BSDs via cargo install get the default mode).
 fn new_secret_options() -> std::fs::OpenOptions {
     #[cfg_attr(not(unix), allow(unused_mut))]
@@ -306,7 +306,7 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".tmp"))
+            .filter(|n| std::path::Path::new(n).extension().is_some_and(|e| e == "tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         std::fs::remove_dir_all(&dir).ok();

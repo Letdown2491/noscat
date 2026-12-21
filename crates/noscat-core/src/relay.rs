@@ -223,14 +223,14 @@ mod tests {
         // Arrived just past the TTL window: offline, but still remembered.
         p.note_at(
             A,
-            std::time::Instant::now() - Duration::from_secs(PRESENCE_TTL_SECS + 5),
+            std::time::Instant::now().checked_sub(Duration::from_secs(PRESENCE_TTL_SECS + 5)).expect("up longer than that"),
         );
         assert!(!p.is_online(A));
         assert!(p.age_secs(A).is_some());
         // Still inside the window: online.
         p.note_at(
             A,
-            std::time::Instant::now() - Duration::from_secs(PRESENCE_TTL_SECS - 5),
+            std::time::Instant::now().checked_sub(Duration::from_secs(PRESENCE_TTL_SECS - 5)).expect("up longer than that"),
         );
         assert!(p.is_online(A));
     }
@@ -253,7 +253,7 @@ mod tests {
         p.note(A);
         p.note_at(
             A,
-            std::time::Instant::now() - Duration::from_secs(1200),
+            std::time::Instant::now().checked_sub(Duration::from_secs(1200)).expect("up longer than that"),
         );
         assert_eq!(p.age_secs(A), Some(1200));
         p.note(A);
@@ -261,7 +261,7 @@ mod tests {
         assert!(p.is_online(A));
     }
 
-    /// A rate-limited relay cools down exponentially and healthy_relays
+    /// A rate-limited relay cools down exponentially and `healthy_relays`
     /// skips it while it cools; success resets everything; and the filter
     /// never empties the list (going dark is worse than a re-hit 429).
     #[test]

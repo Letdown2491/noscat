@@ -124,7 +124,7 @@ pub fn decrypt_group_payload(group_event_key: &[u8; 32], payload: &[u8]) -> Opti
 pub struct KeyPackageTags<'a> {
     /// The device's publication slot id (32 random bytes, kept for life).
     pub slot: &'a [u8; 32],
-    /// The KeyPackageRef.
+    /// The `KeyPackageRef`.
     pub key_package_ref: &'a [u8],
     pub ciphersuite: u16,
     pub extensions: &'a [u16],
@@ -165,7 +165,7 @@ pub fn key_package_event(
 pub struct KeyPackageEnvelope {
     /// Decoded `MLSMessage` bytes (`mls_key_package` wire format).
     pub mls_bytes: Vec<u8>,
-    /// The claimed KeyPackageRef from the `i` tag; the caller checks it
+    /// The claimed `KeyPackageRef` from the `i` tag; the caller checks it
     /// against the decoded package.
     pub key_package_ref: Vec<u8>,
     /// The publication slot.

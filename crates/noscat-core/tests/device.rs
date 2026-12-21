@@ -16,7 +16,7 @@ use nostr_relay_builder::prelude::{LocalRelay, RelayBuilder, RelayBuilderNip42, 
 
 const T: Duration = Duration::from_secs(30);
 
-/// With NOSCAT_TEST_LOG set (a RUST_LOG filter), devices log into the
+/// With `NOSCAT_TEST_LOG` set (a `RUST_LOG` filter), devices log into the
 /// test's captured output, which the harness prints when the test fails.
 fn logs() {
     if let Ok(filter) = std::env::var("NOSCAT_TEST_LOG") {
@@ -372,7 +372,7 @@ async fn private_mesh_on_its_own_relay() {
     let c = start_joining(&nc, "charlie", &decoy_url, std::slice::from_ref(&own_url), &all).await;
     invite_and_join_via(&a, &c, std::slice::from_ref(&own_url)).await;
     assert!(c.is_private().await);
-    assert_eq!(c.mesh_relays().await, [own_url.clone()]);
+    assert_eq!(c.mesh_relays().await, std::slice::from_ref(&own_url));
     until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
     let probe = nostr_sdk::prelude::Client::default();
     probe.add_relay(decoy_url.as_str()).await.unwrap();
@@ -446,7 +446,7 @@ async fn catch_up_through_a_capped_relay() {
 }
 
 /// What a device's `relay-sync.json` says: the group events it has
-/// received (id to created_at) and each relay's NIP-77 answer.
+/// received (id to `created_at`) and each relay's NIP-77 answer.
 fn sync_file(n: &Node) -> (HashMap<String, u64>, HashMap<String, (bool, u64)>) {
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(n.dir.join("relay-sync.json")).unwrap()).unwrap();
     let items = serde_json::from_value(v["items"].clone()).unwrap_or_default();

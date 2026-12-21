@@ -274,7 +274,7 @@ impl MeshGroup {
             match self.choose() {
                 None => break,
                 Some(Choice::Out) => {
-                    out.extend(self.forget_group()?);
+                    out.extend(self.forget_group());
                     break;
                 }
                 Some(Choice::Take(at, path)) => out.extend(self.take(at, &path)?),

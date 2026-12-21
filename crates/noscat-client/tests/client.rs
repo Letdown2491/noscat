@@ -21,8 +21,8 @@ const T: Duration = Duration::from_secs(30);
 /// which on CI is a job stuck for hours instead of a failure.
 fn watchdog(name: &'static str, secs: u64) {
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(secs));
         use std::io::Write as _;
+        std::thread::sleep(std::time::Duration::from_secs(secs));
         let _ = writeln!(std::io::stderr(), "\n{name} still running after {secs} s: giving up");
         std::process::exit(101);
     });
@@ -68,7 +68,7 @@ fn wait<T>(rx: &Receiver<Event>, what: &str, mut f: impl FnMut(&Event) -> Option
                     return v;
                 }
             }
-            Err(_) => panic!("timed out waiting for {what}"),
+            Err(e) => panic!("timed out waiting for {what}: {e}"),
         }
     }
 }

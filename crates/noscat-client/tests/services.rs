@@ -300,7 +300,7 @@ fn through_the_proxy(built_in: bool) {
     // At most 32: the 33rd is refused and nothing is saved for it.
     let max = noscat_core::services::MAX_SERVICES;
     for i in 1..max {
-        host.add_service(Service::local(format!("s{i}"), 20_000 + i as u16, ServiceKind::Tcp)).unwrap();
+        host.add_service(Service::local(format!("s{i}"), u16::try_from(20_000 + i).unwrap(), ServiceKind::Tcp)).unwrap();
     }
     assert_eq!(host.services().len(), max);
     let err = host.add_service(Service::local("one-more", 30_000, ServiceKind::Tcp)).unwrap_err();

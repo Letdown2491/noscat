@@ -67,6 +67,9 @@ pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_
 pub const MEMBER_ADVERT_KIND: u16 = 21195;
 /// Marmot convergence policy v1: how many commits a branch may rewind.
 pub const MAX_REWIND: u64 = 5;
+/// [`MAX_REWIND`] as a count, for the MLS group's past epochs.
+#[allow(clippy::cast_possible_truncation)] // 5 fits
+pub const MAX_REWIND_EPOCHS: usize = MAX_REWIND as usize;
 /// Key package lifetime (30 days; OpenMLS adds an hour of skew margin).
 const KEY_PACKAGE_LIFETIME_SECS: u64 = 30 * 24 * 60 * 60;
 /// A key package is published again (same package, newer event) while it
@@ -281,7 +284,7 @@ struct Applied {
     parent_epoch: u64,
     /// Full storage before applying it.
     snapshot: Dump,
-    /// SHA-256 of the commit's MLSMessage bytes.
+    /// SHA-256 of the commit's `MLSMessage` bytes.
     digest: [u8; 32],
     committer: [u8; 32],
     privileged: bool,
@@ -311,7 +314,7 @@ struct Applied {
 struct OwnKeyPackage {
     event_id: String,
     key_package_ref: String,
-    /// The package as an MLSMessage (base64), to publish it again; empty in
+    /// The package as an `MLSMessage` (base64), to publish it again; empty in
     /// state written before 0.7.0 (such a package is not reused).
     #[serde(default)]
     message: String,
@@ -339,7 +342,7 @@ const EARLIER_KEY_PACKAGE_EVENTS: usize = 64;
 struct OwedWelcome {
     invitee: String,
     key_package_event: String,
-    /// The Welcome's MLSMessage bytes, base64.
+    /// The Welcome's `MLSMessage` bytes, base64.
     welcome: String,
     relays: Vec<String>,
     deliver_until: u64,
@@ -377,7 +380,7 @@ struct Meta {
     /// Commits of other branches near the history, saved with it.
     #[serde(skip)]
     sides: Vec<branches::Side>,
-    /// created_at of the newest key package event built. The next one is
+    /// `created_at` of the newest key package event built. The next one is
     /// stamped later even within the same second: relays keep one key
     /// package per slot and reject a replacement that is not newer.
     #[serde(default)]
@@ -403,7 +406,7 @@ struct Meta {
     /// unknown, state from before 0.8.0).
     #[serde(default)]
     epoch_since: u64,
-    /// created_at of recent group events no retained key opened that are
+    /// `created_at` of recent group events no retained key opened that are
     /// newer than the current epoch, oldest first (see [`MeshGroup::behind`]).
     #[serde(default)]
     undecryptable: VecDeque<u64>,
@@ -637,7 +640,7 @@ fn check_leaf(leaf: &LeafNode, required: &BTreeSet<u16>) -> Result<[u8; 32], Str
     Ok(id)
 }
 
-/// Group-level state decoded from the GroupContext.
+/// Group-level state decoded from the `GroupContext`.
 struct GroupState {
     required: BTreeSet<u16>,
     admins: BTreeSet<[u8; 32]>,
@@ -704,7 +707,7 @@ fn check_group(group: &MlsGroup) -> Result<GroupState, String> {
     Ok(st)
 }
 
-/// Validate one AppDataUpdate against the parent state: the bytes of every
+/// Validate one `AppDataUpdate` against the parent state: the bytes of every
 /// component noscat understands must decode, and required components can
 /// not be removed. Unknown components are opaque data.
 fn check_app_data_update(update: &AppDataUpdateProposal, required: &BTreeSet<u16>) -> Result<(), String> {
@@ -790,7 +793,7 @@ impl Moves {
 }
 
 /// Classify a commit: ordinary (`false`: a pure self-update, or only
-/// SelfRemove proposals) or privileged (`true`: needs an admin). Own and
+/// `SelfRemove` proposals) or privileged (`true`: needs an admin). Own and
 /// received commits are classified alike, or a branch race reads the
 /// same commit differently on each side.
 fn is_privileged(staged: &StagedCommit) -> bool {
@@ -1222,7 +1225,7 @@ impl MeshGroup {
             .with_group_context_extensions(ctx)
             .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
-            .max_past_epochs(MAX_REWIND as usize)
+            .max_past_epochs(MAX_REWIND_EPOCHS)
             .build();
         let group = MlsGroup::new_with_group_id(
             &self.provider,
@@ -1477,7 +1480,7 @@ impl MeshGroup {
         })
     }
 
-    /// Second step of leaving: a SelfRemove proposal for another member to
+    /// Second step of leaving: a `SelfRemove` proposal for another member to
     /// commit. Returns the kind 445 event to publish.
     pub fn leave_request(&mut self) -> Result<Event, MeshError> {
         let st = group_state(self.group()?).map_err(MeshError::Mls)?;
@@ -1495,7 +1498,7 @@ impl MeshGroup {
         Ok(transport::seal_group_event(&key, &rid, &bytes, None)?)
     }
 
-    /// Commit pending SelfRemove proposals from members who asked to leave.
+    /// Commit pending `SelfRemove` proposals from members who asked to leave.
     /// Returns `None` when there is nothing to commit.
     pub fn commit_pending(&mut self) -> Result<Option<Outgoing>, MeshError> {
         let g = self.group()?;
@@ -1559,7 +1562,7 @@ impl MeshGroup {
         Ok((ev, welcome))
     }
 
-    /// The digest of the staged own commit (its MLSMessage bytes), until it
+    /// The digest of the staged own commit (its `MLSMessage` bytes), until it
     /// is confirmed or abandoned: what [`Change::Superseded`] names.
     #[must_use]
     pub fn pending_digest(&self) -> Option<[u8; 32]> {
@@ -1899,7 +1902,7 @@ impl MeshGroup {
         let config = MlsGroupJoinConfig::builder()
             .wire_format_policy(PURE_PLAINTEXT_WIRE_FORMAT_POLICY)
             .use_ratchet_tree_extension(true)
-            .max_past_epochs(MAX_REWIND as usize)
+            .max_past_epochs(MAX_REWIND_EPOCHS)
             .build();
         let staged = StagedWelcome::new_from_welcome(&trial, &config, welcome, None)
             .map_err(|e| MeshError::Welcome(format!("{e:?}")))?;
@@ -2297,7 +2300,7 @@ impl MeshGroup {
                 if updates.iter().any(|u| check_app_data_update(u, &parent_state.required).is_err())
                     || !sender_id.is_some_and(|s| parent_state.admins.contains(&s))
                 {
-                    self.rollback(snapshot)?;
+                    self.rollback(&snapshot)?;
                     return Ok(Vec::new());
                 }
                 let mut updater = g.app_data_dictionary_updater();
@@ -2313,7 +2316,7 @@ impl MeshGroup {
                 match g.resolve_app_data_commit(&self.provider, processed, changes) {
                     Ok(p) => p,
                     Err(_) => {
-                        self.rollback(snapshot)?;
+                        self.rollback(&snapshot)?;
                         return Ok(Vec::new());
                     }
                 }
@@ -2348,11 +2351,11 @@ impl MeshGroup {
             ProcessedMessageContent::StagedCommitMessage(staged) => {
                 let privileged = is_privileged(&staged);
                 let Some(committer) = sender_id else {
-                    self.rollback(snapshot)?;
+                    self.rollback(&snapshot)?;
                     return Ok(Vec::new());
                 };
                 if privileged && !parent_state.admins.contains(&committer) {
-                    self.rollback(snapshot)?;
+                    self.rollback(&snapshot)?;
                     return Ok(Vec::new());
                 }
                 let removed_me = staged.self_removed();
@@ -2362,19 +2365,19 @@ impl MeshGroup {
                     // A readmission of this very device, which was not
                     // behind after all: its Welcome is on the way. The state
                     // and the key package stay until it comes.
-                    self.rollback(snapshot)?;
+                    self.rollback(&snapshot)?;
                     return Ok(Vec::new());
                 }
                 let moves = Moves::of(g, &staged, &adds);
                 if g.merge_staged_commit(&self.provider, *staged).is_err() {
-                    self.rollback(snapshot)?;
+                    self.rollback(&snapshot)?;
                     return Ok(Vec::new());
                 }
                 if removed_me && !self.trial {
-                    return self.forget_group();
+                    return Ok(self.forget_group());
                 }
                 if !removed_me && check_group(self.group()?).is_err() {
-                    self.rollback(snapshot)?;
+                    self.rollback(&snapshot)?;
                     return Ok(Vec::new());
                 }
                 let message = self.timed(raw);
@@ -2407,8 +2410,8 @@ impl MeshGroup {
         }
     }
 
-    fn rollback(&mut self, snapshot: Dump) -> Result<(), MeshError> {
-        self.provider.storage = restore(&snapshot)?;
+    fn rollback(&mut self, snapshot: &Dump) -> Result<(), MeshError> {
+        self.provider.storage = restore(snapshot)?;
         self.reload()
     }
 
@@ -2424,7 +2427,7 @@ impl MeshGroup {
     /// key package slot is kept.
     pub fn forget(&mut self) -> Result<(), MeshError> {
         self.pending = None;
-        self.forget_group()?;
+        self.forget_group();
         self.save()
     }
 
@@ -2437,7 +2440,7 @@ impl MeshGroup {
             .is_some_and(|st| st.admins.contains(&xonly(&self.device())))
     }
 
-    fn forget_group(&mut self) -> Result<Vec<Change>, MeshError> {
+    fn forget_group(&mut self) -> Vec<Change> {
         if let Some(g) = self.group.as_mut() {
             let _ = g.delete(self.provider.storage());
         }
@@ -2448,7 +2451,7 @@ impl MeshGroup {
             ..Meta::default()
         };
         self.provider.storage = MemoryStorage::default();
-        Ok(vec![Change::Removed])
+        vec![Change::Removed]
     }
 
     /// Bytes to look at again later, with when their event was made.
@@ -2531,6 +2534,7 @@ impl MeshGroup {
     }
 
     /// This device's advert as an app event (see [`MEMBER_ADVERT_KIND`]).
+    #[allow(clippy::too_many_arguments)] // each is one field of the advert
     pub fn send_advert(
         &mut self,
         fips_advert_json: Option<&str>,

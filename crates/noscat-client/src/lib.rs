@@ -752,6 +752,9 @@ struct Serving {
 
 /// The client's shared state. Background tasks hold it, so it must not own
 /// anything whose drop stops the device: that is [`Owner`]'s job.
+/// One file being sent: its transfer id and the task sending it.
+type SendHandle = (u64, tokio::task::AbortHandle);
+
 struct Inner {
     rt: tokio::runtime::Handle,
     device: Device,
@@ -763,7 +766,7 @@ struct Inner {
     /// Those a `TunnelUp` was raised for.
     announced: Mutex<HashSet<PublicKey>>,
     /// In-flight sends keyed by (peer, path): abort handles.
-    sends: Mutex<HashMap<(String, PathBuf), Vec<(u64, tokio::task::AbortHandle)>>>,
+    sends: Mutex<HashMap<(String, PathBuf), Vec<SendHandle>>>,
     next_transfer_id: AtomicU64,
     forwards: Mutex<HashMap<u64, ForwardEntry>>,
     next_forward_id: AtomicU64,
@@ -1238,7 +1241,7 @@ impl Inner {
                 let part = f.partial_path(&dir).unwrap_or_else(|| dir.clone());
                 let mut last_pct = u64::MAX;
                 let progress = |got: u64, total: u64| {
-                    let pct = if total == 0 { 100 } else { got * 100 / total };
+                    let pct = (got * 100).checked_div(total).unwrap_or(100);
                     if pct != last_pct {
                         last_pct = pct;
                         self.emit(Event::TransferProgress { id, peer: peer.clone(), path: part.clone(), sent: got, total });
@@ -1785,6 +1788,7 @@ impl Client {
     /// Start the device: identity, state, relays and data plane. Blocks
     /// for a few seconds (relay connections); call from a worker thread.
     /// Must not be called from inside an async runtime.
+    #[allow(clippy::needless_pass_by_value)] // part of the API: it takes the config
     pub fn start(config: ClientConfig) -> Result<Client, ClientError> {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
         let identity = load_identity(&config.identity)?;
@@ -1819,7 +1823,7 @@ impl Client {
             lan_discovery: config.lan_discovery,
             ..DataplaneConfig::default()
         };
-        dataplane.stun_servers = config.stun_servers.clone();
+        dataplane.stun_servers.clone_from(&config.stun_servers);
         let mut peer_addresses: HashMap<PublicKey, Vec<SocketAddr>> = HashMap::new();
         for (who, addr) in &config.static_peers {
             peer_addresses.entry(parse_target(who)?).or_default().push(*addr);
@@ -2848,7 +2852,7 @@ impl Client {
                     let c = inner.conn(pk).await?;
                     let mut last_pct = u64::MAX;
                     apps::send_file(&c, &path, |sent, total| {
-                        let pct = if total == 0 { 100 } else { sent * 100 / total };
+                        let pct = (sent * 100).checked_div(total).unwrap_or(100);
                         if pct != last_pct {
                             last_pct = pct;
                             inner.emit(Event::TransferProgress { id, peer: peer.clone(), path: path.clone(), sent, total });

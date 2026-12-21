@@ -82,6 +82,7 @@ fn chat(from: &Client, to: &Client, got: &Receiver<Event>, text: &str) {
     });
 }
 
+#[allow(clippy::verbose_bit_mask)] // reads as the file mode it checks
 fn private(p: &Path) -> bool {
     #[cfg(unix)]
     {

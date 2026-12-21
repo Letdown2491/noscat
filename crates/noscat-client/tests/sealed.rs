@@ -5,7 +5,7 @@
 mod common;
 use common::mock_relay;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use noscat_client::{Client, ClientConfig, IdentitySource};
 
@@ -15,11 +15,11 @@ fn tmp(tag: &str) -> PathBuf {
     d
 }
 
-fn config(dir: &PathBuf, relay: &str) -> ClientConfig {
+fn config(dir: &Path, relay: &str) -> ClientConfig {
     ClientConfig {
         identity: IdentitySource::File(dir.join("identity.nsec")),
         relays: Some(vec![relay.to_string()]),
-        mesh_dir: Some(dir.clone()),
+        mesh_dir: Some(dir.to_path_buf()),
         lan_discovery: false,
         stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
         proxy_port: Some(0),

@@ -337,7 +337,7 @@ fn relays_and_private_mode_reach_members() {
     let out = a.g.set_relays(std::slice::from_ref(&own)).unwrap();
     a.g.confirm().unwrap();
     b.g.process(&out.commit).unwrap();
-    assert_eq!(b.g.relays().unwrap(), [own.clone()]);
+    assert_eq!(b.g.relays().unwrap(), std::slice::from_ref(&own));
     assert!(!b.g.is_private());
     // Same routing id: members keep their subscriptions.
     assert_eq!(a.g.routing_ids(), b.g.routing_ids());
@@ -653,7 +653,7 @@ fn a_device_that_fell_behind_is_readmitted() {
     let commit = invite(&mut a, &mut c);
     b.g.process(&commit).unwrap();
     // b misses more commits than it could ever rewind.
-    commit_away(&mut a, &mut [&mut c], MAX_REWIND as usize + 2);
+    commit_away(&mut a, &mut [&mut c], MAX_REWIND_EPOCHS + 2);
     let ev = a.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), String::new()).unwrap();
     assert!(b.g.process(&ev).unwrap().is_empty(), "b cannot open the current epoch");
     assert_eq!(b.g.meta.undecryptable.len(), 1);
@@ -888,7 +888,7 @@ fn after_a_readmission_the_others_judge_a_removal() {
             // c removed d alone, on a side that lost for good.
             remove(&mut c, d.pk(), &mut []);
         }
-        commit_away(&mut a, &mut [&mut b], MAX_REWIND as usize + 2);
+        commit_away(&mut a, &mut [&mut b], MAX_REWIND_EPOCHS + 2);
         let kp = c.g.key_package_event().unwrap();
         let out = a.g.readmit(&kp).unwrap();
         a.g.confirm().unwrap();
@@ -958,7 +958,9 @@ fn a_removed_device_cannot_win_with_a_longer_branch_of_its_own() {
         // Once someone else spoke on a's branch, nothing b does counts.
         let word = c.g.send_app(MEMBER_ADVERT_KIND, Vec::new(), "c".into()).unwrap();
         a.g.process(&word).unwrap();
-        commits(&mut c, 1).iter().for_each(|ev| drop(a.g.process(ev).unwrap()));
+        for ev in &commits(&mut c, 1) {
+            drop(a.g.process(ev).unwrap());
+        }
         for x in [&mut a, &mut c] {
             for ev in theirs.iter().rev().chain(&theirs) {
                 x.g.process(ev).unwrap();
@@ -1330,7 +1332,7 @@ fn a_lost_race_does_not_answer_for_the_others() {
     d.g.forget().unwrap();
     let back = invite(&mut b, &mut d);
     a.g.process(&back).unwrap();
-    commit_away(&mut a, &mut [&mut b], MAX_REWIND as usize + 2);
+    commit_away(&mut a, &mut [&mut b], MAX_REWIND_EPOCHS + 2);
     let kp = c.g.key_package_event().unwrap();
     let out = a.g.readmit(&kp).unwrap();
     a.g.confirm().unwrap();
@@ -1427,7 +1429,7 @@ fn a_readmitted_device_remembers_whom_it_added() {
     let out = a.g.add(&[d.g.key_package_event().unwrap()]).unwrap();
     a.g.confirm().unwrap();
     a.g.owe_welcomes(&out.welcomes).unwrap();
-    own_commits(&mut b, MAX_REWIND as usize + 2);
+    own_commits(&mut b, MAX_REWIND_EPOCHS + 2);
     let back = b.g.readmit(&a.g.key_package_event().unwrap()).unwrap();
     b.g.confirm().unwrap();
     let got = a.g.accept_readmission(&b.g.wrap_welcome(&back.welcomes[0]).unwrap()).unwrap().unwrap();
