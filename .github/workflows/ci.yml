@@ -53,6 +53,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # DEVELOPMENT: Cargo.toml patches noscat-relay to the checkout beside
+      # this one. This step goes with that patch (docs/releasing.md).
+      - name: noscat-relay beside this checkout
+        shell: bash
+        run: git clone --depth 1 https://github.com/Letdown2491/noscat-relay.git ../noscat-relay
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
@@ -74,6 +79,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # DEVELOPMENT: Cargo.toml patches noscat-relay to the checkout beside
+      # this one. This step goes with that patch (docs/releasing.md).
+      - name: noscat-relay beside this checkout
+        shell: bash
+        run: git clone --depth 1 https://github.com/Letdown2491/noscat-relay.git ../noscat-relay
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
@@ -107,6 +117,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # DEVELOPMENT: Cargo.toml patches noscat-relay to the checkout beside
+      # this one. This step goes with that patch (docs/releasing.md).
+      - name: noscat-relay beside this checkout
+        shell: bash
+        run: git clone --depth 1 https://github.com/Letdown2491/noscat-relay.git ../noscat-relay
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
@@ -127,6 +142,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # DEVELOPMENT: Cargo.toml patches noscat-relay to the checkout beside
+      # this one. This step goes with that patch (docs/releasing.md).
+      - name: noscat-relay beside this checkout
+        shell: bash
+        run: git clone --depth 1 https://github.com/Letdown2491/noscat-relay.git ../noscat-relay
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
@@ -155,10 +175,12 @@ jobs:
           usesh: true
           envs: NOSCAT_TEST_LOG
           prepare: |
-            pkg install -y curl
+            pkg install -y curl git
             curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           run: |
             . "$HOME/.cargo/env"
+            # DEVELOPMENT: the noscat-relay checkout Cargo.toml patches to.
+            git clone --depth 1 https://github.com/Letdown2491/noscat-relay.git ../noscat-relay
             patches=$(packaging/bsd/patch-crates.sh)
             cargo test --workspace $patches
             cargo build --release -p noscat $patches
@@ -172,8 +194,23 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # DEVELOPMENT: Cargo.toml patches noscat-relay to the checkout beside
+      # this one. This step goes with that patch (docs/releasing.md).
+      - name: noscat-relay beside this checkout
+        shell: bash
+        run: git clone --depth 1 https://github.com/Letdown2491/noscat-relay.git ../noscat-relay
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
+      # While Cargo.toml has development patches, noscat depends on crates
+      # that are not on crates.io yet (noscat-relay, noscat-fips-core), so a
+      # dry run cannot pass; it says so instead of failing.
       - name: Package and build every crate as crates.io would
-        run: cargo publish --workspace --dry-run --locked
+        shell: bash
+        run: |
+          if grep -q '^\[patch.crates-io\]' Cargo.toml; then
+            echo "::notice::Not run: Cargo.toml still has development patches (noscat-relay and noscat-fips-core are not on crates.io yet)"
+            echo "### Not run: Cargo.toml still has development patches" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cargo publish --workspace --dry-run --locked

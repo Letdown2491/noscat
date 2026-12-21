@@ -30,7 +30,7 @@ what happens from the tag on, in order.
 - [ ] The workspace version in `Cargo.toml` equals the tag (the publish
       step refuses a mismatch). The desktop's `Cargo.toml` and the Android
       app's `versionName` carry the same version; `versionCode` is bumped.
-- [ ] The development patches to the noscat-relay checkout are gone once noscat-relay is published: `[patch.crates-io]` in the root `Cargo.toml`, `tests/netrig/node` and `tests/mdk-interop`, and the mounts in both `run.sh` and in noscat-android's `scripts/build-native.sh`. Update the lock files after it.
+- [ ] The development patches to the noscat-relay checkout are gone once noscat-relay is published: `[patch.crates-io]` in the root `Cargo.toml`, `tests/netrig/node` and `tests/mdk-interop`, the mounts in both `run.sh` and in noscat-android's `scripts/build-native.sh`, and the steps marked DEVELOPMENT in `.github/workflows/ci.yml` here and in noscat-desktop, which clone the checkouts beside. Update the lock files after it.
 - [ ] The netns suite passes: `tests/netrig/run.sh`; so does
       `tests/mdk-interop/run.sh`.
 - [ ] Builds of the commit run on our own devices (a server, the desktop
@@ -61,7 +61,7 @@ noscat's CI builds against the published ones, so this comes before its push is 
 
 1. When `third_party/nvpn-fips-core` changed, its version is raised, in its `Cargo.toml` and in the root one.
 2. Push noscat's `main`, then `gh workflow run deps.yml -f relay_tag=v0.5.0` (without the tag when noscat-relay did not change). It skips what is already there. The crates.io token must allow both names.
-3. That push's CI fails while noscat builds from the checkout beside it, which CI does not have. Now remove the development patches and mounts (see Before tagging), update the lock files, commit and push: this push's CI must be green.
+3. Until then CI clones the noscat-relay checkout beside noscat (the steps marked DEVELOPMENT in `ci.yml`), and its crates.io dry run reports itself as not run. Now remove the development patches, mounts and those steps (see Before tagging), update the lock files, commit and push: this push's CI must be green, the dry run included.
 
 ## 1. noscat
 
