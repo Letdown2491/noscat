@@ -11,8 +11,8 @@
 // UniFFI hands every argument over by value.
 #![allow(clippy::needless_pass_by_value)]
 
-use std::sync::Arc;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 uniffi::setup_scaffolding!();
@@ -137,19 +137,28 @@ impl From<noscat_client::ServiceKind> for ServiceKind {
 
 impl From<SharedHost> for noscat_client::SharedHost {
     fn from(h: SharedHost) -> Self {
-        Self { npub: h.npub, service: h.service }
+        Self {
+            npub: h.npub,
+            service: h.service,
+        }
     }
 }
 
 impl From<noscat_client::SharedHost> for SharedHost {
     fn from(h: noscat_client::SharedHost) -> Self {
-        Self { npub: h.npub, service: h.service }
+        Self {
+            npub: h.npub,
+            service: h.service,
+        }
     }
 }
 
 impl From<noscat_client::SharedService> for SharedService {
     fn from(s: noscat_client::SharedService) -> Self {
-        Self { name: s.name, hosts: s.hosts.into_iter().map(Into::into).collect() }
+        Self {
+            name: s.name,
+            hosts: s.hosts.into_iter().map(Into::into).collect(),
+        }
     }
 }
 
@@ -180,11 +189,24 @@ pub struct Service {
 impl Service {
     fn into_client(self) -> Result<noscat_client::Service, NoscatError> {
         let kind = self.kind.into();
-        let host = match self.host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
-            Some(h) => Some(h.parse().map_err(|_| NoscatError::fail(format!("{h} is not an IP address")))?),
+        let host = match self
+            .host
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        {
+            Some(h) => Some(
+                h.parse()
+                    .map_err(|_| NoscatError::fail(format!("{h} is not an IP address")))?,
+            ),
             None => None,
         };
-        Ok(noscat_client::Service { name: self.name, port: self.port, kind, host })
+        Ok(noscat_client::Service {
+            name: self.name,
+            port: self.port,
+            kind,
+            host,
+        })
     }
 }
 
@@ -327,7 +349,9 @@ pub enum ServiceAccess {
     /// Every member: a service's rule until one is set.
     Everyone,
     /// These members (npubs) and no other.
-    Chosen { devices: Vec<String> },
+    Chosen {
+        devices: Vec<String>,
+    },
     Nobody,
 }
 
@@ -389,7 +413,11 @@ pub struct AccessRules {
 
 impl From<noscat_client::AccessRules> for AccessRules {
     fn from(r: noscat_client::AccessRules) -> Self {
-        Self { send: r.send.into(), services: r.services.into(), control: r.control.into() }
+        Self {
+            send: r.send.into(),
+            services: r.services.into(),
+            control: r.control.into(),
+        }
     }
 }
 
@@ -446,41 +474,102 @@ pub struct TerminalSessionInfo {
 #[derive(uniffi::Enum)]
 pub enum Event {
     /// Receiving is set up: npub and the data plane's UDP port.
-    Listening { npub: String, port: u16 },
+    Listening {
+        npub: String,
+        port: u16,
+    },
     /// A connection with a member is up.
-    TunnelUp { peer: String },
+    TunnelUp {
+        peer: String,
+    },
     /// It ended; `error` is set when not clean.
-    TunnelClosed { peer: String, error: Option<String> },
+    TunnelClosed {
+        peer: String,
+        error: Option<String>,
+    },
     /// A transfer began, either direction. `id` names it in every later
     /// transfer event; `path` is the source of a send, None on a receive.
-    TransferStarted { id: u64, peer: String, name: String, size: u64, incoming: bool, path: Option<String> },
+    TransferStarted {
+        id: u64,
+        peer: String,
+        name: String,
+        size: u64,
+        incoming: bool,
+        path: Option<String>,
+    },
     /// A transfer finished: on receive the final verified path (it may
     /// differ from the sent name), on send the source.
-    TransferDone { id: u64, peer: String, path: String },
+    TransferDone {
+        id: u64,
+        peer: String,
+        path: String,
+    },
     /// A receive ended without a whole file; the `.noscat-part` resumes
     /// when the same file is sent again.
-    TransferPartial { id: u64, peer: String, path: String },
+    TransferPartial {
+        id: u64,
+        peer: String,
+        path: String,
+    },
     /// Both directions, at most one event per percent.
-    TransferProgress { id: u64, peer: String, path: String, sent: u64, total: u64 },
-    TransferFailed { id: u64, peer: String, error: String },
+    TransferProgress {
+        id: u64,
+        peer: String,
+        path: String,
+        sent: u64,
+        total: u64,
+    },
+    TransferFailed {
+        id: u64,
+        peer: String,
+        error: String,
+    },
     /// A send cancelled by this side; the receiver keeps its partial.
-    TransferCancelled { id: u64, peer: String, path: String },
+    TransferCancelled {
+        id: u64,
+        peer: String,
+        path: String,
+    },
     /// A forward ended (cancelled: error None).
-    ForwardStopped { id: u64, error: Option<String> },
-    ChatMessage { peer: String, text: String },
+    ForwardStopped {
+        id: u64,
+        error: Option<String>,
+    },
+    ChatMessage {
+        peer: String,
+        text: String,
+    },
     /// A member shared its clipboard.
-    Clipboard { peer: String, text: String },
+    Clipboard {
+        peer: String,
+        text: String,
+    },
     /// The member acknowledged the chat message or clipboard text.
-    ChatDelivered { peer: String },
-    ChatFailed { peer: String, error: String },
+    ChatDelivered {
+        peer: String,
+    },
+    ChatFailed {
+        peer: String,
+        error: String,
+    },
     /// A background operation stopped.
-    Stopped { what: String, error: Option<String> },
+    Stopped {
+        what: String,
+        error: Option<String>,
+    },
     /// This device is in a mesh now (created or joined).
-    MeshJoined { name: String },
+    MeshJoined {
+        name: String,
+    },
     /// The member list changed.
-    Roster { members: Vec<MeshMember> },
+    Roster {
+        members: Vec<MeshMember>,
+    },
     /// A member's advert arrived (presence, name).
-    MemberSeen { peer: String, name: Option<String> },
+    MemberSeen {
+        peer: String,
+        name: Option<String>,
+    },
     /// Some member's services, or the names in their URLs, changed: read
     /// `mesh_services` again (new in 0.8.0).
     ServicesChanged,
@@ -492,27 +581,61 @@ pub enum Event {
     /// A device that scanned this device's QR asks to be invited. Show
     /// `code`, to compare with that device's screen; `invite(peer)` adds
     /// it. With built-in relays it has no name before that.
-    JoinRequest { peer: String, name: Option<String>, code: String },
+    JoinRequest {
+        peer: String,
+        name: Option<String>,
+        code: String,
+    },
     /// A member asks for a group set to ask; answer with
     /// `answerAccess(id, ..)` within 60 s. Only after
     /// `setAccessPrompts(true)`.
-    AccessRequest { id: u64, peer: String, group: AccessGroup },
+    AccessRequest {
+        id: u64,
+        peer: String,
+        group: AccessGroup,
+    },
     /// An asked request ended: close its prompt.
-    AccessResolved { id: u64, peer: String, group: AccessGroup, outcome: AccessOutcome },
+    AccessResolved {
+        id: u64,
+        peer: String,
+        group: AccessGroup,
+        outcome: AccessOutcome,
+    },
     /// The rules refused a member something; `service` names the saved
     /// service when a services rule did (new in 0.10.0). Read
     /// `accessRefusals()` again.
-    AccessRefused { peer: String, group: AccessGroup, service: Option<String> },
+    AccessRefused {
+        peer: String,
+        group: AccessGroup,
+        service: Option<String>,
+    },
     /// `openTerminal` waits while the member asks its user.
-    TerminalWaiting { peer: String },
+    TerminalWaiting {
+        peer: String,
+    },
     /// Host: a member's terminal session started here.
-    TerminalOpened { id: u64, peer: String },
+    TerminalOpened {
+        id: u64,
+        peer: String,
+    },
     /// Host: a session ended.
-    TerminalClosed { id: u64, peer: String, secs: u64, error: Option<String> },
+    TerminalClosed {
+        id: u64,
+        peer: String,
+        secs: u64,
+        error: Option<String>,
+    },
     /// Viewer: output of a terminal this device opened (raw bytes).
-    TerminalOutput { session: u64, data: Vec<u8> },
+    TerminalOutput {
+        session: u64,
+        data: Vec<u8>,
+    },
     /// Viewer: that terminal ended; the last event of the session.
-    TerminalExited { session: u64, code: Option<i32>, error: Option<String> },
+    TerminalExited {
+        session: u64,
+        code: Option<i32>,
+        error: Option<String>,
+    },
 }
 
 /// The FFI form of a client event; `None` for events the apps do not
@@ -520,10 +643,20 @@ pub enum Event {
 fn event(ev: noscat_client::Event) -> Event {
     use noscat_client::Event as E;
     match ev {
-        E::Listening { npub, addr } => Event::Listening { npub, port: addr.port() },
+        E::Listening { npub, addr } => Event::Listening {
+            npub,
+            port: addr.port(),
+        },
         E::TunnelUp { peer } => Event::TunnelUp { peer },
         E::TunnelClosed { peer, error } => Event::TunnelClosed { peer, error },
-        E::TransferStarted { id, peer, name, size, incoming, path } => Event::TransferStarted {
+        E::TransferStarted {
+            id,
+            peer,
+            name,
+            size,
+            incoming,
+            path,
+        } => Event::TransferStarted {
             id,
             peer,
             name,
@@ -531,36 +664,103 @@ fn event(ev: noscat_client::Event) -> Event {
             incoming,
             path: path.map(|p| p.display().to_string()),
         },
-        E::TransferDone { id, peer, path } => Event::TransferDone { id, peer, path: path.display().to_string() },
-        E::TransferPartial { id, peer, path } => Event::TransferPartial { id, peer, path: path.display().to_string() },
-        E::TransferProgress { id, peer, path, sent, total } => {
-            Event::TransferProgress { id, peer, path: path.display().to_string(), sent, total }
-        }
-        E::TransferFailed { id, peer, error, .. } => Event::TransferFailed { id, peer, error },
-        E::TransferCancelled { id, peer, path } => Event::TransferCancelled { id, peer, path: path.display().to_string() },
+        E::TransferDone { id, peer, path } => Event::TransferDone {
+            id,
+            peer,
+            path: path.display().to_string(),
+        },
+        E::TransferPartial { id, peer, path } => Event::TransferPartial {
+            id,
+            peer,
+            path: path.display().to_string(),
+        },
+        E::TransferProgress {
+            id,
+            peer,
+            path,
+            sent,
+            total,
+        } => Event::TransferProgress {
+            id,
+            peer,
+            path: path.display().to_string(),
+            sent,
+            total,
+        },
+        E::TransferFailed {
+            id, peer, error, ..
+        } => Event::TransferFailed { id, peer, error },
+        E::TransferCancelled { id, peer, path } => Event::TransferCancelled {
+            id,
+            peer,
+            path: path.display().to_string(),
+        },
         E::ForwardStopped { id, error } => Event::ForwardStopped { id, error },
         E::ChatMessage { peer, text } => Event::ChatMessage { peer, text },
         E::Clipboard { peer, text } => Event::Clipboard { peer, text },
         E::ChatDelivered { peer } => Event::ChatDelivered { peer },
         E::ChatFailed { peer, error } => Event::ChatFailed { peer, error },
-        E::Stopped { what, error } => Event::Stopped { what: what.to_string(), error },
+        E::Stopped { what, error } => Event::Stopped {
+            what: what.to_string(),
+            error,
+        },
         E::MeshJoined { name } => Event::MeshJoined { name },
-        E::Roster { members } => Event::Roster { members: members.into_iter().map(member).collect() },
+        E::Roster { members } => Event::Roster {
+            members: members.into_iter().map(member).collect(),
+        },
         E::MemberSeen { peer, name } => Event::MemberSeen { peer, name },
         E::ServicesChanged => Event::ServicesChanged,
         E::MeshChangeUndone => Event::MeshChangeUndone,
         E::MeshLeft => Event::MeshLeft,
         E::JoinRequest { peer, name, code } => Event::JoinRequest { peer, name, code },
-        E::AccessRequest { id, peer, group } => Event::AccessRequest { id, peer, group: group.into() },
-        E::AccessResolved { id, peer, group, outcome } => {
-            Event::AccessResolved { id, peer, group: group.into(), outcome: outcome.into() }
-        }
-        E::AccessRefused { peer, group, service } => Event::AccessRefused { peer, group: group.into(), service },
+        E::AccessRequest { id, peer, group } => Event::AccessRequest {
+            id,
+            peer,
+            group: group.into(),
+        },
+        E::AccessResolved {
+            id,
+            peer,
+            group,
+            outcome,
+        } => Event::AccessResolved {
+            id,
+            peer,
+            group: group.into(),
+            outcome: outcome.into(),
+        },
+        E::AccessRefused {
+            peer,
+            group,
+            service,
+        } => Event::AccessRefused {
+            peer,
+            group: group.into(),
+            service,
+        },
         E::TerminalWaiting { peer } => Event::TerminalWaiting { peer },
         E::TerminalOpened { id, peer } => Event::TerminalOpened { id, peer },
-        E::TerminalClosed { id, peer, secs, error } => Event::TerminalClosed { id, peer, secs, error },
+        E::TerminalClosed {
+            id,
+            peer,
+            secs,
+            error,
+        } => Event::TerminalClosed {
+            id,
+            peer,
+            secs,
+            error,
+        },
         E::TerminalOutput { session, data } => Event::TerminalOutput { session, data },
-        E::TerminalExited { session, code, error } => Event::TerminalExited { session, code, error },
+        E::TerminalExited {
+            session,
+            code,
+            error,
+        } => Event::TerminalExited {
+            session,
+            code,
+            error,
+        },
     }
 }
 
@@ -574,14 +774,20 @@ pub trait EventListener: Send + Sync {
 #[uniffi::export]
 pub fn generate_identity() -> Identity {
     let id = noscat_core::Identity::generate();
-    Identity { npub: id.npub(), secret_hex: id.secret_hex() }
+    Identity {
+        npub: id.npub(),
+        secret_hex: id.secret_hex(),
+    }
 }
 
 /// Restore an identity from its secret (hex or nsec).
 #[uniffi::export]
 pub fn identity_from_secret(secret: String) -> Result<Identity, NoscatError> {
     let id = noscat_core::Identity::from_secret(&secret).map_err(NoscatError::fail)?;
-    Ok(Identity { npub: id.npub(), secret_hex: id.secret_hex() })
+    Ok(Identity {
+        npub: id.npub(),
+        secret_hex: id.secret_hex(),
+    })
 }
 
 /// A running forward.
@@ -638,10 +844,9 @@ pub fn start_debug_log(path: String, filter: String) -> Result<(), NoscatError> 
 pub fn set_storage_key(key: Option<Vec<u8>>) -> Result<(), NoscatError> {
     let key = match key {
         None => None,
-        Some(k) => Some(
-            <[u8; 32]>::try_from(k.as_slice())
-                .map_err(|_| NoscatError::Failed(format!("storage key must be 32 bytes, got {}", k.len())))?,
-        ),
+        Some(k) => Some(<[u8; 32]>::try_from(k.as_slice()).map_err(|_| {
+            NoscatError::Failed(format!("storage key must be 32 bytes, got {}", k.len()))
+        })?),
     };
     noscat_client::set_storage_key(key);
     Ok(())
@@ -691,7 +896,10 @@ fn members_of(c: &noscat_client::Client) -> Vec<MeshMember> {
 /// The members of the device directory's mesh, with names and presence.
 /// Presence is only known while the app's client runs for `dir`.
 #[uniffi::export]
-pub fn mesh_members(dir: String, relays: Option<Vec<String>>) -> Result<Vec<MeshMember>, NoscatError> {
+pub fn mesh_members(
+    dir: String,
+    relays: Option<Vec<String>>,
+) -> Result<Vec<MeshMember>, NoscatError> {
     with_device(&dir, relays, |c| Ok(members_of(c)))
 }
 
@@ -699,14 +907,20 @@ pub fn mesh_members(dir: String, relays: Option<Vec<String>>) -> Result<Vec<Mesh
 /// address the inviting device adds. `owner_npub` is unused and kept for
 /// call compatibility; `mesh_join` names the inviter.
 #[uniffi::export]
-pub fn mesh_prepare(dir: String, owner_npub: Option<String>, relays: Option<Vec<String>>) -> Result<String, NoscatError> {
+pub fn mesh_prepare(
+    dir: String,
+    owner_npub: Option<String>,
+    relays: Option<Vec<String>>,
+) -> Result<String, NoscatError> {
     let _ = (owner_npub, relays);
     std::fs::create_dir_all(&dir).map_err(NoscatError::fail)?;
     if let Some(c) = noscat_client::Client::running(Path::new(&dir)) {
         return Ok(c.npub().to_string());
     }
-    noscat_client::identity_npub(&noscat_client::IdentitySource::File(identity_file(Path::new(&dir))))
-        .map_err(NoscatError::fail)
+    noscat_client::identity_npub(&noscat_client::IdentitySource::File(identity_file(
+        Path::new(&dir),
+    )))
+    .map_err(NoscatError::fail)
 }
 
 /// The code to show while this device (`joiner`, its npub) joins with what
@@ -733,10 +947,13 @@ pub fn mesh_join(
     // relays.
     let join_relays = noscat_client::parse_pairing_relays(&owner_npub);
     with_device_joining(&dir, relays, join_relays, |c| {
-        c.join(&owner_npub, Duration::from_secs(timeout_secs)).map_err(|e| match e {
-            noscat_client::ClientError::Timeout(_) => NoscatError::Failed("no invitation arrived in time".into()),
-            e => NoscatError::fail(e),
-        })?;
+        c.join(&owner_npub, Duration::from_secs(timeout_secs))
+            .map_err(|e| match e {
+                noscat_client::ClientError::Timeout(_) => {
+                    NoscatError::Failed("no invitation arrived in time".into())
+                }
+                e => NoscatError::fail(e),
+            })?;
         Ok(members_of(c))
     })
 }
@@ -744,7 +961,11 @@ pub fn mesh_join(
 /// The members after catching up. A running client is always caught up;
 /// otherwise the device runs for `wait_secs` first.
 #[uniffi::export]
-pub fn mesh_sync(dir: String, wait_secs: u64, relays: Option<Vec<String>>) -> Result<Vec<MeshMember>, NoscatError> {
+pub fn mesh_sync(
+    dir: String,
+    wait_secs: u64,
+    relays: Option<Vec<String>>,
+) -> Result<Vec<MeshMember>, NoscatError> {
     if let Some(c) = noscat_client::Client::running(Path::new(&dir)) {
         return Ok(members_of(&c));
     }
@@ -756,8 +977,14 @@ pub fn mesh_sync(dir: String, wait_secs: u64, relays: Option<Vec<String>>) -> Re
 
 /// Start a new mesh with this device as its only member.
 #[uniffi::export]
-pub fn mesh_create(dir: String, name: String, relays: Option<Vec<String>>) -> Result<(), NoscatError> {
-    with_device(&dir, relays, |c| c.create_mesh(&name).map_err(NoscatError::fail))
+pub fn mesh_create(
+    dir: String,
+    name: String,
+    relays: Option<Vec<String>>,
+) -> Result<(), NoscatError> {
+    with_device(&dir, relays, |c| {
+        c.create_mesh(&name).map_err(NoscatError::fail)
+    })
 }
 
 /// Add a device (npub or `noscat:` URI) that is waiting in `mesh_join`.
@@ -765,20 +992,39 @@ pub fn mesh_create(dir: String, name: String, relays: Option<Vec<String>>) -> Re
 /// added but the invitation is not delivered yet (it is resent while a
 /// device for this directory runs; the member shows as pending meanwhile).
 #[uniffi::export]
-pub fn mesh_invite(dir: String, npub: String, relays: Option<Vec<String>>) -> Result<bool, NoscatError> {
-    with_device(&dir, relays, |c| c.invite(&npub).map(|i| i.welcome_accepted).map_err(NoscatError::fail))
+pub fn mesh_invite(
+    dir: String,
+    npub: String,
+    relays: Option<Vec<String>>,
+) -> Result<bool, NoscatError> {
+    with_device(&dir, relays, |c| {
+        c.invite(&npub)
+            .map(|i| i.welcome_accepted)
+            .map_err(NoscatError::fail)
+    })
 }
 
 /// Remove a member.
 #[uniffi::export]
-pub fn mesh_remove(dir: String, npub: String, relays: Option<Vec<String>>) -> Result<(), NoscatError> {
+pub fn mesh_remove(
+    dir: String,
+    npub: String,
+    relays: Option<Vec<String>>,
+) -> Result<(), NoscatError> {
     with_device(&dir, relays, |c| c.remove(&npub).map_err(NoscatError::fail))
 }
 
 /// Leave the mesh, waiting up to `timeout_secs` for a member to complete it.
 #[uniffi::export]
-pub fn mesh_leave(dir: String, timeout_secs: u64, relays: Option<Vec<String>>) -> Result<(), NoscatError> {
-    with_device(&dir, relays, |c| c.leave(Duration::from_secs(timeout_secs)).map_err(NoscatError::fail))
+pub fn mesh_leave(
+    dir: String,
+    timeout_secs: u64,
+    relays: Option<Vec<String>>,
+) -> Result<(), NoscatError> {
+    with_device(&dir, relays, |c| {
+        c.leave(Duration::from_secs(timeout_secs))
+            .map_err(NoscatError::fail)
+    })
 }
 
 // ---- the running client -------------------------------------------------------
@@ -795,28 +1041,39 @@ impl NoscatClient {
     /// on the main thread. `listener` gets every event from a background
     /// thread.
     #[uniffi::constructor]
-    pub fn new(config: ClientConfig, listener: Box<dyn EventListener>) -> Result<Self, NoscatError> {
+    pub fn new(
+        config: ClientConfig,
+        listener: Box<dyn EventListener>,
+    ) -> Result<Self, NoscatError> {
         let mut client = noscat_client::Client::start(noscat_client::ClientConfig {
             // No secret with a device dir: the dir's own identity.nsec
             // (sealed when a storage key is set), never read by the app.
             identity: match (&config.identity_secret, &config.mesh_dir) {
                 (Some(s), _) => noscat_client::IdentitySource::Secret(s.trim().to_string()),
-                (None, Some(dir)) => noscat_client::IdentitySource::File(identity_file(Path::new(dir))),
+                (None, Some(dir)) => {
+                    noscat_client::IdentitySource::File(identity_file(Path::new(dir)))
+                }
                 (None, None) => noscat_client::IdentitySource::Ephemeral,
             },
             relays: config.relays.clone(),
-            listen: config.listen_port.map(|p| std::net::SocketAddr::from(([0, 0, 0, 0], p))),
+            listen: config
+                .listen_port
+                .map(|p| std::net::SocketAddr::from(([0, 0, 0, 0], p))),
             mesh_dir: config.mesh_dir.as_ref().map(PathBuf::from),
             device_name: config.device_name,
             ..noscat_client::ClientConfig::default()
         })
         .map_err(NoscatError::fail)?;
-        let rx = client.events().ok_or_else(|| NoscatError::Failed("event receiver already taken".into()))?;
+        let rx = client
+            .events()
+            .ok_or_else(|| NoscatError::Failed("event receiver already taken".into()))?;
         std::thread::spawn(move || {
             for ev in rx {
                 let ev = event(ev);
                 // A throwing callback must not end event delivery.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener.on_event(ev)));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    listener.on_event(ev)
+                }));
             }
         });
         Ok(Self { client })
@@ -851,7 +1108,13 @@ impl NoscatClient {
     /// members it is waiting for. Blocking (new in 0.11.0).
     pub fn relay_status(&self) -> RelayStatus {
         let s = self.client.relay_status();
-        RelayStatus { built_in: s.built_in, waiting_for: s.waiting_for, reached: s.reached, outside: s.outside, last_resort: s.last_resort }
+        RelayStatus {
+            built_in: s.built_in,
+            waiting_for: s.waiting_for,
+            reached: s.reached,
+            outside: s.outside,
+            last_resort: s.last_resort,
+        }
     }
 
     /// This device's name, as members see it.
@@ -876,7 +1139,10 @@ impl NoscatClient {
     /// added but the invitation is not delivered yet; it is resent in the
     /// background, and the member shows as pending meanwhile.
     pub fn invite(&self, npub: String) -> Result<bool, NoscatError> {
-        self.client.invite(&npub).map(|i| i.welcome_accepted).map_err(NoscatError::fail)
+        self.client
+            .invite(&npub)
+            .map(|i| i.welcome_accepted)
+            .map_err(NoscatError::fail)
     }
 
     /// Remove a member.
@@ -892,7 +1158,10 @@ impl NoscatClient {
     /// Listen on `127.0.0.1:local_port`; each connection goes to the
     /// member's default service. Returns the forward id.
     pub fn forward(&self, target_npub: String, local_port: u16) -> Result<u64, NoscatError> {
-        Ok(self.client.forward(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port))))
+        Ok(self.client.forward(
+            &target_npub,
+            std::net::SocketAddr::from(([127, 0, 0, 1], local_port)),
+        ))
     }
 
     /// The running forwards.
@@ -900,7 +1169,12 @@ impl NoscatClient {
         self.client
             .list_forwards()
             .into_iter()
-            .map(|f| ForwardInfo { id: f.id, target: f.target, local: f.local.to_string(), service: f.service })
+            .map(|f| ForwardInfo {
+                id: f.id,
+                target: f.target,
+                local: f.local.to_string(),
+                service: f.service,
+            })
             .collect()
     }
 
@@ -913,8 +1187,13 @@ impl NoscatClient {
     /// Make the TCP service host:port this device's default service for
     /// members. Returns the data plane's UDP port.
     pub fn expose(&self, to_host: String, to_port: u16) -> Result<u16, NoscatError> {
-        let to: std::net::SocketAddr = format!("{to_host}:{to_port}").parse().map_err(NoscatError::fail)?;
-        self.client.expose(to).map(|a| a.port()).map_err(NoscatError::fail)
+        let to: std::net::SocketAddr = format!("{to_host}:{to_port}")
+            .parse()
+            .map_err(NoscatError::fail)?;
+        self.client
+            .expose(to)
+            .map(|a| a.port())
+            .map_err(NoscatError::fail)
     }
 
     /// A quick expose: let members reach 127.0.0.1:port here by number
@@ -928,7 +1207,11 @@ impl NoscatClient {
     /// `remote_port` on the member (one of its services). Returns the
     /// forward id (new in 0.8.0).
     pub fn forward_port(&self, target_npub: String, local_port: u16, remote_port: u16) -> u64 {
-        self.client.forward_port(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port)), remote_port)
+        self.client.forward_port(
+            &target_npub,
+            std::net::SocketAddr::from(([127, 0, 0, 1], local_port)),
+            remote_port,
+        )
     }
 
     /// Listen on `127.0.0.1:local_port`; each connection opens the
@@ -938,9 +1221,18 @@ impl NoscatClient {
     ///
     /// # Errors
     /// A service whose `host` is not an IP address.
-    pub fn forward_service(&self, target_npub: String, local_port: u16, service: Service) -> Result<u64, NoscatError> {
+    pub fn forward_service(
+        &self,
+        target_npub: String,
+        local_port: u16,
+        service: Service,
+    ) -> Result<u64, NoscatError> {
         let service = service.into_client()?;
-        Ok(self.client.forward_service(&target_npub, std::net::SocketAddr::from(([127, 0, 0, 1], local_port)), &service))
+        Ok(self.client.forward_service(
+            &target_npub,
+            std::net::SocketAddr::from(([127, 0, 0, 1], local_port)),
+            &service,
+        ))
     }
 
     /// This device's saved services (new in 0.8.0).
@@ -952,26 +1244,43 @@ impl NoscatClient {
     /// for a bad name, port 0 or a port another service has (new in
     /// 0.8.0). Blocking (it publishes an advert).
     pub fn add_service(&self, service: Service) -> Result<(), NoscatError> {
-        self.client.add_service(service.into_client()?).map_err(NoscatError::fail)
+        self.client
+            .add_service(service.into_client()?)
+            .map_err(NoscatError::fail)
     }
 
     /// [`NoscatClient::add_service`] with who may use it; `None` keeps a
     /// saved service's rule and gives a new one everyone, or nobody for a
     /// LAN service until devices are chosen (new in 0.10.0). Blocking.
-    pub fn add_service_with(&self, service: Service, access: Option<ServiceAccess>) -> Result<(), NoscatError> {
+    pub fn add_service_with(
+        &self,
+        service: Service,
+        access: Option<ServiceAccess>,
+    ) -> Result<(), NoscatError> {
         let access = access.map(noscat_client::ServiceAccess::from);
-        self.client.add_service_with(service.into_client()?, access.as_ref()).map_err(NoscatError::fail)
+        self.client
+            .add_service_with(service.into_client()?, access.as_ref())
+            .map_err(NoscatError::fail)
     }
 
     /// Who may use the saved service `name` (new in 0.10.0).
     pub fn service_access(&self, name: String) -> Result<ServiceAccess, NoscatError> {
-        self.client.service_access(&name).map(Into::into).map_err(NoscatError::fail)
+        self.client
+            .service_access(&name)
+            .map(Into::into)
+            .map_err(NoscatError::fail)
     }
 
     /// Set who may use the saved service `name`; ends what a member it no
     /// longer lets in has open on it (new in 0.10.0).
-    pub fn set_service_access(&self, name: String, access: ServiceAccess) -> Result<(), NoscatError> {
-        self.client.set_service_access(&name, &access.into()).map_err(NoscatError::fail)
+    pub fn set_service_access(
+        &self,
+        name: String,
+        access: ServiceAccess,
+    ) -> Result<(), NoscatError> {
+        self.client
+            .set_service_access(&name, &access.into())
+            .map_err(NoscatError::fail)
     }
 
     /// Remove a saved service; false when there was none by that name
@@ -982,18 +1291,26 @@ impl NoscatClient {
 
     /// Names served by backup hosts, kept on this device (new in 0.10.0).
     pub fn shared_services(&self) -> Vec<SharedService> {
-        self.client.shared_services().into_iter().map(Into::into).collect()
+        self.client
+            .shared_services()
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// Save a shared name, replacing one by that name; refused for a bad
     /// name, no host or more than 8, a host twice (new in 0.10.0).
     pub fn set_shared_service(&self, service: SharedService) -> Result<(), NoscatError> {
-        self.client.set_shared_service(service.into()).map_err(NoscatError::fail)
+        self.client
+            .set_shared_service(service.into())
+            .map_err(NoscatError::fail)
     }
 
     /// Forget a shared name; false when there was none (new in 0.10.0).
     pub fn remove_shared_service(&self, name: String) -> Result<bool, NoscatError> {
-        self.client.remove_shared_service(&name).map_err(NoscatError::fail)
+        self.client
+            .remove_shared_service(&name)
+            .map_err(NoscatError::fail)
     }
 
     /// A shared name's URL while the proxy runs (new in 0.10.0).
@@ -1061,7 +1378,9 @@ impl NoscatClient {
     /// relays the list may be empty: there is no last resort then.
     /// Blocking (new in 0.11.0).
     pub fn set_mesh_relays(&self, relays: Vec<String>) -> Result<(), NoscatError> {
-        self.client.set_mesh_relays(&relays).map_err(NoscatError::fail)
+        self.client
+            .set_mesh_relays(&relays)
+            .map_err(NoscatError::fail)
     }
 
     /// The mesh's STUN servers (`ip:port`); empty when it lists none.
@@ -1073,7 +1392,9 @@ impl NoscatClient {
     /// Replace the mesh's STUN servers (`ip:port`, no hostnames, at most
     /// 8; empty removes them). Members use the new list at once. Blocking.
     pub fn set_mesh_stun(&self, servers: Vec<String>) -> Result<(), NoscatError> {
-        self.client.set_mesh_stun(&servers).map_err(NoscatError::fail)
+        self.client
+            .set_mesh_stun(&servers)
+            .map_err(NoscatError::fail)
     }
 
     /// The rules for members without their own.
@@ -1083,18 +1404,32 @@ impl NoscatClient {
 
     /// The rules that apply to a member.
     pub fn access_of(&self, npub: String) -> Result<AccessRules, NoscatError> {
-        self.client.access_of(&npub).map(Into::into).map_err(NoscatError::fail)
+        self.client
+            .access_of(&npub)
+            .map(Into::into)
+            .map_err(NoscatError::fail)
     }
 
     /// Members with rules of their own (npubs).
     pub fn access_custom(&self) -> Vec<String> {
-        self.client.access_devices().into_iter().map(|(n, _)| n).collect()
+        self.client
+            .access_devices()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect()
     }
 
     /// Set a member's rule (None npub: the default; None rule: back to the
     /// default). Saved at once.
-    pub fn set_access(&self, npub: Option<String>, group: AccessGroup, rule: Option<AccessRule>) -> Result<(), NoscatError> {
-        self.client.set_access(npub.as_deref(), group.into(), rule.map(Into::into)).map_err(NoscatError::fail)
+    pub fn set_access(
+        &self,
+        npub: Option<String>,
+        group: AccessGroup,
+        rule: Option<AccessRule>,
+    ) -> Result<(), NoscatError> {
+        self.client
+            .set_access(npub.as_deref(), group.into(), rule.map(Into::into))
+            .map_err(NoscatError::fail)
     }
 
     /// What the rules refused, newest first, one entry per member and what
@@ -1124,7 +1459,13 @@ impl NoscatClient {
         self.client
             .open_streams()
             .into_iter()
-            .map(|o| OpenStream { id: o.id, peer: o.peer, group: o.group.into(), service: o.service, secs: o.secs })
+            .map(|o| OpenStream {
+                id: o.id,
+                peer: o.peer,
+                group: o.group.into(),
+                service: o.service,
+                secs: o.secs,
+            })
             .collect()
     }
 
@@ -1148,7 +1489,9 @@ impl NoscatClient {
     /// open ends) or unblock it; its rules are kept (new in 0.10.0).
     /// Blocking.
     pub fn set_blocked(&self, npub: String, blocked: bool) -> Result<(), NoscatError> {
-        self.client.set_blocked(&npub, blocked).map_err(NoscatError::fail)
+        self.client
+            .set_blocked(&npub, blocked)
+            .map_err(NoscatError::fail)
     }
 
     /// Drop a member's own rules.
@@ -1168,7 +1511,9 @@ impl NoscatClient {
             AccessAnswer::Always => noscat_client::AccessAnswer::Always,
             AccessAnswer::Deny => noscat_client::AccessAnswer::Deny,
         };
-        self.client.answer_access(id, answer).map_err(NoscatError::fail)
+        self.client
+            .answer_access(id, answer)
+            .map_err(NoscatError::fail)
     }
 
     /// Waiting, then recent refused or asked requests, newest first.
@@ -1176,7 +1521,13 @@ impl NoscatClient {
         self.client
             .access_requests()
             .into_iter()
-            .map(|r| AccessRequest { id: r.id, peer: r.peer, group: r.group.into(), age_secs: r.age_secs, outcome: r.outcome.into() })
+            .map(|r| AccessRequest {
+                id: r.id,
+                peer: r.peer,
+                group: r.group.into(),
+                age_secs: r.age_secs,
+                outcome: r.outcome.into(),
+            })
             .collect()
     }
 
@@ -1185,7 +1536,11 @@ impl NoscatClient {
         self.client
             .terminal_sessions()
             .into_iter()
-            .map(|t| TerminalSessionInfo { id: t.id, peer: t.peer, secs: t.secs })
+            .map(|t| TerminalSessionInfo {
+                id: t.id,
+                peer: t.peer,
+                secs: t.secs,
+            })
             .collect()
     }
 
@@ -1198,8 +1553,16 @@ impl NoscatClient {
     /// `TerminalWaiting` event fires while the member asks its user; up to a
     /// minute); never on the main thread. Output and the end arrive as
     /// `TerminalOutput` and `TerminalExited` events with the handle's id.
-    pub fn open_terminal(&self, target_npub: String, cols: u16, rows: u16) -> Result<Arc<Terminal>, NoscatError> {
-        let h = self.client.start_terminal(&target_npub, cols, rows, "xterm-256color").map_err(NoscatError::fail)?;
+    pub fn open_terminal(
+        &self,
+        target_npub: String,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<Terminal>, NoscatError> {
+        let h = self
+            .client
+            .start_terminal(&target_npub, cols, rows, "xterm-256color")
+            .map_err(NoscatError::fail)?;
         Ok(Arc::new(Terminal { handle: h }))
     }
 
@@ -1208,7 +1571,10 @@ impl NoscatClient {
     /// plane's UDP port.
     pub fn up(&self, out_dir: String, bridge_port: Option<u16>) -> Result<u16, NoscatError> {
         let bridge_to = bridge_port.map(|p| std::net::SocketAddr::from(([127, 0, 0, 1], p)));
-        self.client.up(PathBuf::from(out_dir), bridge_to).map(|a| a.port()).map_err(NoscatError::fail)
+        self.client
+            .up(PathBuf::from(out_dir), bridge_to)
+            .map(|a| a.port())
+            .map_err(NoscatError::fail)
     }
 }
 

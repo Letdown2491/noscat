@@ -75,19 +75,26 @@ pub struct Saving {
 impl Saving {
     /// Write the snapshot, unless a newer one was written already.
     pub fn write(self) {
-        let mut written = self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut written = self
+            .written
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.generation <= *written {
             return;
         }
         match crate::fsutil::write_secret(&self.path, &self.json) {
             Ok(()) => *written = self.generation,
-            Err(e) => tracing::warn!(path = %self.path.display(), "cannot save the activity log: {e}"),
+            Err(e) => {
+                tracing::warn!(path = %self.path.display(), "cannot save the activity log: {e}")
+            }
         }
     }
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 impl Activity {
@@ -101,7 +108,14 @@ impl Activity {
             None
         });
         let entries = entries.unwrap_or_default();
-        let mut a = Self { path: Some(path), entries, saved_at: 0, dirty: false, generation: 0, written: Arc::default() };
+        let mut a = Self {
+            path: Some(path),
+            entries,
+            saved_at: 0,
+            dirty: false,
+            generation: 0,
+            written: Arc::default(),
+        };
         a.prune(now());
         a
     }
@@ -109,18 +123,37 @@ impl Activity {
     /// A log kept in memory only (tests, a client without a directory).
     #[must_use]
     pub fn in_memory() -> Self {
-        Self { path: None, entries: Vec::new(), saved_at: 0, dirty: false, generation: 0, written: Arc::default() }
+        Self {
+            path: None,
+            entries: Vec::new(),
+            saved_at: 0,
+            dirty: false,
+            generation: 0,
+            written: Arc::default(),
+        }
     }
 
     /// Record a refusal now. When it is time to save, the snapshot comes
     /// back: write it after letting go of the log's lock.
-    pub fn refused(&mut self, peer: &PublicKey, group: Group, service: Option<&str>) -> Option<Saving> {
+    pub fn refused(
+        &mut self,
+        peer: &PublicKey,
+        group: Group,
+        service: Option<&str>,
+    ) -> Option<Saving> {
         self.refused_at(peer, group, service, now())
     }
 
-    fn refused_at(&mut self, peer: &PublicKey, group: Group, service: Option<&str>, at: u64) -> Option<Saving> {
+    fn refused_at(
+        &mut self,
+        peer: &PublicKey,
+        group: Group,
+        service: Option<&str>,
+        at: u64,
+    ) -> Option<Saving> {
         let hex = peer.to_hex();
-        let same = |r: &Refusal| r.peer == hex && r.group == group && r.service.as_deref() == service;
+        let same =
+            |r: &Refusal| r.peer == hex && r.group == group && r.service.as_deref() == service;
         let new = match self.entries.iter().position(same) {
             Some(i) => {
                 let mut r = self.entries.remove(i);
@@ -131,7 +164,14 @@ impl Activity {
             }
             None => {
                 let service = service.map(str::to_string);
-                self.entries.push(Refusal { peer: hex, group, service, count: 1, first: at, last: at });
+                self.entries.push(Refusal {
+                    peer: hex,
+                    group,
+                    service,
+                    count: 1,
+                    first: at,
+                    last: at,
+                });
                 true
             }
         };
@@ -165,7 +205,8 @@ impl Activity {
 
     fn prune(&mut self, at: u64) {
         let before = self.entries.len();
-        self.entries.retain(|r| at.saturating_sub(r.last) <= KEEP_SECS);
+        self.entries
+            .retain(|r| at.saturating_sub(r.last) <= KEEP_SECS);
         let over = self.entries.len().saturating_sub(MAX_ENTRIES);
         self.entries.drain(..over);
         if self.entries.len() != before {
@@ -185,7 +226,12 @@ impl Activity {
         let path = self.path.clone()?;
         let json = serde_json::to_vec(&self.entries).ok()?;
         self.generation += 1;
-        Some(Saving { path, json, generation: self.generation, written: self.written.clone() })
+        Some(Saving {
+            path,
+            json,
+            generation: self.generation,
+            written: self.written.clone(),
+        })
     }
 }
 
@@ -222,9 +268,16 @@ mod tests {
             a.refused_at(&pk(), Group::Send, None, 10 + i);
         }
         assert_eq!(a.refusals().len(), MAX_ENTRIES);
-        assert!(!a.refusals().iter().any(|r| r.peer == old.to_hex()), "the oldest goes first");
+        assert!(
+            !a.refusals().iter().any(|r| r.peer == old.to_hex()),
+            "the oldest goes first"
+        );
         a.refused_at(&old, Group::Send, None, KEEP_SECS + 300);
-        assert_eq!(a.refusals().len(), 1, "a week later only the new one is left");
+        assert_eq!(
+            a.refusals().len(),
+            1,
+            "a week later only the new one is left"
+        );
     }
 
     #[test]
@@ -246,15 +299,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let x = pk();
         let mut a = Activity::load(&dir);
-        a.refused(&x, Group::Control, None).expect("a new entry is saved at once").write();
-        assert!(a.refused(&x, Group::Control, None).is_none(), "a quick repeat waits to be saved");
+        a.refused(&x, Group::Control, None)
+            .expect("a new entry is saved at once")
+            .write();
+        assert!(
+            a.refused(&x, Group::Control, None).is_none(),
+            "a quick repeat waits to be saved"
+        );
         assert_eq!(Activity::load(&dir).refusals()[0].count, 1);
         a.flush();
         assert_eq!(Activity::load(&dir).refusals()[0].count, 2);
         a.clear();
         assert!(Activity::load(&dir).refusals().is_empty());
         std::fs::write(dir.join(FILE), b"{not json").unwrap();
-        assert!(Activity::load(&dir).refusals().is_empty(), "a bad file is an empty log");
+        assert!(
+            Activity::load(&dir).refusals().is_empty(),
+            "a bad file is an empty log"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -40,9 +40,19 @@ pub const FIPS_UDP_MTU: u16 = 1320;
 /// everywhere except the BSDs, which refuse a buffer above
 /// `kern.ipc.maxsockbuf` (2 MiB by default, about 1.8 MiB usable) instead
 /// of clamping it as Linux does, so the UDP transport would not start.
-#[cfg(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+#[cfg(any(
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
 const UDP_SOCKET_BUFFER: Option<usize> = Some(1 << 20);
-#[cfg(not(any(target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+#[cfg(not(any(
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
 const UDP_SOCKET_BUFFER: Option<usize> = None;
 
 /// Largest service datagram every path (direct or relayed) delivers.
@@ -81,7 +91,10 @@ pub enum Reachability {
 
 /// Public STUN servers: a shared mesh's fallback when it lists none of its
 /// own. A private mesh never uses them.
-pub const PUBLIC_STUN: [&str; 2] = ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"];
+pub const PUBLIC_STUN: [&str; 2] = [
+    "stun:stun.l.google.com:19302",
+    "stun:stun.cloudflare.com:3478",
+];
 
 /// Data plane settings. `Default` suits a device behind NAT.
 #[derive(Debug, Clone)]
@@ -220,7 +233,11 @@ struct MembersOnly {
 
 impl MembersOnly {
     fn set(&self, members: &HashSet<PublicKey>) {
-        let addrs = members.iter().filter_map(to_peer).map(|p| *p.node_addr()).collect();
+        let addrs = members
+            .iter()
+            .filter_map(to_peer)
+            .map(|p| *p.node_addr())
+            .collect();
         if let Ok(mut a) = self.addrs.write() {
             *a = addrs;
         }
@@ -324,7 +341,10 @@ impl Dataplane {
             ..UdpConfig::default()
         });
         let (refused, strangers) = tokio::sync::mpsc::channel(16);
-        let relay_policy = Arc::new(MembersOnly { addrs: RwLock::default(), refused });
+        let relay_policy = Arc::new(MembersOnly {
+            addrs: RwLock::default(),
+            refused,
+        });
         // The bind future is large (about 32 KB); box it off the caller's stack.
         let ep = Box::pin(
             FipsEndpoint::builder()
@@ -373,7 +393,11 @@ impl Dataplane {
             }
             configs.push(c);
         }
-        let full: HashSet<PublicKey> = members.iter().filter(|m| !m.pending).map(|m| m.device).collect();
+        let full: HashSet<PublicKey> = members
+            .iter()
+            .filter(|m| !m.pending)
+            .map(|m| m.device)
+            .collect();
         // Shrink the set first so adverts from removed members are refused
         // while FIPS applies the change.
         {
@@ -382,10 +406,14 @@ impl Dataplane {
                 .write()
                 .map_err(|_| DataplaneError::Fips("member lock poisoned".into()))?;
             m.retain(|d| set.contains(d));
-            self.relay_policy.set(&m.intersection(&full).copied().collect());
+            self.relay_policy
+                .set(&m.intersection(&full).copied().collect());
         }
         {
-            let mut seen = self.advertised.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut seen = self
+                .advertised
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             seen.retain(|d, _| set.contains(d));
         }
         self.ep.update_peers(configs).await.map_err(fips_err)?;
@@ -400,7 +428,10 @@ impl Dataplane {
     /// Devices that tried to link and were refused, each having proved its
     /// key (once, perhaps long ago: a handshake can be replayed). Taken once.
     pub fn take_strangers(&self) -> Option<tokio::sync::mpsc::Receiver<Stranger>> {
-        self.strangers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        self.strangers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Whether `device` is a member proper, not one being added.

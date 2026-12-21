@@ -12,7 +12,9 @@ use noscat_core::Identity;
 use noscat_core::dataplane::{DataplaneConfig, Reachability};
 use noscat_core::device::{Device, DeviceConfig, DeviceEvent};
 use nostr::prelude::PublicKey;
-use nostr_relay_builder::prelude::{LocalRelay, RelayBuilder, RelayBuilderNip42, RelayBuilderNip42Mode};
+use nostr_relay_builder::prelude::{
+    LocalRelay, RelayBuilder, RelayBuilderNip42, RelayBuilderNip42Mode,
+};
 
 const T: Duration = Duration::from_secs(30);
 
@@ -28,7 +30,10 @@ fn logs() {
 }
 
 fn free_port() -> SocketAddr {
-    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
 }
 
 struct Node {
@@ -41,7 +46,11 @@ fn node(tag: &str) -> Node {
     Node {
         id: Identity::generate(),
         addr: free_port(),
-        dir: std::env::temp_dir().join(format!("noscat-device-{}-{}-{tag}", std::process::id(), rand::random::<u32>())),
+        dir: std::env::temp_dir().join(format!(
+            "noscat-device-{}-{}-{tag}",
+            std::process::id(),
+            rand::random::<u32>()
+        )),
     }
 }
 
@@ -50,9 +59,17 @@ async fn start(n: &Node, name: &str, relay: &str, all: &[&Node]) -> Device {
 }
 
 /// As [`start`], started to join through `join` (a pairing code's relays).
-async fn start_joining(n: &Node, name: &str, relay: &str, join: &[String], all: &[&Node]) -> Device {
-    let peer_addresses: HashMap<PublicKey, Vec<SocketAddr>> =
-        all.iter().map(|o| (o.id.public_key(), vec![o.addr])).collect();
+async fn start_joining(
+    n: &Node,
+    name: &str,
+    relay: &str,
+    join: &[String],
+    all: &[&Node],
+) -> Device {
+    let peer_addresses: HashMap<PublicKey, Vec<SocketAddr>> = all
+        .iter()
+        .map(|o| (o.id.public_key(), vec![o.addr]))
+        .collect();
     let cfg = DeviceConfig {
         dir: n.dir.clone(),
         name: name.into(),
@@ -76,7 +93,10 @@ where
 {
     let deadline = tokio::time::Instant::now() + T;
     while !f().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -106,12 +126,18 @@ impl StoppableRelay {
             drop(relay);
             rt.shutdown_timeout(Duration::from_secs(1));
         });
-        Self { url: url_rx.recv().unwrap(), stop, thread }
+        Self {
+            url: url_rx.recv().unwrap(),
+            stop,
+            thread,
+        }
     }
 
     async fn stop(self) {
         self.stop.send(()).unwrap();
-        tokio::task::spawn_blocking(move || self.thread.join().unwrap()).await.unwrap();
+        tokio::task::spawn_blocking(move || self.thread.join().unwrap())
+            .await
+            .unwrap();
     }
 }
 
@@ -130,9 +156,10 @@ async fn invite_and_join_via(admin: &Device, joiner: &Device, relays: &[String])
     let asked = tokio::time::timeout(T, async {
         loop {
             if let Ok(DeviceEvent::JoinRequest { device, .. }) = rx.recv().await
-                && device == joiner.device() {
-                    return;
-                }
+                && device == joiner.device()
+            {
+                return;
+            }
         }
     });
     tokio::select! {
@@ -163,17 +190,28 @@ async fn mesh_lifecycle_over_a_relay() {
     let anyone = nostr_sdk::prelude::Client::default();
     anyone.add_relay(url.as_str()).await.unwrap();
     anyone.connect().await;
-    let list = nostr::prelude::Filter::new().kind(nostr::prelude::Kind::Custom(10050)).author(b.device());
+    let list = nostr::prelude::Filter::new()
+        .kind(nostr::prelude::Kind::Custom(10050))
+        .author(b.device());
     let found = anyone.fetch_events(list).timeout(T).await.unwrap();
-    assert!(!found.is_empty(), "a joining device published no inbox relays");
+    assert!(
+        !found.is_empty(),
+        "a joining device published no inbox relays"
+    );
 
     // Both see both, and names and presence arrive through adverts.
     until("a sees bravo online", || async {
-        a.members().await.iter().any(|m| m.name.as_deref() == Some("bravo") && m.online)
+        a.members()
+            .await
+            .iter()
+            .any(|m| m.name.as_deref() == Some("bravo") && m.online)
     })
     .await;
     until("b sees alpha online", || async {
-        b.members().await.iter().any(|m| m.name.as_deref() == Some("alpha") && m.online)
+        b.members()
+            .await
+            .iter()
+            .any(|m| m.name.as_deref() == Some("alpha") && m.online)
     })
     .await;
     assert!(a.members().await.iter().all(|m| m.admin));
@@ -216,7 +254,9 @@ async fn mesh_lifecycle_over_a_relay() {
 
     // App events reach the other members.
     let mut rx = b.subscribe();
-    a.send_app(21196, vec![vec!["t".into(), "x".into()]], "hello".into()).await.unwrap();
+    a.send_app(21196, vec![vec!["t".into(), "x".into()]], "hello".into())
+        .await
+        .unwrap();
     let got = tokio::time::timeout(T, async {
         loop {
             if let Ok(DeviceEvent::App(ev)) = rx.recv().await {
@@ -283,7 +323,10 @@ async fn state_survives_a_restart() {
 
     let b = start(&nb, "bravo", &url, &all).await;
     assert!(b.in_mesh().await);
-    until("b catches up to three members", || async { b.members().await.len() == 3 }).await;
+    until("b catches up to three members", || async {
+        b.members().await.len() == 3
+    })
+    .await;
 
     for d in [a, b, c] {
         d.shutdown().await;
@@ -333,7 +376,12 @@ async fn private_mesh_on_its_own_relay() {
         mode: RelayBuilderNip42Mode::Read,
     }));
     own.run().await.unwrap();
-    let own_url = own.url().await.to_string().trim_end_matches('/').to_string();
+    let own_url = own
+        .url()
+        .await
+        .to_string()
+        .trim_end_matches('/')
+        .to_string();
 
     let (na, nb, nc) = (node("pa"), node("pb"), node("pc"));
     let all = [&na, &nb, &nc];
@@ -342,8 +390,13 @@ async fn private_mesh_on_its_own_relay() {
     a.create_on_relays("home").await.unwrap();
     invite_and_join(&a, &b).await;
 
-    a.set_mesh_relays(std::slice::from_ref(&own_url)).await.unwrap();
-    until("b sees the new relay", || async { b.mesh_relays().await == [own_url.clone()] }).await;
+    a.set_mesh_relays(std::slice::from_ref(&own_url))
+        .await
+        .unwrap();
+    until("b sees the new relay", || async {
+        b.mesh_relays().await == [own_url.clone()]
+    })
+    .await;
     a.set_private(true).await.unwrap();
     until("b sees the mesh private", || async { b.is_private().await }).await;
     public.shutdown();
@@ -351,13 +404,16 @@ async fn private_mesh_on_its_own_relay() {
     // Group traffic now flows over the own relay, which answers only
     // logged-in devices.
     let mut rx = b.subscribe();
-    a.send_app(21196, vec![vec!["t".into(), "x".into()]], "private".into()).await.unwrap();
+    a.send_app(21196, vec![vec!["t".into(), "x".into()]], "private".into())
+        .await
+        .unwrap();
     let got = tokio::time::timeout(T, async {
         loop {
             if let Ok(DeviceEvent::App(ev)) = rx.recv().await
-                && ev.content == "private" {
-                    return;
-                }
+                && ev.content == "private"
+            {
+                return;
+            }
         }
     })
     .await;
@@ -369,11 +425,21 @@ async fn private_mesh_on_its_own_relay() {
     let decoy = LocalRelay::new(RelayBuilder::default());
     decoy.run().await.unwrap();
     let decoy_url = decoy.url().await.to_string();
-    let c = start_joining(&nc, "charlie", &decoy_url, std::slice::from_ref(&own_url), &all).await;
+    let c = start_joining(
+        &nc,
+        "charlie",
+        &decoy_url,
+        std::slice::from_ref(&own_url),
+        &all,
+    )
+    .await;
     invite_and_join_via(&a, &c, std::slice::from_ref(&own_url)).await;
     assert!(c.is_private().await);
     assert_eq!(c.mesh_relays().await, std::slice::from_ref(&own_url));
-    until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
+    until("b sees charlie", || async {
+        b.members().await.iter().any(|m| m.device == c.device())
+    })
+    .await;
     let probe = nostr_sdk::prelude::Client::default();
     probe.add_relay(decoy_url.as_str()).await.unwrap();
     probe.connect().await;
@@ -382,7 +448,11 @@ async fn private_mesh_on_its_own_relay() {
         .timeout(Duration::from_secs(5))
         .await
         .unwrap();
-    assert!(leaked.is_empty(), "the joining device published to a public relay: {:?}", leaked.iter().map(|e| e.kind).collect::<Vec<_>>());
+    assert!(
+        leaked.is_empty(),
+        "the joining device published to a public relay: {:?}",
+        leaked.iter().map(|e| e.kind).collect::<Vec<_>>()
+    );
     decoy.shutdown();
 
     for d in [a, b, c] {
@@ -399,7 +469,11 @@ async fn private_mesh_on_its_own_relay() {
 /// the commit adding a member and moved its sync point past it.
 #[tokio::test(flavor = "multi_thread")]
 async fn catch_up_through_a_capped_relay() {
-    let relay = LocalRelay::new(RelayBuilder::default().max_filter_limit(8).default_filter_limit(8));
+    let relay = LocalRelay::new(
+        RelayBuilder::default()
+            .max_filter_limit(8)
+            .default_filter_limit(8),
+    );
     relay.run().await.unwrap();
     let url = relay.url().await.to_string();
     let (na, nb, nc) = (node("ca"), node("cb"), node("cc"));
@@ -417,21 +491,29 @@ async fn catch_up_through_a_capped_relay() {
     // Spread over seconds like real traffic: Nostr pages by whole seconds.
     tokio::time::sleep(Duration::from_millis(1100)).await;
     for i in 0..24 {
-        a.send_app(21196, Vec::new(), format!("filler {i}")).await.unwrap();
+        a.send_app(21196, Vec::new(), format!("filler {i}"))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(350)).await;
     }
 
     let b = start(&nb, "bravo", &url, &all).await;
-    until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
+    until("b sees charlie", || async {
+        b.members().await.iter().any(|m| m.device == c.device())
+    })
+    .await;
     // And b follows the current epoch: a new message reaches it.
     let mut rx = b.subscribe();
-    a.send_app(21196, Vec::new(), "after catch-up".into()).await.unwrap();
+    a.send_app(21196, Vec::new(), "after catch-up".into())
+        .await
+        .unwrap();
     let got = tokio::time::timeout(T, async {
         loop {
             if let Ok(DeviceEvent::App(ev)) = rx.recv().await
-                && ev.content == "after catch-up" {
-                    return;
-                }
+                && ev.content == "after catch-up"
+            {
+                return;
+            }
         }
     })
     .await;
@@ -448,7 +530,8 @@ async fn catch_up_through_a_capped_relay() {
 /// What a device's `relay-sync.json` says: the group events it has
 /// received (id to `created_at`) and each relay's NIP-77 answer.
 fn sync_file(n: &Node) -> (HashMap<String, u64>, HashMap<String, (bool, u64)>) {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(n.dir.join("relay-sync.json")).unwrap()).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(n.dir.join("relay-sync.json")).unwrap()).unwrap();
     let items = serde_json::from_value(v["items"].clone()).unwrap_or_default();
     let nip77 = serde_json::from_value(v["nip77"].clone()).unwrap_or_default();
     (items, nip77)
@@ -465,8 +548,13 @@ async fn relay_without_nip77(upstream: String) -> String {
         while let Ok((tcp, _)) = listener.accept().await {
             let upstream = upstream.clone();
             tokio::spawn(async move {
-                let Ok(client) = tokio_tungstenite::accept_async(tcp).await else { return };
-                let Ok((server, _)) = tokio_tungstenite::connect_async(upstream.as_str()).await else { return };
+                let Ok(client) = tokio_tungstenite::accept_async(tcp).await else {
+                    return;
+                };
+                let Ok((server, _)) = tokio_tungstenite::connect_async(upstream.as_str()).await
+                else {
+                    return;
+                };
                 let (mut c_tx, mut c_rx) = client.split();
                 let (mut s_tx, mut s_rx) = server.split();
                 let (back_tx, mut back_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
@@ -474,10 +562,12 @@ async fn relay_without_nip77(upstream: String) -> String {
                 let up = async move {
                     while let Some(Ok(m)) = c_rx.next().await {
                         if let Message::Text(t) = &m
-                            && t.starts_with("[\"NEG-OPEN\"") {
-                                let _ = refusals.send(Message::text(r#"["NOTICE","ERROR: bad msg: unknown cmd"]"#));
-                                continue;
-                            }
+                            && t.starts_with("[\"NEG-OPEN\"")
+                        {
+                            let _ = refusals
+                                .send(Message::text(r#"["NOTICE","ERROR: bad msg: unknown cmd"]"#));
+                            continue;
+                        }
                         if s_tx.send(m).await.is_err() {
                             break;
                         }
@@ -510,7 +600,11 @@ async fn relay_without_nip77(upstream: String) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn catch_up_fills_a_burst_within_one_second() {
     logs();
-    let relay = LocalRelay::new(RelayBuilder::default().max_filter_limit(8).default_filter_limit(8));
+    let relay = LocalRelay::new(
+        RelayBuilder::default()
+            .max_filter_limit(8)
+            .default_filter_limit(8),
+    );
     relay.run().await.unwrap();
     let url = relay.url().await.to_string();
     let (na, nb, nc) = (node("ba"), node("bb"), node("bc"));
@@ -526,12 +620,17 @@ async fn catch_up_fills_a_burst_within_one_second() {
 
     let burst_from = nostr::prelude::Timestamp::now().as_secs();
     for i in 0..30 {
-        a.send_app(21196, Vec::new(), format!("burst {i}")).await.unwrap();
+        a.send_app(21196, Vec::new(), format!("burst {i}"))
+            .await
+            .unwrap();
     }
     // c has them all, live (a live subscription is not capped).
     let burst = || {
         let (items, _) = sync_file(&nc);
-        items.into_iter().filter(|(_, at)| *at >= burst_from).collect::<HashMap<_, _>>()
+        items
+            .into_iter()
+            .filter(|(_, at)| *at >= burst_from)
+            .collect::<HashMap<_, _>>()
     };
     until("c receives the burst", || async {
         c.flush().await;
@@ -543,13 +642,19 @@ async fn catch_up_fills_a_burst_within_one_second() {
     for at in burst.values() {
         *per_second.entry(*at).or_default() += 1;
     }
-    assert!(per_second.values().any(|n| *n > 8), "the burst spread over too many seconds: {per_second:?}");
+    assert!(
+        per_second.values().any(|n| *n > 8),
+        "the burst spread over too many seconds: {per_second:?}"
+    );
 
     let b = start(&nb, "bravo", &url, &all).await;
     let (items, nip77) = sync_file(&nb);
     let missed: Vec<_> = burst.keys().filter(|id| !items.contains_key(*id)).collect();
     assert!(missed.is_empty(), "b missed {} of the burst", missed.len());
-    assert!(nip77.values().all(|(works, _)| *works) && !nip77.is_empty(), "NIP-77 was not used: {nip77:?}");
+    assert!(
+        nip77.values().all(|(works, _)| *works) && !nip77.is_empty(),
+        "NIP-77 was not used: {nip77:?}"
+    );
 
     for d in [a, b, c] {
         d.shutdown().await;
@@ -564,7 +669,11 @@ async fn catch_up_fills_a_burst_within_one_second() {
 #[tokio::test(flavor = "multi_thread")]
 async fn catch_up_pages_on_a_relay_without_nip77() {
     logs();
-    let relay = LocalRelay::new(RelayBuilder::default().max_filter_limit(8).default_filter_limit(8));
+    let relay = LocalRelay::new(
+        RelayBuilder::default()
+            .max_filter_limit(8)
+            .default_filter_limit(8),
+    );
     relay.run().await.unwrap();
     let url = relay_without_nip77(relay.url().await.to_string()).await;
     let (na, nb, nc) = (node("na"), node("nb"), node("nc"));
@@ -579,14 +688,22 @@ async fn catch_up_pages_on_a_relay_without_nip77() {
     invite_and_join(&a, &c).await;
     tokio::time::sleep(Duration::from_millis(1100)).await;
     for i in 0..24 {
-        a.send_app(21196, Vec::new(), format!("filler {i}")).await.unwrap();
+        a.send_app(21196, Vec::new(), format!("filler {i}"))
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(350)).await;
     }
 
     let b = start(&nb, "bravo", &url, &all).await;
-    until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
+    until("b sees charlie", || async {
+        b.members().await.iter().any(|m| m.device == c.device())
+    })
+    .await;
     let (_, nip77) = sync_file(&nb);
-    assert!(nip77.values().any(|(works, _)| !*works), "the refusal was not remembered: {nip77:?}");
+    assert!(
+        nip77.values().any(|(works, _)| !*works),
+        "the refusal was not remembered: {nip77:?}"
+    );
 
     for d in [a, b, c] {
         d.shutdown().await;
@@ -597,13 +714,17 @@ async fn catch_up_pages_on_a_relay_without_nip77() {
 }
 
 /// Wait for an app event with `content` on `rx`.
-async fn app_arrives(rx: &mut tokio::sync::broadcast::Receiver<DeviceEvent>, content: &str) -> bool {
+async fn app_arrives(
+    rx: &mut tokio::sync::broadcast::Receiver<DeviceEvent>,
+    content: &str,
+) -> bool {
     tokio::time::timeout(T, async {
         loop {
             if let Ok(DeviceEvent::App(ev)) = rx.recv().await
-                && ev.content == content {
-                    return;
-                }
+                && ev.content == content
+            {
+                return;
+            }
         }
     })
     .await
@@ -634,10 +755,18 @@ async fn a_member_that_lost_its_state_is_readmitted() {
     assert_eq!(b.members().await.len(), 2);
     assert_eq!(a.members().await.len(), 2);
     let mut rx = b.subscribe();
-    a.send_app(21196, Vec::new(), "welcome back".into()).await.unwrap();
-    assert!(app_arrives(&mut rx, "welcome back").await, "b is not on the current epoch");
+    a.send_app(21196, Vec::new(), "welcome back".into())
+        .await
+        .unwrap();
+    assert!(
+        app_arrives(&mut rx, "welcome back").await,
+        "b is not on the current epoch"
+    );
     while let Ok(ev) = undone.try_recv() {
-        assert!(!matches!(ev, DeviceEvent::Superseded), "an automatic readmission is not the user's change");
+        assert!(
+            !matches!(ev, DeviceEvent::Superseded),
+            "an automatic readmission is not the user's change"
+        );
     }
 
     for d in [a, b] {
@@ -654,7 +783,11 @@ async fn a_member_that_lost_its_state_is_readmitted() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_that_fell_behind_is_readmitted() {
     logs();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     let relay = StoppableRelay::start(RelayBuilder::default().port(port));
     let url = relay.url.clone();
     let (na, nb, nc) = (node("fa"), node("fb"), node("fc"));
@@ -676,12 +809,22 @@ async fn a_member_that_fell_behind_is_readmitted() {
     let b = start(&nb, "bravo", &url, &all).await;
     assert_eq!(b.members().await.len(), 2, "b knows nothing of charlie");
     b.request_readmission().await.unwrap();
-    until("b sees charlie", || async { b.members().await.iter().any(|m| m.device == c.device()) }).await;
+    until("b sees charlie", || async {
+        b.members().await.iter().any(|m| m.device == c.device())
+    })
+    .await;
     let mut rx = b.subscribe();
     let mut rxc = c.subscribe();
-    a.send_app(21196, Vec::new(), "all three".into()).await.unwrap();
-    assert!(app_arrives(&mut rx, "all three").await, "b is not on the current epoch");
-    b.send_app(21196, Vec::new(), "from b".into()).await.unwrap();
+    a.send_app(21196, Vec::new(), "all three".into())
+        .await
+        .unwrap();
+    assert!(
+        app_arrives(&mut rx, "all three").await,
+        "b is not on the current epoch"
+    );
+    b.send_app(21196, Vec::new(), "from b".into())
+        .await
+        .unwrap();
     assert!(app_arrives(&mut rxc, "from b").await, "c cannot read b");
     assert_eq!(a.members().await.len(), 3);
 
@@ -712,12 +855,22 @@ async fn an_island_cannot_change_membership() {
 
     let t0 = std::time::Instant::now();
     let err = a.remove(&[b.device()]).await.unwrap_err();
-    assert!(matches!(err, noscat_core::device::DeviceError::NoRelay(_)), "{err}");
+    assert!(
+        matches!(err, noscat_core::device::DeviceError::NoRelay(_)),
+        "{err}"
+    );
     assert!(err.to_string().starts_with("no relay reachable"), "{err}");
     let err = a.invite(nx.id.public_key()).await.unwrap_err();
-    assert!(matches!(err, noscat_core::device::DeviceError::NoRelay(_)), "{err}");
+    assert!(
+        matches!(err, noscat_core::device::DeviceError::NoRelay(_)),
+        "{err}"
+    );
     // Well short of a publish timing out on every relay.
-    assert!(t0.elapsed() < Duration::from_secs(25), "took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(25),
+        "took {:?}",
+        t0.elapsed()
+    );
     assert_eq!(a.members().await.len(), 2);
     assert_eq!(b.members().await.len(), 2);
 
@@ -745,7 +898,12 @@ async fn a_quick_restart_hears_from_members_at_once() {
     let b = start(&nb, "bravo", &url, &all).await;
     a.create_on_relays("home").await.unwrap();
     invite_and_join(&a, &b).await;
-    let online = |d: Device, who: PublicKey| async move { d.members().await.iter().any(|m| m.device == who && m.online) };
+    let online = |d: Device, who: PublicKey| async move {
+        d.members()
+            .await
+            .iter()
+            .any(|m| m.device == who && m.online)
+    };
     until("a sees b", || online(a.clone(), nb.id.public_key())).await;
     until("b sees a", || online(b.clone(), na.id.public_key())).await;
 
@@ -753,8 +911,15 @@ async fn a_quick_restart_hears_from_members_at_once() {
     drop(b);
     let b = start(&nb, "bravo", &url, &all).await;
     let t = std::time::Instant::now();
-    until("the restarted b hears from a", || online(b.clone(), na.id.public_key())).await;
-    assert!(t.elapsed() < Duration::from_secs(20), "took {:?}", t.elapsed());
+    until("the restarted b hears from a", || {
+        online(b.clone(), na.id.public_key())
+    })
+    .await;
+    assert!(
+        t.elapsed() < Duration::from_secs(20),
+        "took {:?}",
+        t.elapsed()
+    );
 
     for d in [a, b] {
         d.shutdown().await;
@@ -774,7 +939,8 @@ impl nostr_relay_builder::prelude::WritePolicy for RefuseGiftWraps {
         &'a self,
         event: &'a nostr_relay_builder::prelude::Event,
         _addr: &'a SocketAddr,
-    ) -> nostr_relay_builder::prelude::BoxedFuture<'a, nostr_relay_builder::prelude::PolicyResult> {
+    ) -> nostr_relay_builder::prelude::BoxedFuture<'a, nostr_relay_builder::prelude::PolicyResult>
+    {
         use nostr_relay_builder::prelude::{Kind, PolicyResult};
         Box::pin(async move {
             if event.kind == Kind::GiftWrap && self.0.load(std::sync::atomic::Ordering::SeqCst) {
@@ -795,7 +961,8 @@ async fn a_lost_invitation_is_resent_and_the_used_key_package_deleted() {
     logs();
     use noscat_core::marmot::MemberState;
     let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let relay = LocalRelay::new(RelayBuilder::default().write_policy(RefuseGiftWraps(refuse.clone())));
+    let relay =
+        LocalRelay::new(RelayBuilder::default().write_policy(RefuseGiftWraps(refuse.clone())));
     relay.run().await.unwrap();
     let url = relay.url().await.to_string();
     let (na, nb) = (node("a"), node("b"));
@@ -815,21 +982,34 @@ async fn a_lost_invitation_is_resent_and_the_used_key_package_deleted() {
     assert!(!invited.welcome_accepted, "the relay refused the Welcome");
     let state = |d: &Device, who: PublicKey| {
         let d = d.clone();
-        async move { d.members().await.into_iter().find(|m| m.device == who).map(|m| m.state) }
+        async move {
+            d.members()
+                .await
+                .into_iter()
+                .find(|m| m.device == who)
+                .map(|m| m.state)
+        }
     };
     assert_eq!(state(&a, b.device()).await, Some(MemberState::Pending));
 
     tokio::time::sleep(Duration::from_secs(1)).await;
     refuse.store(false, std::sync::atomic::Ordering::SeqCst);
     waiting.await.unwrap().expect("the resent Welcome arrives");
-    until("a sees bravo active", || async { state(&a, b.device()).await == Some(MemberState::Active) }).await;
+    until("a sees bravo active", || async {
+        state(&a, b.device()).await == Some(MemberState::Active)
+    })
+    .await;
 
     let probe = nostr_sdk::prelude::Client::default();
     probe.add_relay(url.as_str()).await.unwrap();
     probe.connect().await;
     until("b's used key package is gone from the relay", || async {
         probe
-            .fetch_events(nostr::prelude::Filter::new().author(b.device()).kind(nostr::prelude::Kind::Custom(30443)))
+            .fetch_events(
+                nostr::prelude::Filter::new()
+                    .author(b.device())
+                    .kind(nostr::prelude::Kind::Custom(30443)),
+            )
             .timeout(Duration::from_secs(5))
             .await
             .is_ok_and(|evs| evs.is_empty())

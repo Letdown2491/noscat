@@ -9,7 +9,11 @@ use crate::control::{Row, RowState};
 /// The pairing QR (`noscat:<npub>`, or a full pairing URI as given) for
 /// terminals, colors inverted so it scans on the usual dark background.
 pub fn render_pairing_qr(target: &str) -> Option<String> {
-    let uri = if target.starts_with("noscat:") { target.to_string() } else { format!("noscat:{target}") };
+    let uri = if target.starts_with("noscat:") {
+        target.to_string()
+    } else {
+        format!("noscat:{target}")
+    };
     let code = qrcode::QrCode::new(uri).ok()?;
     Some(
         code.render::<qrcode::render::unicode::Dense1x2>()
@@ -21,7 +25,11 @@ pub fn render_pairing_qr(target: &str) -> Option<String> {
 }
 
 pub fn short(npub: &str) -> String {
-    if npub.len() > 16 { format!("{}…", &npub[..16]) } else { npub.to_string() }
+    if npub.len() > 16 {
+        format!("{}…", &npub[..16])
+    } else {
+        npub.to_string()
+    }
 }
 
 /// A member's display label: its name, else its short npub.
@@ -53,12 +61,17 @@ pub fn relay_lines(s: &RelayStatus, private: bool, members: &[Member]) -> Vec<St
         out.push(if s.last_resort {
             "in use now, because no member answers:".into()
         } else {
-            "asked only when no member answers (`noscat mesh relays remove <url>` stops that):".into()
+            "asked only when no member answers (`noscat mesh relays remove <url>` stops that):"
+                .into()
         });
     } else {
         out.push(format!(
             "mesh relays ({}):",
-            if private { "private: devices use only these relays and log in to them" } else { "shared: devices also use their own relays" }
+            if private {
+                "private: devices use only these relays and log in to them"
+            } else {
+                "shared: devices also use their own relays"
+            }
         ));
     }
     out.extend(s.outside.iter().map(|r| format!("  {r}")));
@@ -66,7 +79,13 @@ pub fn relay_lines(s: &RelayStatus, private: bool, members: &[Member]) -> Vec<St
         return out;
     }
     if !s.waiting_for.is_empty() {
-        let name = |npub: &String| members.iter().find(|m| m.npub == *npub).and_then(|m| m.name.clone()).unwrap_or_else(|| npub.clone());
+        let name = |npub: &String| {
+            members
+                .iter()
+                .find(|m| m.npub == *npub)
+                .and_then(|m| m.name.clone())
+                .unwrap_or_else(|| npub.clone())
+        };
         let names: Vec<String> = s.waiting_for.iter().map(name).collect();
         out.push(format!("the mesh stops needing these once every device runs Noscat 0.11 or newer; waiting for {}", names.join(", ")));
     } else if !s.reached && members.len() > 1 {
@@ -117,7 +136,9 @@ pub fn print_members(mesh: Option<&str>, rows: &[Row]) {
     match mesh {
         Some(name) => println!("mesh {name:?}, {} member(s)", rows.len()),
         None => {
-            println!("not in a mesh (create one with `noscat mesh create <name>` or join with `noscat mesh join '<code>'`)");
+            println!(
+                "not in a mesh (create one with `noscat mesh create <name>` or join with `noscat mesh join '<code>'`)"
+            );
             return;
         }
     }
@@ -143,9 +164,16 @@ pub fn print_members(mesh: Option<&str>, rows: &[Row]) {
         // Only a running `up` keeps connections, so only say "connected"
         // when it is; its absence claims nothing.
         let conn = if r.connected { ", connected" } else { "" };
-        println!("{}  {:<20} {presence}{conn}{reach}", r.npub, r.name.as_deref().unwrap_or("-"));
+        println!(
+            "{}  {:<20} {presence}{conn}{reach}",
+            r.npub,
+            r.name.as_deref().unwrap_or("-")
+        );
     }
-    if let Some(note) = no_reachable_note(rows.iter().map(|r| (r.reachable, r.this_device || r.last_seen_secs.is_some()))) {
+    if let Some(note) = no_reachable_note(
+        rows.iter()
+            .map(|r| (r.reachable, r.this_device || r.last_seen_secs.is_some())),
+    ) {
         println!("{note}");
     }
 }
@@ -178,7 +206,11 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             None => eprintln!("# 🔁 connection to {} closed", label(members, peer)),
         },
         Event::TransferDone { peer, path, .. } => {
-            eprintln!("# ✅ {} <-> {}", label(members, peer), printable(&path.display().to_string()));
+            eprintln!(
+                "# ✅ {} <-> {}",
+                label(members, peer),
+                printable(&path.display().to_string())
+            );
         }
         Event::TransferPartial { path, .. } => eprintln!(
             "# ⚠️  transfer ended incomplete: partial kept at {} (a resend of the same file resumes)",
@@ -186,7 +218,10 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         ),
         Event::TransferFailed { error, .. } => eprintln!("# ⚠️  transfer failed: {error}"),
         Event::TransferCancelled { path, .. } => {
-            eprintln!("# ✋ transfer cancelled: {}", printable(&path.display().to_string()));
+            eprintln!(
+                "# ✋ transfer cancelled: {}",
+                printable(&path.display().to_string())
+            );
         }
         Event::ForwardStopped { id, error: Some(e) } => eprintln!("# ⚠️  forward {id} failed: {e}"),
         Event::ForwardStopped { id, error: None } => eprintln!("# ✋ forward {id} stopped"),
@@ -205,7 +240,9 @@ pub fn print_event(ev: &Event, members: &[Member]) {
                 }
             }
         }
-        Event::ChatFailed { peer, error } => eprintln!("# ⚠️  message to {} not delivered: {error}", short(peer)),
+        Event::ChatFailed { peer, error } => {
+            eprintln!("# ⚠️  message to {} not delivered: {error}", short(peer))
+        }
         Event::ChatDelivered { peer } => eprintln!("# ✓ delivered to {}", label(members, peer)),
         Event::Stopped { what, error } => match error {
             Some(e) => eprintln!("# ⚠️  {what} stopped: {e}"),
@@ -214,20 +251,42 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         Event::MeshJoined { name } => eprintln!("# ✅ in mesh {name:?}"),
         Event::Roster { members } => eprintln!("# 👥 mesh now has {} member(s)", members.len()),
         Event::MeshChangeUndone => {
-            eprintln!("# ⚠️  another member changed the mesh at the same moment and won; retry your change");
+            eprintln!(
+                "# ⚠️  another member changed the mesh at the same moment and won; retry your change"
+            );
         }
         Event::MeshLeft => eprintln!("# 👋 this device is no longer in a mesh"),
         // The CLI answers no prompts (a headless host), so these arrive
         // only from an embedding app; narrate them anyway.
         Event::AccessRequest { peer, group, .. } => {
-            eprintln!("# 🔐 {} asks for {}; `noscat allow` or `noscat deny` answers", label(members, peer), group.name());
+            eprintln!(
+                "# 🔐 {} asks for {}; `noscat allow` or `noscat deny` answers",
+                label(members, peer),
+                group.name()
+            );
         }
-        Event::AccessResolved { peer, group, outcome, .. } => {
-            eprintln!("# 🔐 {} {}: {outcome:?}", label(members, peer), group.name());
+        Event::AccessResolved {
+            peer,
+            group,
+            outcome,
+            ..
+        } => {
+            eprintln!(
+                "# 🔐 {} {}: {outcome:?}",
+                label(members, peer),
+                group.name()
+            );
         }
-        Event::AccessRefused { peer, group, service } => {
+        Event::AccessRefused {
+            peer,
+            group,
+            service,
+        } => {
             let what = service.as_deref().unwrap_or(group.name());
-            eprintln!("# 🔐 refused {} {what} (`noscat access` shows the rules)", label(members, peer));
+            eprintln!(
+                "# 🔐 refused {} {what} (`noscat access` shows the rules)",
+                label(members, peer)
+            );
         }
         // Nothing to print: progress shows elsewhere, and viewer output
         // belongs to the app that opened the session.
@@ -237,13 +296,29 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         | Event::MemberSeen { .. }
         | Event::TerminalOutput { .. }
         | Event::TerminalExited { .. } => {}
-        Event::TerminalWaiting { peer } => eprintln!("# ⏳ waiting for {} to approve", label(members, peer)),
-        Event::TerminalOpened { id, peer } => {
-            eprintln!("# 🖥️  {} opened a terminal here (session {id}; `noscat sessions` lists, `noscat sessions end {id}` ends it)", label(members, peer));
+        Event::TerminalWaiting { peer } => {
+            eprintln!("# ⏳ waiting for {} to approve", label(members, peer))
         }
-        Event::TerminalClosed { id, peer, secs, error } => match error {
-            Some(e) => eprintln!("# ⚠️  terminal for {} could not start: {e}", label(members, peer)),
-            None => eprintln!("# 🖥️  {}'s terminal session {id} ended after {secs} s", label(members, peer)),
+        Event::TerminalOpened { id, peer } => {
+            eprintln!(
+                "# 🖥️  {} opened a terminal here (session {id}; `noscat sessions` lists, `noscat sessions end {id}` ends it)",
+                label(members, peer)
+            );
+        }
+        Event::TerminalClosed {
+            id,
+            peer,
+            secs,
+            error,
+        } => match error {
+            Some(e) => eprintln!(
+                "# ⚠️  terminal for {} could not start: {e}",
+                label(members, peer)
+            ),
+            None => eprintln!(
+                "# 🖥️  {}'s terminal session {id} ended after {secs} s",
+                label(members, peer)
+            ),
         },
         Event::JoinRequest { peer, name, code } => {
             let who = name.as_deref().unwrap_or("a device");
@@ -264,19 +339,28 @@ pub fn resolve(members: &[Member], q: &str) -> Result<String, String> {
     let hits: Vec<&Member> = members
         .iter()
         .filter(|m| !m.this_device)
-        .filter(|m| m.npub.starts_with(q) || m.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(q)))
+        .filter(|m| {
+            m.npub.starts_with(q) || m.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(q))
+        })
         .collect();
     match hits.as_slice() {
         [one] => Ok(one.npub.clone()),
         [] => Err(format!("no member matches {q:?}")),
-        _ => Err(format!("{q:?} matches {} members; be more specific", hits.len())),
+        _ => Err(format!(
+            "{q:?} matches {} members; be more specific",
+            hits.len()
+        )),
     }
 }
 
 fn list(members: &[Member]) {
     for m in members.iter().filter(|m| !m.this_device) {
         let state = if m.online { "online" } else { "offline" };
-        eprintln!("#    {} {} ({state})", m.name.as_deref().unwrap_or("-"), short(&m.npub));
+        eprintln!(
+            "#    {} {} ({state})",
+            m.name.as_deref().unwrap_or("-"),
+            short(&m.npub)
+        );
     }
 }
 
@@ -287,7 +371,9 @@ fn list(members: &[Member]) {
 pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
     std::thread::spawn(move || {
         let mut target: Option<String> = None;
-        eprintln!("# 💬 chat: 'to' lists members, 'to <name>' picks one, then type; 'clip' shares your clipboard; 'invite <npub>' adds a device; 'name <new>' renames this device");
+        eprintln!(
+            "# 💬 chat: 'to' lists members, 'to <name>' picks one, then type; 'clip' shares your clipboard; 'invite <npub>' adds a device; 'name <new>' renames this device"
+        );
         for line in std::io::stdin().lines().map_while(Result::ok) {
             let line = line.trim();
             if line.is_empty() {
@@ -300,7 +386,10 @@ pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
             }
             if let Some(name) = line.strip_prefix("name ") {
                 let name = name.trim();
-                if let Err(e) = noscat_core::fsutil::write_private_atomic(&name_file, format!("{name}\n").as_bytes()) {
+                if let Err(e) = noscat_core::fsutil::write_private_atomic(
+                    &name_file,
+                    format!("{name}\n").as_bytes(),
+                ) {
                     eprintln!("# ⚠️  could not save the name ({e}); it lasts for this run");
                 }
                 client.set_device_name(name);
@@ -372,9 +461,15 @@ mod printable_tests {
     fn escapes_cannot_reach_the_terminal() {
         assert_eq!(super::printable("hi\n\tthere"), "hi\n  \tthere");
         // A faked status line stays inside the message.
-        assert_eq!(super::printable("ok\n# ✅ laptop <-> /etc/x"), "ok\n  # ✅ laptop <-> /etc/x");
+        assert_eq!(
+            super::printable("ok\n# ✅ laptop <-> /etc/x"),
+            "ok\n  # ✅ laptop <-> /etc/x"
+        );
         assert_eq!(super::printable("a\u{202e}b"), "a\\u{202e}b");
-        assert_eq!(super::printable("a\u{1b}]52;c;Zm9v\u{7}b"), "a\\u{1b}]52;c;Zm9v\\u{7}b");
+        assert_eq!(
+            super::printable("a\u{1b}]52;c;Zm9v\u{7}b"),
+            "a\\u{1b}]52;c;Zm9v\\u{7}b"
+        );
     }
 }
 
@@ -401,32 +496,72 @@ mod relay_tests {
 
     #[test]
     fn advice_on_reachable_devices() {
-        let home = OwnAddress { public: None, direct: false, local: Some("192.168.1.5".parse().unwrap()) };
+        let home = OwnAddress {
+            public: None,
+            direct: false,
+            local: Some("192.168.1.5".parse().unwrap()),
+        };
         let says = |m: &[Member]| super::reachable_lines(m, &home);
-        let (me, phone) = (member("me", true, false, false), member("phone", false, false, false));
+        let (me, phone) = (
+            member("me", true, false, false),
+            member("phone", false, false, false),
+        );
         let server = |name: &str, reached| member(name, false, true, reached);
         assert!(says(std::slice::from_ref(&me)).is_empty(), "nobody to find");
 
         let none = says(&[me.clone(), phone]);
         assert!(none[0].starts_with("no device"), "{none:?}");
-        assert!(none[1].contains("41641 on your router to 192.168.1.5"), "{none:?}");
+        assert!(
+            none[1].contains("41641 on your router to 192.168.1.5"),
+            "{none:?}"
+        );
         assert!(says(&[me.clone(), server("a", true)])[0].starts_with("only one"));
-        assert_eq!(says(&[member("me", true, true, true), server("a", false)]).len(), 1);
+        assert_eq!(
+            says(&[member("me", true, true, true), server("a", false)]).len(),
+            1
+        );
         let unsure = says(&[me.clone(), server("a", false), server("b", false)]);
-        assert!(unsure.len() == 1 && unsure[0].contains("confirmed yet"), "{unsure:?}");
+        assert!(
+            unsure.len() == 1 && unsure[0].contains("confirmed yet"),
+            "{unsure:?}"
+        );
         assert!(says(&[me, server("a", true), server("b", true)]).is_empty());
     }
 
     #[test]
     fn what_the_relays_command_says() {
-        let members = [member("me", true, false, false), member("old", false, false, false)];
-        let mut s = RelayStatus { outside: vec!["wss://r".into()], waiting_for: vec!["npub1old".into()], ..Default::default() };
-        assert!(super::relay_lines(&s, true, &members).last().unwrap().ends_with("waiting for old"));
+        let members = [
+            member("me", true, false, false),
+            member("old", false, false, false),
+        ];
+        let mut s = RelayStatus {
+            outside: vec!["wss://r".into()],
+            waiting_for: vec!["npub1old".into()],
+            ..Default::default()
+        };
+        assert!(
+            super::relay_lines(&s, true, &members)
+                .last()
+                .unwrap()
+                .ends_with("waiting for old")
+        );
         s.waiting_for.clear();
-        assert!(super::relay_lines(&s, true, &members).last().unwrap().contains("confirmed from another network"));
+        assert!(
+            super::relay_lines(&s, true, &members)
+                .last()
+                .unwrap()
+                .contains("confirmed from another network")
+        );
         s.built_in = true;
-        assert_eq!(super::relay_lines(&s, true, &members).len(), 3, "the last resort is listed");
+        assert_eq!(
+            super::relay_lines(&s, true, &members).len(),
+            3,
+            "the last resort is listed"
+        );
         s.outside.clear();
-        assert_eq!(super::relay_lines(&s, true, &members), ["relays: built in (every device of this mesh is one)"]);
+        assert_eq!(
+            super::relay_lines(&s, true, &members),
+            ["relays: built in (every device of this mesh is one)"]
+        );
     }
 }

@@ -27,8 +27,8 @@
 //! take a label, and with it a browser origin (cookies, storage), from
 //! the member that had it, nor its old name during the rename redirect.
 
-use std::fmt::Write as _;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -38,7 +38,9 @@ use std::time::Duration;
 use noscat_core::apps;
 use noscat_core::device::MemberStatus;
 use noscat_core::services::{self, Service, ServiceKind};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::Inner;
@@ -83,10 +85,22 @@ pub(crate) struct Entry {
 /// their URL names. `held` is each label's last holder (label to npub)
 /// within the rename window: a label held by another current member is
 /// not given to a new name.
-pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, String>) -> Vec<Entry> {
-    let npubs: Vec<String> = members.iter().map(|m| noscat_core::npub(&m.device)).collect();
+pub(crate) fn directory(
+    mut members: Vec<MemberStatus>,
+    held: &HashMap<String, String>,
+) -> Vec<Entry> {
+    let npubs: Vec<String> = members
+        .iter()
+        .map(|m| noscat_core::npub(&m.device))
+        .collect();
     let mut order: Vec<usize> = (0..members.len()).collect();
-    order.sort_by_cached_key(|&i| crate::roster_key(members[i].this_device, members[i].name.as_deref(), &npubs[i]));
+    order.sort_by_cached_key(|&i| {
+        crate::roster_key(
+            members[i].this_device,
+            members[i].name.as_deref(),
+            &npubs[i],
+        )
+    });
     let current: HashSet<&str> = npubs.iter().map(String::as_str).collect();
     // This device's label is never in a URL (its services open directly),
     // so it claims none and pushes no member onto a tagged one. A name
@@ -94,7 +108,10 @@ pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, S
     let wanted: Vec<Option<String>> = members
         .iter()
         .map(|m| {
-            m.name.as_deref().and_then(services::url_label).filter(|l| !m.this_device && !l.starts_with("npub1"))
+            m.name
+                .as_deref()
+                .and_then(services::url_label)
+                .filter(|l| !m.this_device && !l.starts_with("npub1"))
         })
         .collect();
     let mut claims: HashMap<&str, usize> = HashMap::new();
@@ -104,7 +121,9 @@ pub(crate) fn directory(mut members: Vec<MemberStatus>, held: &HashMap<String, S
     let mut labels: Vec<String> = (0..members.len())
         .map(|i| {
             let npub = &npubs[i];
-            let Some(l) = &wanted[i] else { return npub.clone() };
+            let Some(l) = &wanted[i] else {
+                return npub.clone();
+            };
             let holder = held.get(l).filter(|h| current.contains(h.as_str()));
             // `shared` is for names served by backup hosts: a member
             // called that is tagged, like a clash.
@@ -165,10 +184,18 @@ pub(crate) struct Proxy {
 
 impl Proxy {
     /// Start listening on `127.0.0.1:port` (0: any free port).
-    pub(crate) async fn start(inner: &Arc<Inner>, port: u16, dir: Option<PathBuf>) -> io::Result<Arc<Self>> {
+    pub(crate) async fn start(
+        inner: &Arc<Inner>,
+        port: u16,
+        dir: Option<PathBuf>,
+    ) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
         let port = listener.local_addr()?.port();
-        let proxy = Arc::new(Self { port, names: Mutex::new(Names::default()), dir });
+        let proxy = Arc::new(Self {
+            port,
+            names: Mutex::new(Names::default()),
+            dir,
+        });
         spawn_accept(inner.clone(), proxy.clone(), listener);
         proxy.refresh(inner).await;
         Ok(proxy)
@@ -211,12 +238,18 @@ impl Proxy {
         if entry.this_device {
             // A LAN service is opened where it is, on the network.
             return match service.host {
-                Some(ip) => Some(format!("http://{}", std::net::SocketAddr::new(ip, service.port))),
+                Some(ip) => Some(format!(
+                    "http://{}",
+                    std::net::SocketAddr::new(ip, service.port)
+                )),
                 None if service.port == 0 => None,
                 None => Some(format!("http://localhost:{}", service.port)),
             };
         }
-        Some(format!("http://{}.{}.localhost:{}", service.name, entry.label, self.port))
+        Some(format!(
+            "http://{}.{}.localhost:{}",
+            service.name, entry.label, self.port
+        ))
     }
 
     fn names_path(&self) -> Option<PathBuf> {
@@ -228,7 +261,10 @@ impl Proxy {
             return;
         }
         n.loaded = true;
-        if let Some(bytes) = self.names_path().and_then(|p| noscat_core::fsutil::read_secret(&p).ok()) {
+        if let Some(bytes) = self
+            .names_path()
+            .and_then(|p| noscat_core::fsutil::read_secret(&p).ok())
+        {
             n.map = serde_json::from_slice(&bytes).unwrap_or_default();
         }
     }
@@ -257,13 +293,18 @@ impl Proxy {
             }
         }
         let before = n.map.len();
-        n.map.retain(|_, (_, at)| now.saturating_sub(*at) < RENAME_REDIRECT_SECS);
+        n.map
+            .retain(|_, (_, at)| now.saturating_sub(*at) < RENAME_REDIRECT_SECS);
         save |= n.map.len() != before;
         if save
             && let Some(p) = self.names_path()
-                && let Err(e) = noscat_core::fsutil::write_secret(&p, &serde_json::to_vec(&n.map).unwrap_or_default()) {
-                    tracing::debug!("cannot save URL names: {e}");
-                }
+            && let Err(e) = noscat_core::fsutil::write_secret(
+                &p,
+                &serde_json::to_vec(&n.map).unwrap_or_default(),
+            )
+        {
+            tracing::debug!("cannot save URL names: {e}");
+        }
     }
 
     /// The member an old URL name stood for, if it is still a member.
@@ -338,15 +379,24 @@ async fn read_head<R: AsyncBufRead + Unpin>(r: &mut R, max: usize) -> io::Result
     let mut head = Vec::new();
     loop {
         let start = head.len();
-        let n = (&mut *r).take((max + 1 - head.len().min(max)) as u64).read_until(b'\n', &mut head).await?;
+        let n = (&mut *r)
+            .take((max + 1 - head.len().min(max)) as u64)
+            .read_until(b'\n', &mut head)
+            .await?;
         if n == 0 {
             if head.is_empty() {
                 return Ok(None);
             }
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "connection ended inside a message head"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection ended inside a message head",
+            ));
         }
         if head.len() > max {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "message head too long"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "message head too long",
+            ));
         }
         let line = &head[start..];
         // Blank lines before a start line are allowed (RFC 9112, 2.2).
@@ -366,11 +416,18 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
     let request = lines.next().ok_or("empty request")?;
     let mut parts = request.split(' ');
     let (method, target, version) = (parts.next(), parts.next(), parts.next());
-    let (method, target) = (method.ok_or("bad request line")?, target.ok_or("bad request line")?);
+    let (method, target) = (
+        method.ok_or("bad request line")?,
+        target.ok_or("bad request line")?,
+    );
     if !version.is_some_and(|v| v.starts_with("HTTP/1.")) || parts.next().is_some() {
         return Err("only HTTP/1.x");
     }
-    let mut head = Head { method: method.to_string(), target: target.to_string(), ..Head::default() };
+    let mut head = Head {
+        method: method.to_string(),
+        target: target.to_string(),
+        ..Head::default()
+    };
     let mut connection_upgrade = false;
     let mut has_upgrade = false;
     let (mut has_length, mut has_chunked) = (false, false);
@@ -378,7 +435,11 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
         let (name, value) = line.split_once(':').ok_or("bad header line")?;
         // No whitespace in or after a field name (RFC 9112, 5.1): a server
         // behind the proxy might read such a header differently.
-        if name.is_empty() || name.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        if name.is_empty()
+            || name
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
             return Err("bad header line");
         }
         let value = value.trim();
@@ -407,13 +468,24 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
                 head.body = Body::Length(n);
             }
             "transfer-encoding" => {
-                if value.to_ascii_lowercase().split(',').map(str::trim).next_back() == Some("chunked") {
+                if value
+                    .to_ascii_lowercase()
+                    .split(',')
+                    .map(str::trim)
+                    .next_back()
+                    == Some("chunked")
+                {
                     has_chunked = true;
                 } else {
                     return Err("unsupported Transfer-Encoding");
                 }
             }
-            "connection" => connection_upgrade |= value.to_ascii_lowercase().split(',').any(|t| t.trim() == "upgrade"),
+            "connection" => {
+                connection_upgrade |= value
+                    .to_ascii_lowercase()
+                    .split(',')
+                    .any(|t| t.trim() == "upgrade")
+            }
             "upgrade" => has_upgrade = true,
             _ => {}
         }
@@ -439,7 +511,9 @@ fn local_url(url: &str) -> bool {
 
 /// The host (with port) of an `http(s)://` URL, lowercase.
 fn url_host(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     // Userinfo is no part of the origin a browser sends; refuse it.
     (!host.contains('@')).then(|| host.to_ascii_lowercase())
@@ -453,7 +527,9 @@ fn url_host(url: &str) -> Option<String> {
 /// member's service, this machine's own dev servers), no: such a page
 /// could otherwise send requests with the service's cookies.
 fn allowed(head: &Head) -> bool {
-    let Some(host) = head.host.as_deref() else { return false };
+    let Some(host) = head.host.as_deref() else {
+        return false;
+    };
     // A top-level navigation: not a frame (clickjacking), and browsers
     // that send Sec-Fetch-Mode send Sec-Fetch-Dest with it.
     let navigation = matches!(head.method.as_str(), "GET" | "HEAD")
@@ -471,7 +547,10 @@ fn allowed(head: &Head) -> bool {
     }
     // `Origin: null` (a sandboxed frame, a file) is no origin of ours.
     let origin_ok = head.origin.as_deref().is_none_or(own);
-    let referer_ok = head.referer.as_deref().is_none_or(|r| if navigation { local_url(r) } else { own(r) });
+    let referer_ok = head
+        .referer
+        .as_deref()
+        .is_none_or(|r| if navigation { local_url(r) } else { own(r) });
     origin_ok && referer_ok
 }
 
@@ -496,7 +575,12 @@ where
         let buf = match idle {
             Some(idle) => match tokio::time::timeout(idle, r.fill_buf()).await {
                 Ok(b) => b?,
-                Err(_) => return Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+                Err(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "request body stalled",
+                    ));
+                }
             },
             None => r.fill_buf().await?,
         };
@@ -512,13 +596,21 @@ where
 }
 
 /// Read a line of at most `max` bytes, giving up after `idle`.
-async fn line_idle<R: AsyncBufRead + Unpin>(r: &mut R, max: u64, line: &mut Vec<u8>, idle: Option<Duration>) -> io::Result<()> {
+async fn line_idle<R: AsyncBufRead + Unpin>(
+    r: &mut R,
+    max: u64,
+    line: &mut Vec<u8>,
+    idle: Option<Duration>,
+) -> io::Result<()> {
     let mut limited = (&mut *r).take(max);
     let read = limited.read_until(b'\n', line);
     match idle {
         Some(idle) => match tokio::time::timeout(idle, read).await {
             Ok(n) => n.map(|_| ()),
-            Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "request body stalled")),
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "request body stalled",
+            )),
         },
         None => read.await.map(|_| ()),
     }
@@ -534,18 +626,30 @@ where
         Body::None => Ok(()),
         Body::Length(n) => {
             let copied = copy_idle(r, w, n, idle).await?;
-            if copied == n { Ok(()) } else { Err(io::Error::new(io::ErrorKind::UnexpectedEof, "request body cut short")) }
+            if copied == n {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "request body cut short",
+                ))
+            }
         }
         Body::Chunked => loop {
             let mut line = Vec::new();
             line_idle(r, 1024, &mut line, idle).await?;
             if !line.ends_with(b"\n") {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk size line"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "bad chunk size line",
+                ));
             }
             w.write_all(&line).await?;
             let size = std::str::from_utf8(&line)
                 .ok()
-                .and_then(|l| u64::from_str_radix(l.trim().split(';').next().unwrap_or("").trim(), 16).ok())
+                .and_then(|l| {
+                    u64::from_str_radix(l.trim().split(';').next().unwrap_or("").trim(), 16).ok()
+                })
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
             if size == 0 {
                 // Trailers, through the blank line.
@@ -553,7 +657,10 @@ where
                     let mut t = Vec::new();
                     line_idle(r, MAX_HEAD as u64, &mut t, idle).await?;
                     if t.is_empty() {
-                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunked body cut short"));
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "chunked body cut short",
+                        ));
                     }
                     w.write_all(&t).await?;
                     if t == b"\r\n" || t == b"\n" {
@@ -562,9 +669,14 @@ where
                 }
             }
             // The chunk and its CRLF.
-            let n = size.checked_add(2).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
+            let n = size
+                .checked_add(2)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad chunk size"))?;
             if copy_idle(r, w, n, idle).await? != n {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "chunk cut short"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "chunk cut short",
+                ));
             }
         },
     }
@@ -598,11 +710,17 @@ where
             break;
         }
         // An idle kept-alive connection holds a stream to the member.
-        let Ok(next) = tokio::time::timeout(HEAD_WAIT, read_head(r, MAX_HEAD)).await else { break };
+        let Ok(next) = tokio::time::timeout(HEAD_WAIT, read_head(r, MAX_HEAD)).await else {
+            break;
+        };
         let Some(next) = next? else { break };
-        let parsed = parse_head(&next).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let parsed =
+            parse_head(&next).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if parsed.host != host || !allowed(&parsed) || (shared && parsed.service_worker) {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a later request on the connection was refused"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "a later request on the connection was refused",
+            ));
         }
         (raw, head) = (next, parsed);
     }
@@ -645,7 +763,14 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
             "set-cookie" => {
                 let kept: Vec<&str> = value
                     .split(';')
-                    .filter(|part| !part.split('=').next().unwrap_or("").trim().eq_ignore_ascii_case("domain"))
+                    .filter(|part| {
+                        !part
+                            .split('=')
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .eq_ignore_ascii_case("domain")
+                    })
                     .collect();
                 out.push_str(name);
                 out.push(':');
@@ -653,27 +778,55 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
                 out.push_str("\r\n");
                 continue;
             }
-            "transfer-encoding" => chunked = value.to_ascii_lowercase().split(',').next_back().is_some_and(|e| e.trim() == "chunked"),
-            "content-length" => length = Some(value.trim().parse::<u64>().map_err(|_| "bad Content-Length")?),
+            "transfer-encoding" => {
+                chunked = value
+                    .to_ascii_lowercase()
+                    .split(',')
+                    .next_back()
+                    .is_some_and(|e| e.trim() == "chunked")
+            }
+            "content-length" => {
+                length = Some(
+                    value
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| "bad Content-Length")?,
+                )
+            }
             _ => {}
         }
         out.push_str(line);
     }
-    let body = if chunked { Some(Body::Chunked) } else { length.map(Body::Length) };
-    Ok(ResponseHead { raw: out.into_bytes(), status, body })
+    let body = if chunked {
+        Some(Body::Chunked)
+    } else {
+        length.map(Body::Length)
+    };
+    Ok(ResponseHead {
+        raw: out.into_bytes(),
+        status,
+        body,
+    })
 }
 
 /// Responses from the service to the browser, head by head, until the
 /// service closes (or switches protocols, after which bytes pass raw).
 /// `methods` names each request in order.
-async fn responses<R, W>(r: &mut R, w: &mut W, mut methods: tokio::sync::mpsc::UnboundedReceiver<String>) -> io::Result<()>
+async fn responses<R, W>(
+    r: &mut R,
+    w: &mut W,
+    mut methods: tokio::sync::mpsc::UnboundedReceiver<String>,
+) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     loop {
-        let Some(raw) = read_head(r, MAX_RESPONSE_HEAD).await? else { return Ok(()) };
-        let head = response_head(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let Some(raw) = read_head(r, MAX_RESPONSE_HEAD).await? else {
+            return Ok(());
+        };
+        let head =
+            response_head(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         w.write_all(&head.raw).await?;
         if head.status == 101 {
             tokio::io::copy(r, w).await?;
@@ -700,7 +853,9 @@ where
 async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::Result<()> {
     let (rd, mut wr) = tcp.into_split();
     let mut rd = BufReader::new(rd);
-    let Ok(raw) = tokio::time::timeout(HEAD_WAIT, read_head(&mut rd, MAX_HEAD)).await else { return Ok(()) };
+    let Ok(raw) = tokio::time::timeout(HEAD_WAIT, read_head(&mut rd, MAX_HEAD)).await else {
+        return Ok(());
+    };
     let Some(raw) = raw? else { return Ok(()) };
     let head = match parse_head(&raw) {
         Ok(h) => h,
@@ -711,9 +866,17 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
     // A name that is not ours resolving to loopback is DNS rebinding: a
     // web site's page reading answers as its own origin. It gets nothing,
     // not even the directory.
-    let Some(sub) = host_name.strip_suffix("localhost").filter(|s| s.is_empty() || s.ends_with('.')) else {
-        return page(&mut wr, 421, "Not a Noscat address", "<p>Open members' services at their <code>*.localhost</code> URLs.</p>")
-            .await;
+    let Some(sub) = host_name
+        .strip_suffix("localhost")
+        .filter(|s| s.is_empty() || s.ends_with('.'))
+    else {
+        return page(
+            &mut wr,
+            421,
+            "Not a Noscat address",
+            "<p>Open members' services at their <code>*.localhost</code> URLs.</p>",
+        )
+        .await;
     };
     let sub = sub.trim_end_matches('.');
     if !allowed(&head) {
@@ -726,10 +889,20 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         .await;
     }
     if !head.target.starts_with('/') {
-        return page(&mut wr, 400, "Bad request", "<p>Only origin-form request targets.</p>").await;
+        return page(
+            &mut wr,
+            400,
+            "Bad request",
+            "<p>Only origin-form request targets.</p>",
+        )
+        .await;
     }
     let dir = proxy.directory(inner.device.members().await);
-    let labels: Vec<&str> = if sub.is_empty() { Vec::new() } else { sub.split('.').collect() };
+    let labels: Vec<&str> = if sub.is_empty() {
+        Vec::new()
+    } else {
+        sub.split('.').collect()
+    };
     let (service_name, device_label) = match labels.as_slice() {
         [] => return index(&mut wr, proxy, &dir, 200, "Services").await,
         [d] => (None, *d),
@@ -739,35 +912,73 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
     if device_label == crate::shared::SHARED_LABEL {
         return match service_name {
             Some(name) => shared(inner, &dir, name, rd, wr, raw, head).await,
-            None => index(&mut wr, proxy, &dir, 404, "Name a shared service: <name>.shared.localhost").await,
+            None => {
+                index(
+                    &mut wr,
+                    proxy,
+                    &dir,
+                    404,
+                    "Name a shared service: <name>.shared.localhost",
+                )
+                .await
+            }
         };
     }
     // The npub first: a member's name can never stand for another's key.
-    let found = dir.iter().find(|e| e.npub == device_label).or_else(|| dir.iter().find(|e| e.label == device_label));
+    let found = dir
+        .iter()
+        .find(|e| e.npub == device_label)
+        .or_else(|| dir.iter().find(|e| e.label == device_label));
     let Some(entry) = found else {
         if let Some(now) = proxy.renamed(device_label, &dir) {
             let mut labels = labels.clone();
             if let Some(last) = labels.last_mut() {
                 *last = &now.label;
             }
-            let port = host.rsplit_once(':').map(|(_, p)| format!(":{p}")).unwrap_or_default();
+            let port = host
+                .rsplit_once(':')
+                .map(|(_, p)| format!(":{p}"))
+                .unwrap_or_default();
             let to = format!("http://{}.localhost{port}{}", labels.join("."), head.target);
             return redirect(&mut wr, &to).await;
         }
-        return index(&mut wr, proxy, &dir, 404, &format!("No member called {device_label}")).await;
+        return index(
+            &mut wr,
+            proxy,
+            &dir,
+            404,
+            &format!("No member called {device_label}"),
+        )
+        .await;
     };
     let service = match service_name {
         Some(name) => entry.services.iter().find(|s| s.name == name),
         None => {
-            let one = Entry { services: entry.services.clone(), ..entry.clone() };
-            return index(&mut wr, proxy, std::slice::from_ref(&one), 200, &display_name(entry)).await;
+            let one = Entry {
+                services: entry.services.clone(),
+                ..entry.clone()
+            };
+            return index(
+                &mut wr,
+                proxy,
+                std::slice::from_ref(&one),
+                200,
+                &display_name(entry),
+            )
+            .await;
         }
     };
     let Some(service) = service.cloned() else {
         let one = entry.clone();
         let what = service_name.unwrap_or_default();
-        return index(&mut wr, proxy, std::slice::from_ref(&one), 404, &format!("{} offers no service {what}", display_name(entry)))
-            .await;
+        return index(
+            &mut wr,
+            proxy,
+            std::slice::from_ref(&one),
+            404,
+            &format!("{} offers no service {what}", display_name(entry)),
+        )
+        .await;
     };
     if service.kind != ServiceKind::Web {
         return page(
@@ -802,12 +1013,21 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
     let (_, mut send, mut recv) = match inner.open_service(&entry.npub, &service).await {
         Ok(s) => s,
         Err(e) => {
-            let why = if entry.online { e.to_string() } else { format!("it is offline ({e})") };
+            let why = if entry.online {
+                e.to_string()
+            } else {
+                format!("it is offline ({e})")
+            };
             return page(
                 &mut wr,
                 502,
                 "Member unreachable",
-                &format!("<p>Cannot reach {} on {}: {}</p>", esc(&service.name), esc(&display_name(entry)), esc(&why)),
+                &format!(
+                    "<p>Cannot reach {} on {}: {}</p>",
+                    esc(&service.name),
+                    esc(&display_name(entry)),
+                    esc(&why)
+                ),
             )
             .await;
         }
@@ -841,9 +1061,15 @@ async fn shared(
     head: Head,
 ) -> io::Result<()> {
     let (order, hosts) = {
-        let s = inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let s = inner
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let online = |h: &crate::SharedHost| dir.iter().any(|e| e.npub == h.npub && e.online);
-        (s.order(name, online), s.get(name).map_or_else(Vec::new, |s| s.hosts.clone()))
+        (
+            s.order(name, online),
+            s.get(name).map_or_else(Vec::new, |s| s.hosts.clone()),
+        )
     };
     // Hosts share the name's origin, so a service worker one of them
     // registered would keep answering for it after the name moved on
@@ -858,8 +1084,16 @@ async fn shared(
         .await;
     }
     if order.is_empty() {
-        return page(&mut wr, 404, "Unknown shared name", &format!("<p>This device has no shared service called {}.</p>", esc(name)))
-            .await;
+        return page(
+            &mut wr,
+            404,
+            "Unknown shared name",
+            &format!(
+                "<p>This device has no shared service called {}.</p>",
+                esc(name)
+            ),
+        )
+        .await;
     }
     let mut why = Vec::new();
     let last = order.len() - 1;
@@ -870,24 +1104,48 @@ async fn shared(
             why.push(format!("{}: not a member", esc(&h.service)));
             continue;
         };
-        let Some(service) = entry.services.iter().find(|s| s.name == h.service && s.kind == ServiceKind::Web) else {
-            why.push(format!("{} offers no web service {}", esc(&display_name(entry)), esc(&h.service)));
+        let Some(service) = entry
+            .services
+            .iter()
+            .find(|s| s.name == h.service && s.kind == ServiceKind::Web)
+        else {
+            why.push(format!(
+                "{} offers no web service {}",
+                esc(&display_name(entry)),
+                esc(&h.service)
+            ));
             continue;
         };
-        let wait = if n == last { SHARED_LAST_TRY } else { SHARED_TRY };
+        let wait = if n == last {
+            SHARED_LAST_TRY
+        } else {
+            SHARED_TRY
+        };
         let res = tokio::time::timeout(wait, inner.open_service(&entry.npub, service))
             .await
             .unwrap_or_else(|_| Err(crate::ClientError::Timeout("no answer".into())));
         if res.is_err() {
-            inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).failed(name, i);
+            inner
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .failed(name, i);
         }
         match res {
             Ok((_, send, recv)) => {
-                inner.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner).served_by(name, i);
+                inner
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .served_by(name, i);
                 opened = Some((send, recv));
                 break;
             }
-            Err(e) => why.push(format!("{}: {}", esc(&display_name(entry)), esc(&e.to_string()))),
+            Err(e) => why.push(format!(
+                "{}: {}",
+                esc(&display_name(entry)),
+                esc(&e.to_string())
+            )),
         }
     }
     let Some((mut send, mut recv)) = opened else {
@@ -895,7 +1153,11 @@ async fn shared(
             &mut wr,
             502,
             "No host answered",
-            &format!("<p>None of the devices that serve {} answered.</p><ul><li>{}</li></ul>", esc(name), why.join("</li><li>")),
+            &format!(
+                "<p>None of the devices that serve {} answered.</p><ul><li>{}</li></ul>",
+                esc(name),
+                why.join("</li><li>")
+            ),
         )
         .await;
     };
@@ -910,15 +1172,29 @@ async fn shared(
 }
 
 fn display_name(e: &Entry) -> String {
-    e.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map_or_else(|| e.label.clone(), str::to_string)
+    e.name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map_or_else(|| e.label.clone(), str::to_string)
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 /// A page listing `dir`'s services.
-async fn index<W: AsyncWrite + Unpin>(w: &mut W, proxy: &Proxy, dir: &[Entry], status: u16, title: &str) -> io::Result<()> {
+async fn index<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    proxy: &Proxy,
+    dir: &[Entry],
+    status: u16,
+    title: &str,
+) -> io::Result<()> {
     let mut body = String::new();
     let mut any = false;
     for e in dir.iter().filter(|e| !e.services.is_empty()) {
@@ -934,10 +1210,20 @@ async fn index<W: AsyncWrite + Unpin>(w: &mut W, proxy: &Proxy, dir: &[Entry], s
         for s in &e.services {
             match proxy.url(e, s) {
                 Some(url) => {
-                    let _ = write!(body, "<li><a href=\"{0}\">{1}</a> <small>{0}</small></li>", esc(&url), esc(&s.name));
+                    let _ = write!(
+                        body,
+                        "<li><a href=\"{0}\">{1}</a> <small>{0}</small></li>",
+                        esc(&url),
+                        esc(&s.name)
+                    );
                 }
                 None => {
-                    let _ = write!(body, "<li>{} <small>TCP, port {}: forward a local port to it</small></li>", esc(&s.name), s.port);
+                    let _ = write!(
+                        body,
+                        "<li>{} <small>TCP, port {}: forward a local port to it</small></li>",
+                        esc(&s.name),
+                        s.port
+                    );
                 }
             }
         }
@@ -949,7 +1235,12 @@ async fn index<W: AsyncWrite + Unpin>(w: &mut W, proxy: &Proxy, dir: &[Entry], s
     page(w, status, title, &body).await
 }
 
-async fn page<W: AsyncWrite + Unpin>(w: &mut W, status: u16, title: &str, body: &str) -> io::Result<()> {
+async fn page<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    status: u16,
+    title: &str,
+    body: &str,
+) -> io::Result<()> {
     let html = format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>{t}</title>\
          <style>body{{font:16px system-ui,sans-serif;max-width:40em;margin:2em auto;padding:0 1em}}small{{color:#777}}</style>\
@@ -973,7 +1264,9 @@ async fn page<W: AsyncWrite + Unpin>(w: &mut W, status: u16, title: &str, body: 
 }
 
 async fn redirect<W: AsyncWrite + Unpin>(w: &mut W, to: &str) -> io::Result<()> {
-    let msg = format!("HTTP/1.1 308 Permanent Redirect\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    let msg = format!(
+        "HTTP/1.1 308 Permanent Redirect\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    );
     w.write_all(msg.as_bytes()).await?;
     w.shutdown().await
 }
@@ -985,21 +1278,38 @@ mod tests {
     async fn body(raw: &[u8], body: Body) -> io::Result<Vec<u8>> {
         let mut r = tokio::io::BufReader::new(raw);
         let mut out = Vec::new();
-        copy_body(&mut r, &mut out, body, Some(BODY_IDLE)).await.map(|()| out)
+        copy_body(&mut r, &mut out, body, Some(BODY_IDLE))
+            .await
+            .map(|()| out)
     }
 
     #[tokio::test]
     async fn bodies_are_copied_exactly() {
-        assert_eq!(body(b"hello, and more", Body::Length(5)).await.unwrap(), b"hello");
+        assert_eq!(
+            body(b"hello, and more", Body::Length(5)).await.unwrap(),
+            b"hello"
+        );
         assert!(body(b"hel", Body::Length(5)).await.is_err(), "a short body");
         assert_eq!(body(b"anything", Body::None).await.unwrap(), b"");
         let chunked = b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\nX-T: 1\r\n\r\nnext request";
         let n = chunked.len() - b"next request".len();
         assert_eq!(body(chunked, Body::Chunked).await.unwrap(), &chunked[..n]);
-        assert!(body(b"zz\r\nhello\r\n", Body::Chunked).await.is_err(), "a bad size");
-        assert!(body(b"5\r\nhel", Body::Chunked).await.is_err(), "a chunk cut short");
-        assert!(body(b"0\r\n", Body::Chunked).await.is_err(), "no end to the trailers");
-        assert!(body(b"ffffffffffffffff\r\n", Body::Chunked).await.is_err(), "a size that overflows");
+        assert!(
+            body(b"zz\r\nhello\r\n", Body::Chunked).await.is_err(),
+            "a bad size"
+        );
+        assert!(
+            body(b"5\r\nhel", Body::Chunked).await.is_err(),
+            "a chunk cut short"
+        );
+        assert!(
+            body(b"0\r\n", Body::Chunked).await.is_err(),
+            "no end to the trailers"
+        );
+        assert!(
+            body(b"ffffffffffffffff\r\n", Body::Chunked).await.is_err(),
+            "a size that overflows"
+        );
     }
 
     fn head(raw: &str) -> Head {
@@ -1008,21 +1318,38 @@ mod tests {
 
     #[test]
     fn heads_are_parsed_for_what_matters() {
-        let h = head("POST /x HTTP/1.1\r\nHost: Grafana.Pi.localhost:7080\r\nContent-Length: 5\r\nOrigin: http://grafana.pi.localhost:7080\r\n\r\n");
+        let h = head(
+            "POST /x HTTP/1.1\r\nHost: Grafana.Pi.localhost:7080\r\nContent-Length: 5\r\nOrigin: http://grafana.pi.localhost:7080\r\n\r\n",
+        );
         assert_eq!(h.host.as_deref(), Some("grafana.pi.localhost:7080"));
         assert_eq!(h.body, Body::Length(5));
         assert!(allowed(&h));
-        let h = head("GET /ws HTTP/1.1\r\nHost: a.localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n");
+        let h = head(
+            "GET /ws HTTP/1.1\r\nHost: a.localhost\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\n\r\n",
+        );
         assert!(h.upgrade);
         assert!(!h.service_worker);
-        assert!(head("GET /sw.js HTTP/1.1\r\nHost: a.localhost\r\nService-Worker: script\r\n\r\n").service_worker);
-        let h = head("POST / HTTP/1.1\r\nHost: a.localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
+        assert!(
+            head("GET /sw.js HTTP/1.1\r\nHost: a.localhost\r\nService-Worker: script\r\n\r\n")
+                .service_worker
+        );
+        let h = head(
+            "POST / HTTP/1.1\r\nHost: a.localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n",
+        );
         assert_eq!(h.body, Body::Chunked);
         assert!(parse_head(b"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n").is_err());
-        assert!(parse_head(b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n").is_err());
+        assert!(
+            parse_head(b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n")
+                .is_err()
+        );
         assert!(parse_head(b"PRI * HTTP/2.0\r\n\r\n").is_err());
         // Framings a server behind the proxy might read differently.
-        assert!(parse_head(b"POST / HTTP/1.1\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
+        assert!(
+            parse_head(
+                b"POST / HTTP/1.1\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n"
+            )
+            .is_err()
+        );
         assert!(parse_head(b"POST / HTTP/1.1\r\nContent-Length : 3\r\n\r\n").is_err());
         assert!(parse_head(b"POST / HTTP/1.1\r\nContent-Length: +3\r\n\r\n").is_err());
     }
@@ -1031,19 +1358,41 @@ mod tests {
     async fn heads_stop_at_32_kib() {
         // Blank lines before the request line are skipped.
         let mut r = BufReader::new(&b"\r\n\r\nGET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n"[..]);
-        assert_eq!(read_head(&mut r, MAX_HEAD).await.unwrap().unwrap(), b"GET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n");
+        assert_eq!(
+            read_head(&mut r, MAX_HEAD).await.unwrap().unwrap(),
+            b"GET / HTTP/1.1\r\nHost: a.localhost\r\n\r\n"
+        );
         let mut big = b"GET / HTTP/1.1\r\n".to_vec();
         while big.len() <= MAX_HEAD {
             big.extend_from_slice(b"X-Pad: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\r\n");
         }
         big.extend_from_slice(b"\r\n");
-        assert_eq!(read_head(&mut BufReader::new(&big[..]), MAX_HEAD).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            read_head(&mut BufReader::new(&big[..]), MAX_HEAD)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
         // One line with no end, longer than the limit.
         let line = vec![b'a'; MAX_HEAD + 10];
-        assert!(read_head(&mut BufReader::new(&line[..]), MAX_HEAD).await.is_err());
+        assert!(
+            read_head(&mut BufReader::new(&line[..]), MAX_HEAD)
+                .await
+                .is_err()
+        );
         // A clean end before any byte, and one inside a head.
-        assert!(read_head(&mut BufReader::new(&b""[..]), MAX_HEAD).await.unwrap().is_none());
-        assert!(read_head(&mut BufReader::new(&b"GET / HTTP/1.1\r\n"[..]), MAX_HEAD).await.is_err());
+        assert!(
+            read_head(&mut BufReader::new(&b""[..]), MAX_HEAD)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read_head(&mut BufReader::new(&b"GET / HTTP/1.1\r\n"[..]), MAX_HEAD)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1053,7 +1402,9 @@ mod tests {
         let mut r = BufReader::new(proxy_side);
         let mut out = Vec::new();
         // Content-Length 10, three bytes sent, then nothing.
-        let err = copy_body(&mut r, &mut out, Body::Length(10), Some(BODY_IDLE)).await.unwrap_err();
+        let err = copy_body(&mut r, &mut out, Body::Length(10), Some(BODY_IDLE))
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         assert_eq!(out, b"abc");
         drop(browser);
@@ -1063,20 +1414,36 @@ mod tests {
     async fn a_huge_chunk_size_is_refused() {
         let mut r = BufReader::new(&b"ffffffffffffffff\r\nx"[..]);
         let mut out = Vec::new();
-        assert!(copy_body(&mut r, &mut out, Body::Chunked, Some(BODY_IDLE)).await.is_err());
+        assert!(
+            copy_body(&mut r, &mut out, Body::Chunked, Some(BODY_IDLE))
+                .await
+                .is_err()
+        );
     }
 
     #[test]
     fn other_origins_are_refused() {
-        let with = |extra: &str| allowed(&head(&format!("GET / HTTP/1.1\r\nHost: a.pi.localhost:7080\r\n{extra}\r\n")));
-        let post = |extra: &str| allowed(&head(&format!("POST / HTTP/1.1\r\nHost: a.pi.localhost:7080\r\n{extra}\r\n")));
+        let with = |extra: &str| {
+            allowed(&head(&format!(
+                "GET / HTTP/1.1\r\nHost: a.pi.localhost:7080\r\n{extra}\r\n"
+            )))
+        };
+        let post = |extra: &str| {
+            allowed(&head(&format!(
+                "POST / HTTP/1.1\r\nHost: a.pi.localhost:7080\r\n{extra}\r\n"
+            )))
+        };
         // No page at all (typed, an app, curl), or the service's own.
         assert!(with(""));
         assert!(with("Sec-Fetch-Site: none\r\nSec-Fetch-Mode: navigate\r\n"));
-        assert!(post("Origin: http://a.pi.localhost:7080\r\nSec-Fetch-Site: same-origin\r\n"));
+        assert!(post(
+            "Origin: http://a.pi.localhost:7080\r\nSec-Fetch-Site: same-origin\r\n"
+        ));
         assert!(with("Referer: http://a.pi.localhost:7080/page?q=1\r\n"));
         // A link followed from the index or another member's page.
-        assert!(with("Referer: http://localhost:7080/\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: navigate\r\n"));
+        assert!(with(
+            "Referer: http://localhost:7080/\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: navigate\r\n"
+        ));
         // Requests from another origin: a web site, another member's
         // service, a dev server here, a sandboxed frame.
         assert!(!post("Origin: https://example.com\r\n"));
@@ -1084,16 +1451,28 @@ mod tests {
         assert!(!post("Origin: http://localhost:3000\r\n"));
         assert!(!post("Origin: null\r\n"));
         assert!(!with("Referer: https://evil.example/localhost\r\n"));
-        assert!(!with("Referer: http://a.pi.localhost:7080@evil.example/\r\n"));
+        assert!(!with(
+            "Referer: http://a.pi.localhost:7080@evil.example/\r\n"
+        ));
         // No headers to judge by but Sec-Fetch-Site (a no-referrer image).
-        assert!(!with("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n"));
-        assert!(!with("Sec-Fetch-Site: same-site\r\nSec-Fetch-Mode: cors\r\n"));
+        assert!(!with(
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: no-cors\r\n"
+        ));
+        assert!(!with(
+            "Sec-Fetch-Site: same-site\r\nSec-Fetch-Mode: cors\r\n"
+        ));
         // A link from a web site, or a form posted from anywhere else.
-        assert!(!with("Referer: https://evil.example/\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"));
-        assert!(!post("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"));
+        assert!(!with(
+            "Referer: https://evil.example/\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"
+        ));
+        assert!(!post(
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\n"
+        ));
         // A link with its Referer withheld (referrerpolicy=no-referrer)
         // could come from any site.
-        assert!(!with("Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"));
+        assert!(!with(
+            "Sec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n"
+        ));
         // A frame on another page, even one on `*.localhost`: clickjacking.
         assert!(!with(
             "Referer: http://localhost:7080/\r\nSec-Fetch-Site: same-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\n"
@@ -1124,16 +1503,29 @@ mod tests {
     }
 
     fn labels(dir: &[Entry]) -> Vec<(Option<&str>, &str)> {
-        dir.iter().map(|e| (e.name.as_deref(), e.label.as_str())).collect()
+        dir.iter()
+            .map(|e| (e.name.as_deref(), e.label.as_str()))
+            .collect()
     }
 
     #[test]
     fn a_label_two_names_give_is_tagged_for_both() {
-        let ms = vec![member(1, Some("me"), true), member(2, Some("pi"), false), member(3, Some("!PI"), false), member(4, Some("Laptop"), false)];
+        let ms = vec![
+            member(1, Some("me"), true),
+            member(2, Some("pi"), false),
+            member(3, Some("!PI"), false),
+            member(4, Some("Laptop"), false),
+        ];
         let npub2 = noscat_core::npub(&ms[1].device);
         let npub3 = noscat_core::npub(&ms[2].device);
         let dir = directory(ms.clone(), &HashMap::new());
-        let get = |name: &str| dir.iter().find(|e| e.name.as_deref() == Some(name)).unwrap().label.clone();
+        let get = |name: &str| {
+            dir.iter()
+                .find(|e| e.name.as_deref() == Some(name))
+                .unwrap()
+                .label
+                .clone()
+        };
         assert_eq!(get("pi"), format!("pi-{}", &npub2[5..9]));
         assert_eq!(get("!PI"), format!("pi-{}", &npub3[5..9]));
         assert_eq!(get("Laptop"), "laptop");
@@ -1146,7 +1538,13 @@ mod tests {
         // key, is tagged.
         let held = HashMap::from([("pi".to_string(), npub2.clone())]);
         let dir = directory(ms.clone(), &held);
-        let get = |name: &str| dir.iter().find(|e| e.name.as_deref() == Some(name)).unwrap().label.clone();
+        let get = |name: &str| {
+            dir.iter()
+                .find(|e| e.name.as_deref() == Some(name))
+                .unwrap()
+                .label
+                .clone()
+        };
         assert_eq!(get("pi"), "pi");
         assert_eq!(get("!PI"), format!("pi-{}", &npub3[5..9]));
 
@@ -1154,7 +1552,13 @@ mod tests {
         // redirect, so a new "pi" is tagged.
         let ms2 = vec![member(2, Some("pie"), false), member(3, Some("pi"), false)];
         let dir = directory(ms2.clone(), &held);
-        assert_eq!(dir.iter().find(|e| e.name.as_deref() == Some("pi")).unwrap().label, format!("pi-{}", &npub3[5..9]));
+        assert_eq!(
+            dir.iter()
+                .find(|e| e.name.as_deref() == Some("pi"))
+                .unwrap()
+                .label,
+            format!("pi-{}", &npub3[5..9])
+        );
         // Held by someone no longer a member: free again.
         let dir = directory(vec![member(3, Some("pi"), false)], &held);
         assert_eq!(dir[0].label, "pi");
@@ -1166,7 +1570,11 @@ mod tests {
         let npub = noscat_core::npub(&ms[0].device);
         let held = HashMap::from([("shared".to_string(), npub.clone())]);
         for held in [HashMap::new(), held] {
-            assert_eq!(directory(ms.clone(), &held)[0].label, format!("shared-{}", &npub[5..9]), "even one that held it");
+            assert_eq!(
+                directory(ms.clone(), &held)[0].label,
+                format!("shared-{}", &npub[5..9]),
+                "even one that held it"
+            );
         }
     }
 
@@ -1174,21 +1582,50 @@ mod tests {
     /// restarts, and never at anyone else.
     #[test]
     fn an_old_url_name_finds_the_renamed_member() {
-        let dir = std::env::temp_dir().join(format!("noscat-names-{}-{}", std::process::id(), rand::random::<u32>()));
+        let dir = std::env::temp_dir().join(format!(
+            "noscat-names-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        let proxy = |dir: &PathBuf| Proxy { port: 1, names: Mutex::new(Names::default()), dir: Some(dir.clone()) };
+        let proxy = |dir: &PathBuf| Proxy {
+            port: 1,
+            names: Mutex::new(Names::default()),
+            dir: Some(dir.clone()),
+        };
         let p = proxy(&dir);
-        let before = directory(vec![member(2, Some("pi"), false), member(3, Some("laptop"), false)], &HashMap::new());
+        let before = directory(
+            vec![
+                member(2, Some("pi"), false),
+                member(3, Some("laptop"), false),
+            ],
+            &HashMap::new(),
+        );
         p.note_names(&before);
-        let after = directory(vec![member(2, Some("pie"), false), member(3, Some("laptop"), false)], &HashMap::new());
+        let after = directory(
+            vec![
+                member(2, Some("pie"), false),
+                member(3, Some("laptop"), false),
+            ],
+            &HashMap::new(),
+        );
         p.note_names(&after);
-        assert_eq!(p.renamed("pi", &after).map(|e| e.label.as_str()), Some("pie"));
-        assert!(p.renamed("laptop", &after).is_none(), "a current name is no redirect");
+        assert_eq!(
+            p.renamed("pi", &after).map(|e| e.label.as_str()),
+            Some("pie")
+        );
+        assert!(
+            p.renamed("laptop", &after).is_none(),
+            "a current name is no redirect"
+        );
         assert!(p.renamed("nobody", &after).is_none());
 
         // Remembered across a restart.
         let p = proxy(&dir);
-        assert_eq!(p.renamed("pi", &after).map(|e| e.label.as_str()), Some("pie"));
+        assert_eq!(
+            p.renamed("pi", &after).map(|e| e.label.as_str()),
+            Some("pie")
+        );
         // Not once the member is gone.
         let gone = directory(vec![member(3, Some("laptop"), false)], &HashMap::new());
         assert!(p.renamed("pi", &gone).is_none());
@@ -1197,14 +1634,23 @@ mod tests {
         let npub = noscat_core::npub(&member(2, None, false).device);
         let old = unix_now() - RENAME_REDIRECT_SECS - 1;
         let map = HashMap::from([("pi".to_string(), (npub, old))]);
-        noscat_core::fsutil::write_secret(&dir.join(NAMES_FILE), &serde_json::to_vec(&map).unwrap()).unwrap();
+        noscat_core::fsutil::write_secret(
+            &dir.join(NAMES_FILE),
+            &serde_json::to_vec(&map).unwrap(),
+        )
+        .unwrap();
         let p = proxy(&dir);
         assert!(p.renamed("pi", &after).is_none());
         // And a note drops it from the file.
         p.note_names(&after);
-        let saved: HashMap<String, (String, u64)> =
-            serde_json::from_slice(&noscat_core::fsutil::read_secret(&dir.join(NAMES_FILE)).unwrap()).unwrap();
-        assert!(!saved.contains_key("pi") && saved.contains_key("pie"), "{saved:?}");
+        let saved: HashMap<String, (String, u64)> = serde_json::from_slice(
+            &noscat_core::fsutil::read_secret(&dir.join(NAMES_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            !saved.contains_key("pi") && saved.contains_key("pie"),
+            "{saved:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1215,24 +1661,48 @@ mod tests {
         let dir = directory(vec![victim, member(3, Some(&npub), false)], &HashMap::new());
         let poser = dir.iter().find(|e| e.name.is_some()).unwrap();
         assert_ne!(poser.label, npub);
-        assert_eq!(poser.label, noscat_core::npub(&member(3, None, false).device), "a key-like name gets the member's own npub");
+        assert_eq!(
+            poser.label,
+            noscat_core::npub(&member(3, None, false).device),
+            "a key-like name gets the member's own npub"
+        );
     }
 
     #[tokio::test]
     async fn every_request_on_a_connection_is_checked() {
-        let first = "POST /a HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let first =
+            "POST /a HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nTransfer-Encoding: chunked\r\n\r\n";
         let rest = "3\r\nabc\r\n0\r\n\r\nGET /b HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nContent-Length: 2\r\n\r\nhi";
         let mut r = BufReader::new(rest.as_bytes());
         let mut out = Vec::new();
-        requests(&mut r, &mut out, first.as_bytes().to_vec(), head(first), tokio::sync::mpsc::unbounded_channel().0, false).await.unwrap();
+        requests(
+            &mut r,
+            &mut out,
+            first.as_bytes().to_vec(),
+            head(first),
+            tokio::sync::mpsc::unbounded_channel().0,
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), format!("{first}{rest}"));
 
-        let evil = "GET /c HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nOrigin: https://evil.example\r\n\r\n";
+        let evil =
+            "GET /c HTTP/1.1\r\nHost: s.pi.localhost:7080\r\nOrigin: https://evil.example\r\n\r\n";
         let mut r = BufReader::new(evil.as_bytes());
         let mut out = Vec::new();
-        let err = requests(&mut r, &mut out, first.replace("Transfer-Encoding: chunked\r\n", "").into_bytes(), head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"), tokio::sync::mpsc::unbounded_channel().0, false)
-            .await
-            .unwrap_err();
+        let err = requests(
+            &mut r,
+            &mut out,
+            first
+                .replace("Transfer-Encoding: chunked\r\n", "")
+                .into_bytes(),
+            head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"),
+            tokio::sync::mpsc::unbounded_channel().0,
+            false,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(!String::from_utf8(out).unwrap().contains("evil"));
     }
@@ -1249,9 +1719,13 @@ mod tests {
             String::from_utf8(h.raw).unwrap(),
             "HTTP/1.1 200 OK\r\nSet-Cookie: sid=1; Path=/; HttpOnly\r\nset-cookie: b=2\r\nX-Domain: kept\r\nContent-Length: 5\r\n\r\n"
         );
-        let h = response_head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n").unwrap();
+        let h =
+            response_head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n").unwrap();
         assert_eq!(h.body, Some(Body::Chunked));
-        assert_eq!(response_head(b"HTTP/1.0 200 OK\r\n\r\n").unwrap().body, None);
+        assert_eq!(
+            response_head(b"HTTP/1.0 200 OK\r\n\r\n").unwrap().body,
+            None
+        );
         assert!(response_head(b"SSH-2.0-x\r\n\r\n").is_err());
         assert!(response_head(b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n").is_err());
     }
@@ -1270,8 +1744,15 @@ HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nraw bytes";
             tx.send(m.to_string()).unwrap();
         }
         let mut out = Vec::new();
-        responses(&mut BufReader::new(from_service), &mut out, rx).await.unwrap();
+        responses(&mut BufReader::new(from_service), &mut out, rx)
+            .await
+            .unwrap();
         let out = String::from_utf8(out).unwrap();
-        assert_eq!(out, String::from_utf8(from_service.to_vec()).unwrap().replace("; Domain=x.localhost", ""));
+        assert_eq!(
+            out,
+            String::from_utf8(from_service.to_vec())
+                .unwrap()
+                .replace("; Domain=x.localhost", "")
+        );
     }
 }

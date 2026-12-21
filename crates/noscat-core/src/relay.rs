@@ -7,8 +7,6 @@
 
 use std::time::Duration;
 
-
-
 /// Relays used when the operator does not configure any. Overridable with
 /// `--relay`. Three independent operators, so one relay being slow or down
 /// never stops a device. Each was checked (2026-11-24) to accept and serve
@@ -19,7 +17,11 @@ use std::time::Duration;
 /// relay.damus.io (no connection), offchain.pub and nostr.bitcoiner.social
 /// (web of trust), relay.nostr.net and relay.nostr.com (auth for the
 /// inbox). nos.lol also passed and is the first alternate.
-pub const DEFAULT_RELAYS: &[&str] = &["wss://relay.snort.social", "wss://relay.ditto.pub", "wss://nostr.mom"];
+pub const DEFAULT_RELAYS: &[&str] = &[
+    "wss://relay.snort.social",
+    "wss://relay.ditto.pub",
+    "wss://nostr.mom",
+];
 
 /// How long to wait for a fetch (key packages, relay lists) to finish.
 pub(crate) const FETCH_WAIT: Duration = Duration::from_secs(15);
@@ -37,7 +39,8 @@ pub fn default_relays() -> Vec<String> {
 #[derive(Debug, thiserror::Error)]
 pub enum RelayError {
     #[error("no relays configured")]
-    NoRelays,    #[error("timed out connecting to relays")]
+    NoRelays,
+    #[error("timed out connecting to relays")]
     ConnectTimeout,
     #[error(transparent)]
     Sdk(#[from] nostr_sdk::error::Error),
@@ -160,10 +163,7 @@ impl Presence {
             let ttl = std::time::Duration::from_secs(PRESENCE_TTL_SECS);
             map.retain(|_, t| t.elapsed() < ttl);
             if map.len() >= PRESENCE_CAP {
-                let oldest = map
-                    .iter()
-                    .min_by_key(|(_, t)| *t)
-                    .map(|(k, _)| k.clone());
+                let oldest = map.iter().min_by_key(|(_, t)| *t).map(|(k, _)| k.clone());
                 if let Some(k) = oldest {
                     map.remove(&k);
                 }
@@ -223,14 +223,18 @@ mod tests {
         // Arrived just past the TTL window: offline, but still remembered.
         p.note_at(
             A,
-            std::time::Instant::now().checked_sub(Duration::from_secs(PRESENCE_TTL_SECS + 5)).expect("up longer than that"),
+            std::time::Instant::now()
+                .checked_sub(Duration::from_secs(PRESENCE_TTL_SECS + 5))
+                .expect("up longer than that"),
         );
         assert!(!p.is_online(A));
         assert!(p.age_secs(A).is_some());
         // Still inside the window: online.
         p.note_at(
             A,
-            std::time::Instant::now().checked_sub(Duration::from_secs(PRESENCE_TTL_SECS - 5)).expect("up longer than that"),
+            std::time::Instant::now()
+                .checked_sub(Duration::from_secs(PRESENCE_TTL_SECS - 5))
+                .expect("up longer than that"),
         );
         assert!(p.is_online(A));
     }
@@ -247,13 +251,16 @@ mod tests {
     }
 
     #[test]
-    fn presence_survives_reconnect_shaped_updates() {        // The watcher re-sends the same author after every resubscribe;
+    fn presence_survives_reconnect_shaped_updates() {
+        // The watcher re-sends the same author after every resubscribe;
         // recording it again must refresh, not corrupt, the entry.
         let p = Presence::new();
         p.note(A);
         p.note_at(
             A,
-            std::time::Instant::now().checked_sub(Duration::from_secs(1200)).expect("up longer than that"),
+            std::time::Instant::now()
+                .checked_sub(Duration::from_secs(1200))
+                .expect("up longer than that"),
         );
         assert_eq!(p.age_secs(A), Some(1200));
         p.note(A);
@@ -270,7 +277,11 @@ mod tests {
         let ok = "wss://healthy.test".to_string();
         let relays = vec![r.to_string(), ok.clone()];
 
-        assert_eq!(healthy_relays(&relays), relays, "no history: nothing filtered");
+        assert_eq!(
+            healthy_relays(&relays),
+            relays,
+            "no history: nothing filtered"
+        );
 
         // One 429: 30s cool-down, the healthy relay is preferred.
         note_relay_failure(r, "HTTP 429 Too Many Requests");

@@ -118,8 +118,18 @@ impl Shared {
             }
         };
         // An entry that no longer checks out is left out, not fixed.
-        let list = list.into_iter().map(SharedService::normalized).filter(|s| s.check().is_ok()).collect();
-        Self { path: Some(path), list, current: HashMap::new(), failed: HashMap::new(), unreadable }
+        let list = list
+            .into_iter()
+            .map(SharedService::normalized)
+            .filter(|s| s.check().is_ok())
+            .collect();
+        Self {
+            path: Some(path),
+            list,
+            current: HashMap::new(),
+            failed: HashMap::new(),
+            unreadable,
+        }
     }
 
     pub(crate) fn list(&self) -> Vec<SharedService> {
@@ -139,7 +149,9 @@ impl Shared {
         self.failed.retain(|(n, _), _| *n != s.name);
         match self.list.iter().position(|x| x.name == s.name) {
             Some(i) => self.list[i] = s,
-            None if self.list.len() >= MAX_SHARED => return Err(format!("at most {MAX_SHARED} shared names")),
+            None if self.list.len() >= MAX_SHARED => {
+                return Err(format!("at most {MAX_SHARED} shared names"));
+            }
             None => self.list.push(s),
         }
         self.save()
@@ -168,12 +180,23 @@ impl Shared {
     /// the others in order, those known to be online first. A host that
     /// just failed goes last.
     pub(crate) fn order(&self, name: &str, online: impl Fn(&SharedHost) -> bool) -> Vec<usize> {
-        let Some(s) = self.get(name) else { return Vec::new() };
-        let cur = self.current.get(name).copied().filter(|&i| i < s.hosts.len()).unwrap_or(0);
+        let Some(s) = self.get(name) else {
+            return Vec::new();
+        };
+        let cur = self
+            .current
+            .get(name)
+            .copied()
+            .filter(|&i| i < s.hosts.len())
+            .unwrap_or(0);
         let mut rest: Vec<usize> = (0..s.hosts.len()).filter(|&i| i != cur).collect();
         rest.sort_by_key(|&i| !online(&s.hosts[i]));
         let mut v: Vec<usize> = std::iter::once(cur).chain(rest).collect();
-        let failed = |i: usize| self.failed.get(&(name.to_string(), i)).is_some_and(|t| t.elapsed() < FAILED_FOR);
+        let failed = |i: usize| {
+            self.failed
+                .get(&(name.to_string(), i))
+                .is_some_and(|t| t.elapsed() < FAILED_FOR)
+        };
         v.sort_by_key(|&i| failed(i));
         v
     }
@@ -191,12 +214,17 @@ impl Shared {
     }
 
     fn save(&self) -> Result<(), String> {
-        let Some(path) = &self.path else { return Ok(()) };
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if self.unreadable {
-            return Err("the saved shared names could not be read, so they are not replaced".into());
+            return Err(
+                "the saved shared names could not be read, so they are not replaced".into(),
+            );
         }
         let json = serde_json::to_vec(&self.list).map_err(|e| e.to_string())?;
-        noscat_core::fsutil::write_secret(path, &json).map_err(|e| format!("cannot save shared services: {e}"))
+        noscat_core::fsutil::write_secret(path, &json)
+            .map_err(|e| format!("cannot save shared services: {e}"))
     }
 }
 
@@ -209,13 +237,19 @@ mod tests {
     }
 
     fn host(npub: &str, service: &str) -> SharedHost {
-        SharedHost { npub: npub.into(), service: service.into() }
+        SharedHost {
+            npub: npub.into(),
+            service: service.into(),
+        }
     }
 
     #[test]
     fn names_and_hosts_are_checked() {
         let a = npub();
-        let ok = SharedService { name: "photos".into(), hosts: vec![host(&a, "immich")] };
+        let ok = SharedService {
+            name: "photos".into(),
+            hosts: vec![host(&a, "immich")],
+        };
         assert!(ok.check().is_ok());
         let mut bad = ok.clone();
         bad.name = "Photos!".into();
@@ -239,18 +273,42 @@ mod tests {
         let id = noscat_core::Identity::generate();
         let hex = id.public_key().to_hex();
         let mut s = Shared::load(&dir);
-        s.set(SharedService { name: "photos".into(), hosts: vec![host(&hex, "immich"), host(&format!("noscat:{}", id.npub()), "other")] }).unwrap();
+        s.set(SharedService {
+            name: "photos".into(),
+            hosts: vec![
+                host(&hex, "immich"),
+                host(&format!("noscat:{}", id.npub()), "other"),
+            ],
+        })
+        .unwrap();
         let saved = Shared::load(&dir).list();
-        assert!(saved[0].hosts.iter().all(|h| h.npub == id.npub()), "{saved:?}");
+        assert!(
+            saved[0].hosts.iter().all(|h| h.npub == id.npub()),
+            "{saved:?}"
+        );
         // Hex and npub for one host and service are the same host.
-        let twice = SharedService { name: "x".into(), hosts: vec![host(&hex, "a"), host(&id.npub(), "a")] };
+        let twice = SharedService {
+            name: "x".into(),
+            hosts: vec![host(&hex, "a"), host(&id.npub(), "a")],
+        };
         assert!(s.set(twice).is_err());
 
         std::fs::write(dir.join(FILE), b"not sealed json").unwrap();
         let mut broken = Shared::load(&dir);
         assert!(broken.list().is_empty());
-        assert!(broken.set(SharedService { name: "new".into(), hosts: vec![host(&id.npub(), "a")] }).is_err());
-        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"not sealed json", "left as it was");
+        assert!(
+            broken
+                .set(SharedService {
+                    name: "new".into(),
+                    hosts: vec![host(&id.npub(), "a")]
+                })
+                .is_err()
+        );
+        assert_eq!(
+            std::fs::read(dir.join(FILE)).unwrap(),
+            b"not sealed json",
+            "left as it was"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -258,22 +316,50 @@ mod tests {
     fn a_name_stays_with_its_host_until_it_fails() {
         let (a, b, c) = (npub(), npub(), npub());
         let mut s = Shared::default();
-        s.set(SharedService { name: "photos".into(), hosts: vec![host(&a, "p"), host(&b, "p"), host(&c, "p")] }).unwrap();
+        s.set(SharedService {
+            name: "photos".into(),
+            hosts: vec![host(&a, "p"), host(&b, "p"), host(&c, "p")],
+        })
+        .unwrap();
         let all = |_: &SharedHost| true;
-        assert_eq!(s.order("photos", all), vec![0, 1, 2], "the first host first");
+        assert_eq!(
+            s.order("photos", all),
+            vec![0, 1, 2],
+            "the first host first"
+        );
         s.served_by("photos", 1);
-        assert_eq!(s.order("photos", all), vec![1, 0, 2], "then the one that answered, even once the first is back");
+        assert_eq!(
+            s.order("photos", all),
+            vec![1, 0, 2],
+            "then the one that answered, even once the first is back"
+        );
         assert_eq!(s.current("photos"), Some(host(&b, "p")));
         let b_off = |h: &SharedHost| h.npub != b;
-        assert_eq!(s.order("photos", b_off), vec![1, 0, 2], "the host it is with first, though it looks offline");
+        assert_eq!(
+            s.order("photos", b_off),
+            vec![1, 0, 2],
+            "the host it is with first, though it looks offline"
+        );
         let a_off = |h: &SharedHost| h.npub != a;
-        assert_eq!(s.order("photos", a_off), vec![1, 2, 0], "among the rest, an offline host last");
+        assert_eq!(
+            s.order("photos", a_off),
+            vec![1, 2, 0],
+            "among the rest, an offline host last"
+        );
         s.failed("photos", 1);
-        assert_eq!(s.order("photos", all), vec![0, 2, 1], "a host that just failed goes last");
+        assert_eq!(
+            s.order("photos", all),
+            vec![0, 2, 1],
+            "a host that just failed goes last"
+        );
         s.served_by("photos", 1);
         assert_eq!(s.order("photos", all), vec![1, 0, 2]);
         // Changing the hosts starts over.
-        s.set(SharedService { name: "photos".into(), hosts: vec![host(&c, "p"), host(&a, "p")] }).unwrap();
+        s.set(SharedService {
+            name: "photos".into(),
+            hosts: vec![host(&c, "p"), host(&a, "p")],
+        })
+        .unwrap();
         assert_eq!(s.current("photos"), None);
         assert_eq!(s.order("photos", all), vec![0, 1]);
         assert!(s.order("nothing", all).is_empty());
@@ -285,11 +371,19 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let a = npub();
         let mut s = Shared::load(&dir);
-        s.set(SharedService { name: "photos".into(), hosts: vec![host(&a, "immich")] }).unwrap();
+        s.set(SharedService {
+            name: "photos".into(),
+            hosts: vec![host(&a, "immich")],
+        })
+        .unwrap();
         s.served_by("photos", 0);
         let again = Shared::load(&dir);
         assert_eq!(again.list().len(), 1);
-        assert_eq!(again.current("photos"), None, "which host it was with is not kept");
+        assert_eq!(
+            again.current("photos"),
+            None,
+            "which host it was with is not kept"
+        );
         let mut again = again;
         assert_eq!(again.remove("photos"), Ok(true));
         assert_eq!(again.remove("photos"), Ok(false));

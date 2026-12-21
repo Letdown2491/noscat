@@ -42,12 +42,29 @@ pub enum Op {
         #[serde(default)]
         on_relays: bool,
     },
-    Invite { target: String },
-    Join { inviter: String, timeout_secs: u64 },
-    Remove { target: String },
-    Leave { timeout_secs: u64, force: bool },
-    Send { path: PathBuf, target: String },
-    Text { target: String, text: String, clipboard: bool },
+    Invite {
+        target: String,
+    },
+    Join {
+        inviter: String,
+        timeout_secs: u64,
+    },
+    Remove {
+        target: String,
+    },
+    Leave {
+        timeout_secs: u64,
+        force: bool,
+    },
+    Send {
+        path: PathBuf,
+        target: String,
+    },
+    Text {
+        target: String,
+        text: String,
+        clipboard: bool,
+    },
     Forward {
         target: String,
         local: SocketAddr,
@@ -55,27 +72,56 @@ pub enum Op {
         #[serde(default)]
         service: Option<String>,
     },
-    Pipe { target: String },
+    Pipe {
+        target: String,
+    },
     /// Open a terminal on a member; the connection then carries terminal
     /// frames (like `Pipe`, after `done`).
-    Shell { target: String, cols: u16, rows: u16, term: String },
+    Shell {
+        target: String,
+        cols: u16,
+        rows: u16,
+        term: String,
+    },
     /// Terminal sessions open here, or end one.
-    Sessions { end: Option<u64> },
-    Rename { name: String },
+    Sessions {
+        end: Option<u64>,
+    },
+    Rename {
+        name: String,
+    },
     /// List the mesh's relays, or add and remove some.
-    Relays { add: Vec<String>, remove: Vec<String> },
+    Relays {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
     /// Access rules and recent requests.
     Access,
     /// Set a member's (or with `everyone`, the default) rule for a group,
     /// or with `once`, answer one request only.
-    SetAccess { who: String, group: String, rule: String, once: bool },
+    SetAccess {
+        who: String,
+        group: String,
+        rule: String,
+        once: bool,
+    },
     /// Drop a member's own access rules.
-    ResetAccess { who: String },
+    ResetAccess {
+        who: String,
+    },
     /// Block or unblock a member.
-    Block { who: String, blocked: bool },
+    Block {
+        who: String,
+        blocked: bool,
+    },
     /// List the mesh's STUN servers, or add and remove some.
-    Stun { add: Vec<String>, remove: Vec<String> },
-    Private { private: bool },
+    Stun {
+        add: Vec<String>,
+        remove: Vec<String>,
+    },
+    Private {
+        private: bool,
+    },
     Qr,
     /// Devices that asked to join and are not members yet.
     Requests,
@@ -109,13 +155,24 @@ pub enum Op {
         rule: Option<RuleKind>,
         allow: Vec<String>,
     },
-    ServiceRemove { name: String },
+    ServiceRemove {
+        name: String,
+    },
     /// Add a member to a service's chosen devices, or take it off.
-    ServiceChoose { name: String, who: String, allow: bool },
+    ServiceChoose {
+        name: String,
+        who: String,
+        allow: bool,
+    },
     /// Set a service's rule (`chosen` keeps the chosen devices).
-    ServiceRule { name: String, rule: RuleKind },
+    ServiceRule {
+        name: String,
+        rule: RuleKind,
+    },
     /// A quick expose of a local port, until the command ends.
-    ExposePort { port: u16 },
+    ExposePort {
+        port: u16,
+    },
 }
 
 /// A service's rule as the CLI names it. On the wire it is the same word
@@ -189,14 +246,25 @@ impl From<noscat_client::MemberState> for RowState {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Reply {
-    Line { text: String },
-    Members { mesh: Option<String>, members: Vec<Row> },
+    Line {
+        text: String,
+    },
+    Members {
+        mesh: Option<String>,
+        members: Vec<Row>,
+    },
     /// This device's pairing URI, to show as a QR.
-    Qr { uri: String },
+    Qr {
+        uri: String,
+    },
     /// Pending join requests, oldest first.
-    Requests { requests: Vec<RequestRow> },
+    Requests {
+        requests: Vec<RequestRow>,
+    },
     Done,
-    Error { error: String },
+    Error {
+        error: String,
+    },
 }
 
 /// The running device as commands see it.
@@ -225,7 +293,11 @@ impl Ctx {
                 }
             });
         }
-        Self { client, events, since: std::time::Instant::now() }
+        Self {
+            client,
+            events,
+            since: std::time::Instant::now(),
+        }
     }
 
     /// Run a blocking client call off the async threads (the client owns
@@ -280,23 +352,45 @@ pub async fn exec(
         }
         Op::Create { name, on_relays } => {
             let n = name.clone();
-            ctx.blocking(move |c| if on_relays { c.create_mesh_on_relays(&n) } else { c.create_mesh(&n) }).await?;
+            ctx.blocking(move |c| {
+                if on_relays {
+                    c.create_mesh_on_relays(&n)
+                } else {
+                    c.create_mesh(&n)
+                }
+            })
+            .await?;
             line(out, format!("mesh {name:?} created"));
             if !on_relays {
                 let code = ctx.blocking(|c| Ok(c.open_pairing())).await?;
-                line(out, format!("add a device: scan `noscat mesh qr` on it, or run there: noscat mesh join '{code}'"));
+                line(
+                    out,
+                    format!(
+                        "add a device: scan `noscat mesh qr` on it, or run there: noscat mesh join '{code}'"
+                    ),
+                );
             }
         }
         Op::Invite { target } => {
             let t = target.clone();
             let invited = ctx.blocking(move |c| c.invite(&t)).await?;
-            line(out, crate::ui::invited_line(&target, invited.welcome_accepted));
+            line(
+                out,
+                crate::ui::invited_line(&target, invited.welcome_accepted),
+            );
         }
-        Op::Join { inviter, timeout_secs } => {
+        Op::Join {
+            inviter,
+            timeout_secs,
+        } => {
             line(out, format!("waiting up to {timeout_secs}s to be let in"));
             let i = inviter.clone();
-            ctx.blocking(move |c| c.join(&i, Duration::from_secs(timeout_secs))).await?;
-            let name = ctx.blocking(|c| Ok(c.mesh_name())).await?.unwrap_or_default();
+            ctx.blocking(move |c| c.join(&i, Duration::from_secs(timeout_secs)))
+                .await?;
+            let name = ctx
+                .blocking(|c| Ok(c.mesh_name()))
+                .await?
+                .unwrap_or_default();
             line(out, format!("joined mesh {name:?}"));
         }
         Op::Remove { target } => {
@@ -305,21 +399,32 @@ pub async fn exec(
             line(out, format!("removed {target}"));
         }
         Op::Relays { add, remove } => {
-            let (member, status) = ctx.blocking(|c| Ok((c.in_mesh(), c.relay_status()))).await?;
+            let (member, status) = ctx
+                .blocking(|c| Ok((c.in_mesh(), c.relay_status())))
+                .await?;
             if !member {
                 return Err("not in a mesh".into());
             }
             if !add.is_empty() || !remove.is_empty() {
                 let norm = |r: &String| r.trim().trim_end_matches('/').to_string();
                 let gone: Vec<String> = remove.iter().map(norm).collect();
-                let mut next: Vec<String> = status.outside.iter().map(norm).filter(|r| !gone.contains(r)).collect();
+                let mut next: Vec<String> = status
+                    .outside
+                    .iter()
+                    .map(norm)
+                    .filter(|r| !gone.contains(r))
+                    .collect();
                 next.extend(add.iter().map(norm));
                 if next.is_empty() && !status.built_in {
-                    return Err("a mesh needs at least one relay until its devices are its relays".into());
+                    return Err(
+                        "a mesh needs at least one relay until its devices are its relays".into(),
+                    );
                 }
                 ctx.blocking(move |c| c.set_mesh_relays(&next)).await?;
             }
-            let (status, private, members) = ctx.blocking(|c| Ok((c.relay_status(), c.is_private(), c.members()))).await?;
+            let (status, private, members) = ctx
+                .blocking(|c| Ok((c.relay_status(), c.is_private(), c.members())))
+                .await?;
             for l in crate::ui::relay_lines(&status, private, &members) {
                 line(out, l);
             }
@@ -333,18 +438,43 @@ pub async fn exec(
         }
         Op::Access => {
             let (defaults, devices, requests, members, blocked) = ctx
-                .blocking(|c| Ok((c.access_defaults(), c.access_devices(), c.access_requests(), c.members(), c.blocked())))
+                .blocking(|c| {
+                    Ok((
+                        c.access_defaults(),
+                        c.access_devices(),
+                        c.access_requests(),
+                        c.members(),
+                        c.blocked(),
+                    ))
+                })
                 .await?;
             let rules = |r: noscat_client::AccessRules| {
-                format!("send {}, services {}, control {}", r.send.name(), r.services.name(), r.control.name())
+                format!(
+                    "send {}, services {}, control {}",
+                    r.send.name(),
+                    r.services.name(),
+                    r.control.name()
+                )
             };
             line(out, format!("everyone: {}", rules(defaults)));
             for (npub, own) in devices {
-                let own: Vec<String> = own.iter().map(|(g, r)| format!("{} {}", g.name(), r.name())).collect();
-                line(out, format!("{}: {}", crate::ui::label(&members, &npub), own.join(", ")));
+                let own: Vec<String> = own
+                    .iter()
+                    .map(|(g, r)| format!("{} {}", g.name(), r.name()))
+                    .collect();
+                line(
+                    out,
+                    format!("{}: {}", crate::ui::label(&members, &npub), own.join(", ")),
+                );
             }
             for npub in &blocked {
-                line(out, format!("{}: blocked (`noscat access unblock` lifts it)", crate::ui::label(&members, npub)));
+                line(
+                    out,
+                    format!(
+                        "{}: blocked (`noscat access unblock` lifts it)",
+                        crate::ui::label(&members, npub)
+                    ),
+                );
             }
             if !requests.is_empty() {
                 line(out, "recent requests:");
@@ -358,13 +488,30 @@ pub async fn exec(
                     O::TimedOut => "not answered in time, refused",
                     O::NoOneToAsk => "refused: no app here to ask; allow it ahead of time",
                 };
-                let when = if r.age_secs < 5 { "now".to_string() } else { format!("{} ago", crate::ui::age(r.age_secs)) };
-                line(out, format!("  {when}  {}  {}: {what}", crate::ui::label(&members, &r.peer), r.group.name()));
+                let when = if r.age_secs < 5 {
+                    "now".to_string()
+                } else {
+                    format!("{} ago", crate::ui::age(r.age_secs))
+                };
+                line(
+                    out,
+                    format!(
+                        "  {when}  {}  {}: {what}",
+                        crate::ui::label(&members, &r.peer),
+                        r.group.name()
+                    ),
+                );
             }
         }
-        Op::SetAccess { who, group, rule, once } => {
+        Op::SetAccess {
+            who,
+            group,
+            rule,
+            once,
+        } => {
             use noscat_client::{AccessGroup, AccessRule};
-            let g = AccessGroup::parse(&group).ok_or_else(|| format!("unknown access group {group:?}"))?;
+            let g = AccessGroup::parse(&group)
+                .ok_or_else(|| format!("unknown access group {group:?}"))?;
             let r = match rule.as_str() {
                 "allow" => AccessRule::Allow,
                 "deny" => AccessRule::Deny,
@@ -378,7 +525,8 @@ pub async fn exec(
                 if once {
                     return Err("--once needs a member, not everyone".into());
                 }
-                ctx.blocking(move |c| c.set_access(None, g, Some(r))).await?;
+                ctx.blocking(move |c| c.set_access(None, g, Some(r)))
+                    .await?;
                 line(out, format!("everyone: {} {}", g.name(), r.name()));
                 return Ok(());
             }
@@ -390,11 +538,26 @@ pub async fn exec(
                 match r {
                     AccessRule::Allow => {
                         ctx.blocking(move |c| c.allow_once(&n, g)).await?;
-                        line(out, format!("allowed {name} one {} request (the waiting one, or its next)", g.name()));
+                        line(
+                            out,
+                            format!(
+                                "allowed {name} one {} request (the waiting one, or its next)",
+                                g.name()
+                            ),
+                        );
                     }
                     AccessRule::Deny => {
-                        let was = ctx.blocking(move |c| c.answer_waiting(&n, g, false)).await?;
-                        line(out, if was { format!("refused {name}'s waiting {} request", g.name()) } else { format!("nothing from {name} was waiting") });
+                        let was = ctx
+                            .blocking(move |c| c.answer_waiting(&n, g, false))
+                            .await?;
+                        line(
+                            out,
+                            if was {
+                                format!("refused {name}'s waiting {} request", g.name())
+                            } else {
+                                format!("nothing from {name} was waiting")
+                            },
+                        );
                     }
                     AccessRule::Ask => return Err("--once is for allow and deny".into()),
                 }
@@ -417,7 +580,13 @@ pub async fn exec(
             let npub = crate::ui::resolve(&members, &who)?;
             let n = npub.clone();
             ctx.blocking(move |c| c.reset_access(&n)).await?;
-            line(out, format!("{}: the defaults apply again", crate::ui::label(&members, &npub)));
+            line(
+                out,
+                format!(
+                    "{}: the defaults apply again",
+                    crate::ui::label(&members, &npub)
+                ),
+            );
         }
         Op::Block { who, blocked } => {
             let members = ctx.blocking(|c| Ok(c.members())).await?;
@@ -425,7 +594,14 @@ pub async fn exec(
             let n = npub.clone();
             ctx.blocking(move |c| c.set_blocked(&n, blocked)).await?;
             let name = crate::ui::label(&members, &npub);
-            line(out, if blocked { format!("{name}: blocked, it gets nothing from this device") } else { format!("{name}: unblocked, its rules apply again") });
+            line(
+                out,
+                if blocked {
+                    format!("{name}: blocked, it gets nothing from this device")
+                } else {
+                    format!("{name}: unblocked, its rules apply again")
+                },
+            );
         }
         Op::Stun { add, remove } => {
             let in_mesh = ctx.blocking(|c| Ok(c.in_mesh())).await?;
@@ -433,14 +609,19 @@ pub async fn exec(
                 return Err("not in a mesh".into());
             }
             if !add.is_empty() || !remove.is_empty() {
-                let canon = |s: &String| noscat_core::marmot::codec::canonical_stun(s).ok_or_else(|| format!("not an ip:port (no hostnames): {}", s.trim()));
+                let canon = |s: &String| {
+                    noscat_core::marmot::codec::canonical_stun(s)
+                        .ok_or_else(|| format!("not an ip:port (no hostnames): {}", s.trim()))
+                };
                 let gone = remove.iter().map(canon).collect::<Result<Vec<_>, _>>()?;
                 let mut next: Vec<String> = ctx.blocking(|c| Ok(c.mesh_stun())).await?;
                 next.retain(|s| !gone.contains(s));
                 next.extend(add.iter().map(canon).collect::<Result<Vec<_>, _>>()?);
                 ctx.blocking(move |c| c.set_mesh_stun(&next)).await?;
             }
-            let (stun, private, built_in) = ctx.blocking(|c| Ok((c.mesh_stun(), c.is_private(), c.relay_status().built_in))).await?;
+            let (stun, private, built_in) = ctx
+                .blocking(|c| Ok((c.mesh_stun(), c.is_private(), c.relay_status().built_in)))
+                .await?;
             if stun.is_empty() {
                 line(
                     out,
@@ -463,14 +644,28 @@ pub async fn exec(
             ctx.blocking(move |c| c.set_private(private)).await?;
             if private {
                 let relays = ctx.blocking(|c| Ok(c.mesh_relays())).await?;
-                line(out, format!("the mesh is private: its devices now use only {}", relays.join(", ")));
-                line(out, "new devices join by scanning a member's QR (it now names these relays)");
+                line(
+                    out,
+                    format!(
+                        "the mesh is private: its devices now use only {}",
+                        relays.join(", ")
+                    ),
+                );
+                line(
+                    out,
+                    "new devices join by scanning a member's QR (it now names these relays)",
+                );
             } else {
-                line(out, "the mesh is shared: its devices use their own relays too");
+                line(
+                    out,
+                    "the mesh is shared: its devices use their own relays too",
+                );
             }
         }
         Op::Requests => {
-            let (in_mesh, mut list) = ctx.blocking(|c| Ok((c.in_mesh(), c.join_requests()))).await?;
+            let (in_mesh, mut list) = ctx
+                .blocking(|c| Ok((c.in_mesh(), c.join_requests())))
+                .await?;
             if !in_mesh {
                 return Err("not in a mesh".into());
             }
@@ -479,8 +674,15 @@ pub async fn exec(
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 list = ctx.blocking(|c| Ok(c.join_requests())).await?;
             }
-            let requests =
-                list.into_iter().map(|r| RequestRow { npub: r.npub, name: r.name, code: r.code, age_secs: r.age_secs }).collect();
+            let requests = list
+                .into_iter()
+                .map(|r| RequestRow {
+                    npub: r.npub,
+                    name: r.name,
+                    code: r.code,
+                    age_secs: r.age_secs,
+                })
+                .collect();
             let _ = out.send(Reply::Requests { requests });
         }
         Op::Qr => {
@@ -489,7 +691,10 @@ pub async fn exec(
         }
         Op::Leave { force: true, .. } => {
             ctx.blocking(|c| c.forget_mesh()).await?;
-            line(out, "forgot the mesh; its other devices list this one until you remove it on one of them");
+            line(
+                out,
+                "forgot the mesh; its other devices list this one until you remove it on one of them",
+            );
         }
         Op::Leave { timeout_secs, .. } => {
             ctx.blocking(move |c| c.leave(Duration::from_secs(timeout_secs))).await.map_err(|e| {
@@ -503,7 +708,9 @@ pub async fn exec(
             let mut last_tenth = None;
             loop {
                 match rx.recv().await {
-                    Ok(Event::TransferProgress { id: i, sent, total, .. }) if i == id => {
+                    Ok(Event::TransferProgress {
+                        id: i, sent, total, ..
+                    }) if i == id => {
                         let tenth = (sent * 10).checked_div(total).unwrap_or(10);
                         if last_tenth != Some(tenth) {
                             last_tenth = Some(tenth);
@@ -515,13 +722,19 @@ pub async fn exec(
                         break;
                     }
                     Ok(Event::TransferFailed { id: i, error, .. }) if i == id => return Err(error),
-                    Ok(Event::TransferCancelled { id: i, .. }) if i == id => return Err("cancelled".into()),
+                    Ok(Event::TransferCancelled { id: i, .. }) if i == id => {
+                        return Err("cancelled".into());
+                    }
                     Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(e) => return Err(e.to_string()),
                 }
             }
         }
-        Op::Text { target, text, clipboard } => {
+        Op::Text {
+            target,
+            text,
+            clipboard,
+        } => {
             let npub = npub_of(&target)?;
             let mut rx = ctx.events.subscribe();
             if clipboard {
@@ -533,7 +746,9 @@ pub async fn exec(
                 loop {
                     match rx.recv().await {
                         Ok(Event::ChatDelivered { peer }) if peer == npub => return Ok(()),
-                        Ok(Event::ChatFailed { peer, error }) if peer == target || peer == npub => return Err(error),
+                        Ok(Event::ChatFailed { peer, error }) if peer == target || peer == npub => {
+                            return Err(error);
+                        }
                         Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(e) => return Err(e.to_string()),
                     }
@@ -544,20 +759,40 @@ pub async fn exec(
                 .map_err(|_| "no answer from the member".to_string())??;
             line(out, format!("delivered to {npub}"));
         }
-        Op::Forward { target, local, remote_port, service } => {
+        Op::Forward {
+            target,
+            local,
+            remote_port,
+            service,
+        } => {
             let mut rx = ctx.events.subscribe();
             let (id, to) = if let Some(name) = service {
-                let (all, members) = ctx.blocking(|c| Ok((c.mesh_services(), c.members()))).await?;
+                let (all, members) = ctx
+                    .blocking(|c| Ok((c.mesh_services(), c.members())))
+                    .await?;
                 let npub = crate::ui::resolve(&members, &target)?;
-                let Some(m) = all.into_iter().find(|m| m.npub == npub && m.service.name == name) else {
-                    return Err(format!("{} offers no service named {name} (`noscat expose list`)", crate::ui::label(&members, &npub)));
+                let Some(m) = all
+                    .into_iter()
+                    .find(|m| m.npub == npub && m.service.name == name)
+                else {
+                    return Err(format!(
+                        "{} offers no service named {name} (`noscat expose list`)",
+                        crate::ui::label(&members, &npub)
+                    ));
                 };
                 (ctx.client.forward_service(&npub, local, &m.service), name)
             } else {
-                let to = if remote_port == 0 { "its default service".to_string() } else { format!("port {remote_port}") };
+                let to = if remote_port == 0 {
+                    "its default service".to_string()
+                } else {
+                    format!("port {remote_port}")
+                };
                 (ctx.client.forward_port(&target, local, remote_port), to)
             };
-            line(out, format!("forwarding tcp/{local} to {target} ({to}); Ctrl-C stops"));
+            line(
+                out,
+                format!("forwarding tcp/{local} to {target} ({to}); Ctrl-C stops"),
+            );
             let stopped = async {
                 loop {
                     match rx.recv().await {
@@ -577,12 +812,20 @@ pub async fn exec(
             let mut chosen = Vec::new();
             for h in &hosts {
                 let Some((service, device)) = h.split_once('@') else {
-                    return Err(format!("{h}: name a host as SERVICE@DEVICE, like photos@pi"));
+                    return Err(format!(
+                        "{h}: name a host as SERVICE@DEVICE, like photos@pi"
+                    ));
                 };
                 let npub = crate::ui::resolve(&members, device)?;
-                chosen.push(noscat_client::SharedHost { npub, service: service.trim().to_string() });
+                chosen.push(noscat_client::SharedHost {
+                    npub,
+                    service: service.trim().to_string(),
+                });
             }
-            let s = noscat_client::SharedService { name: name.clone(), hosts: chosen };
+            let s = noscat_client::SharedService {
+                name: name.clone(),
+                hosts: chosen,
+            };
             let n = name.clone();
             let url = ctx
                 .blocking(move |c| {
@@ -592,9 +835,17 @@ pub async fn exec(
                 .await?;
             match url {
                 Some(u) => line(out, format!("{name} opens at {u}")),
-                None => line(out, format!("{name} saved; it opens at {name}.shared.localhost, on the services proxy's port, while `noscat up` runs")),
+                None => line(
+                    out,
+                    format!(
+                        "{name} saved; it opens at {name}.shared.localhost, on the services proxy's port, while `noscat up` runs"
+                    ),
+                ),
             }
-            line(out, "every host it uses can receive the site's login cookies");
+            line(
+                out,
+                "every host it uses can receive the site's login cookies",
+            );
         }
         Op::SharedList => {
             let members = ctx.blocking(|c| Ok(c.members())).await?;
@@ -610,13 +861,35 @@ pub async fn exec(
                 })
                 .await?;
             if list.is_empty() {
-                line(out, "no shared names (`noscat shared add NAME SERVICE@DEVICE...`)");
+                line(
+                    out,
+                    "no shared names (`noscat shared add NAME SERVICE@DEVICE...`)",
+                );
             }
             for (s, url, now) in list {
-                line(out, format!("{}: {}", s.name, url.unwrap_or_else(|| "opens while `noscat up` runs".into())));
+                line(
+                    out,
+                    format!(
+                        "{}: {}",
+                        s.name,
+                        url.unwrap_or_else(|| "opens while `noscat up` runs".into())
+                    ),
+                );
                 for (i, h) in s.hosts.iter().enumerate() {
-                    let serving = if now.as_ref() == Some(h) { " (serving)" } else { "" };
-                    line(out, format!("  {}. {} on {}{serving}", i + 1, h.service, crate::ui::label(&members, &h.npub)));
+                    let serving = if now.as_ref() == Some(h) {
+                        " (serving)"
+                    } else {
+                        ""
+                    };
+                    line(
+                        out,
+                        format!(
+                            "  {}. {} on {}{serving}",
+                            i + 1,
+                            h.service,
+                            crate::ui::label(&members, &h.npub)
+                        ),
+                    );
                 }
             }
         }
@@ -631,20 +904,41 @@ pub async fn exec(
         Op::Suggest { all, network } => {
             let (here, there) = ctx
                 .blocking(move |c| {
-                    let there = if network { c.suggest_network_services(std::time::Duration::from_secs(4)) } else { Vec::new() };
+                    let there = if network {
+                        c.suggest_network_services(std::time::Duration::from_secs(4))
+                    } else {
+                        Vec::new()
+                    };
                     Ok((c.suggest_services(all), there))
                 })
                 .await?;
             let show = |out: &mpsc::UnboundedSender<Reply>, s: &noscat_client::Suggestion| {
-                let at = s.host.map_or_else(|| s.port.to_string(), |ip| SocketAddr::new(ip, s.port).to_string());
-                let tcp = if s.kind == noscat_client::ServiceKind::Tcp { " --tcp" } else { "" };
-                line(out, format!("  {}: noscat expose add {} {at}{tcp}", s.title, s.name));
+                let at = s.host.map_or_else(
+                    || s.port.to_string(),
+                    |ip| SocketAddr::new(ip, s.port).to_string(),
+                );
+                let tcp = if s.kind == noscat_client::ServiceKind::Tcp {
+                    " --tcp"
+                } else {
+                    ""
+                };
+                line(
+                    out,
+                    format!("  {}: noscat expose add {} {at}{tcp}", s.title, s.name),
+                );
                 if let Some(w) = &s.warning {
                     line(out, format!("    {w}"));
                 }
             };
             if here.is_empty() {
-                line(out, if all { "nothing on this computer to suggest" } else { "nothing on this computer to suggest (`--all` adds system services)" });
+                line(
+                    out,
+                    if all {
+                        "nothing on this computer to suggest"
+                    } else {
+                        "nothing on this computer to suggest (`--all` adds system services)"
+                    },
+                );
             } else {
                 line(out, "on this computer:");
                 for s in &here {
@@ -655,7 +949,10 @@ pub async fn exec(
                 if there.is_empty() {
                     line(out, "no device on the network announced a service");
                 } else {
-                    line(out, "on the network (nobody may use one until you choose devices):");
+                    line(
+                        out,
+                        "on the network (nobody may use one until you choose devices):",
+                    );
                     for s in &there {
                         show(out, s);
                     }
@@ -663,28 +960,60 @@ pub async fn exec(
             }
         }
         Op::Services => {
-            let (saved, quick, all, proxy) =
-                ctx.blocking(|c| Ok((c.services(), c.served_ports(), c.mesh_services(), c.proxy_port()))).await?;
+            let (saved, quick, all, proxy) = ctx
+                .blocking(|c| {
+                    Ok((
+                        c.services(),
+                        c.served_ports(),
+                        c.mesh_services(),
+                        c.proxy_port(),
+                    ))
+                })
+                .await?;
             if saved.is_empty() && quick.is_empty() {
-                line(out, "this device offers no services (`noscat expose add <name> <port>`)");
+                line(
+                    out,
+                    "this device offers no services (`noscat expose add <name> <port>`)",
+                );
             } else {
                 line(out, "on this device:");
                 let names = saved.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
                 let (rules, members) = ctx
-                    .blocking(move |c| Ok((names.iter().map(|n| c.service_access(n).ok()).collect::<Vec<_>>(), c.members())))
+                    .blocking(move |c| {
+                        Ok((
+                            names
+                                .iter()
+                                .map(|n| c.service_access(n).ok())
+                                .collect::<Vec<_>>(),
+                            c.members(),
+                        ))
+                    })
                     .await?;
                 for (s, rule) in saved.iter().zip(rules) {
-                    let who = rule.map_or_else(String::new, |r| format!(", {}", service_rule_text(&r, &members)));
+                    let who = rule.map_or_else(String::new, |r| {
+                        format!(", {}", service_rule_text(&r, &members))
+                    });
                     match s.host {
                         Some(ip) => line(
                             out,
-                            format!("  {:<20} {} on the network, {}{who}", s.name, SocketAddr::new(ip, s.port), s.kind),
+                            format!(
+                                "  {:<20} {} on the network, {}{who}",
+                                s.name,
+                                SocketAddr::new(ip, s.port),
+                                s.kind
+                            ),
                         ),
-                        None => line(out, format!("  {:<20} port {:<5} {}{who}", s.name, s.port, s.kind)),
+                        None => line(
+                            out,
+                            format!("  {:<20} port {:<5} {}{who}", s.name, s.port, s.kind),
+                        ),
                     }
                 }
                 for p in &quick {
-                    line(out, format!("  {p:<20} port {p:<5} quick expose, while its command runs"));
+                    line(
+                        out,
+                        format!("  {p:<20} port {p:<5} quick expose, while its command runs"),
+                    );
                 }
             }
             let others: Vec<_> = all.iter().filter(|m| !m.this_device).collect();
@@ -696,34 +1025,73 @@ pub async fn exec(
                     let how = match (&m.url, m.service.kind) {
                         (Some(url), _) => url.clone(),
                         (None, noscat_client::ServiceKind::Tcp) => {
-                            format!("tcp: noscat forward {} --service {} --port <local port>", m.npub, m.service.name)
+                            format!(
+                                "tcp: noscat forward {} --service {} --port <local port>",
+                                m.npub, m.service.name
+                            )
                         }
                         (None, _) => "web: run `noscat up` for its browser URL".to_string(),
                     };
-                    let at = if m.service.on_lan() { "on its network".to_string() } else { format!("port {}", m.service.port) };
-                    line(out, format!("  {who}{off}: {} ({at}) {how}", m.service.name));
+                    let at = if m.service.on_lan() {
+                        "on its network".to_string()
+                    } else {
+                        format!("port {}", m.service.port)
+                    };
+                    line(
+                        out,
+                        format!("  {who}{off}: {} ({at}) {how}", m.service.name),
+                    );
                 }
             }
-            if proxy.is_none() && all.iter().any(|m| !m.this_device && m.service.kind == noscat_client::ServiceKind::Web) {
-                line(out, "browser URLs work while `noscat up` runs (it serves them on 127.0.0.1:7080)");
+            if proxy.is_none()
+                && all
+                    .iter()
+                    .any(|m| !m.this_device && m.service.kind == noscat_client::ServiceKind::Web)
+            {
+                line(
+                    out,
+                    "browser URLs work while `noscat up` runs (it serves them on 127.0.0.1:7080)",
+                );
             }
         }
-        Op::ServiceAdd { name, port, host, tcp, rule, allow } => {
+        Op::ServiceAdd {
+            name,
+            port,
+            host,
+            tcp,
+            rule,
+            allow,
+        } => {
             use noscat_client::ServiceAccess;
-            let kind = if tcp { noscat_client::ServiceKind::Tcp } else { noscat_client::ServiceKind::Web };
+            let kind = if tcp {
+                noscat_client::ServiceKind::Tcp
+            } else {
+                noscat_client::ServiceKind::Web
+            };
             let members = ctx.blocking(|c| Ok(c.members())).await?;
             let access = match rule {
                 None => None,
                 Some(RuleKind::Everyone) => Some(ServiceAccess::Everyone),
                 Some(RuleKind::Nobody) => Some(ServiceAccess::Nobody),
-                Some(RuleKind::Chosen) => {
-                    Some(ServiceAccess::Chosen(allow.iter().map(|w| crate::ui::resolve(&members, w)).collect::<Result<_, _>>()?))
-                }
+                Some(RuleKind::Chosen) => Some(ServiceAccess::Chosen(
+                    allow
+                        .iter()
+                        .map(|w| crate::ui::resolve(&members, w))
+                        .collect::<Result<_, _>>()?,
+                )),
             };
             let n = name.clone();
             let rule = ctx
                 .blocking(move |c| {
-                    c.add_service_with(noscat_client::Service { name: n.clone(), port, kind, host }, access.as_ref())?;
+                    c.add_service_with(
+                        noscat_client::Service {
+                            name: n.clone(),
+                            port,
+                            kind,
+                            host,
+                        },
+                        access.as_ref(),
+                    )?;
                     c.service_access(&n)
                 })
                 .await?;
@@ -731,7 +1099,13 @@ pub async fn exec(
                 Some(ip) => format!("{} on this device's network", SocketAddr::new(ip, port)),
                 None => format!("local port {port}"),
             };
-            line(out, format!("members now see {name} ({at}, {kind}); {}", service_rule_text(&rule, &members)));
+            line(
+                out,
+                format!(
+                    "members now see {name} ({at}, {kind}); {}",
+                    service_rule_text(&rule, &members)
+                ),
+            );
         }
         Op::ServiceChoose { name, who, allow } => {
             use noscat_client::ServiceAccess;
@@ -742,7 +1116,12 @@ pub async fn exec(
             // For everyone, the client refuses: say what to do instead.
             if ctx.blocking(move |c| c.service_access(&n)).await? == ServiceAccess::Everyone {
                 if allow {
-                    line(out, format!("{name} is already for everyone (`noscat expose rule {name} chosen` limits it to chosen devices)"));
+                    line(
+                        out,
+                        format!(
+                            "{name} is already for everyone (`noscat expose rule {name} chosen` limits it to chosen devices)"
+                        ),
+                    );
                     return Ok(());
                 }
                 return Err(format!(
@@ -750,8 +1129,13 @@ pub async fn exec(
                 ));
             }
             let n = name.clone();
-            let next = ctx.blocking(move |c| c.choose_service_device(&n, &npub, allow)).await?;
-            line(out, format!("{name}: {}", service_rule_text(&next, &members)));
+            let next = ctx
+                .blocking(move |c| c.choose_service_device(&n, &npub, allow))
+                .await?;
+            line(
+                out,
+                format!("{name}: {}", service_rule_text(&next, &members)),
+            );
         }
         Op::ServiceRule { name, rule } => {
             use noscat_client::ServiceAccess;
@@ -768,7 +1152,8 @@ pub async fn exec(
             };
             let n = name.clone();
             let shown = service_rule_text(&next, &members);
-            ctx.blocking(move |c| c.set_service_access(&n, &next)).await?;
+            ctx.blocking(move |c| c.set_service_access(&n, &next))
+                .await?;
             line(out, format!("{name}: {shown}"));
         }
         Op::ServiceRemove { name } => {
@@ -785,7 +1170,12 @@ pub async fn exec(
                 Ok::<_, noscat_client::ClientError>(())
             })
             .await?;
-            line(out, format!("exposing local port {port} to members until Ctrl-C (members open http://{port}.<this device>.localhost:7080)"));
+            line(
+                out,
+                format!(
+                    "exposing local port {port} to members until Ctrl-C (members open http://{port}.<this device>.localhost:7080)"
+                ),
+            );
             stop.await;
             ctx.blocking(move |c| {
                 c.serve_port(port, false);
@@ -804,7 +1194,9 @@ pub async fn exec(
         }
         Op::Pipe { .. } | Op::Shell { .. } => return Err("pipe and shell are not exec ops".into()),
         Op::Sessions { end } => {
-            let (sessions, members) = ctx.blocking(|c| Ok((c.terminal_sessions(), c.members()))).await?;
+            let (sessions, members) = ctx
+                .blocking(|c| Ok((c.terminal_sessions(), c.members())))
+                .await?;
             if let Some(id) = end {
                 if !ctx.blocking(move |c| Ok(c.end_terminal(id))).await? {
                     return Err(format!("no session {id} is open"));
@@ -816,7 +1208,15 @@ pub async fn exec(
                 line(out, "no terminal sessions are open here");
             }
             for s in sessions {
-                line(out, format!("  {}  {}  open {}", s.id, crate::ui::label(&members, &s.peer), crate::ui::age(s.secs)));
+                line(
+                    out,
+                    format!(
+                        "  {}  {}  open {}",
+                        s.id,
+                        crate::ui::label(&members, &s.peer),
+                        crate::ui::age(s.secs)
+                    ),
+                );
             }
         }
     }
@@ -831,7 +1231,11 @@ pub async fn serve(ctx: Ctx, dir: &Path, service: bool) -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let token = hex::encode(rand::random::<[u8; 32]>());
-    let file = serde_json::to_vec(&ControlFile { port, token: token.clone(), service })?;
+    let file = serde_json::to_vec(&ControlFile {
+        port,
+        token: token.clone(),
+        service,
+    })?;
     noscat_core::fsutil::write_private_atomic(&dir.join(FILE), &file)
         .with_context(|| format!("writing {}", dir.join(FILE).display()))?;
     tokio::spawn(async move {
@@ -877,10 +1281,22 @@ async fn handle(ctx: Ctx, conn: TcpStream, token: &str) -> Result<()> {
     (&mut r).take(MAX_REQUEST).read_line(&mut first).await?;
     let req: Request = serde_json::from_str(&first)?;
     if !same_secret(req.token.as_bytes(), token.as_bytes()) {
-        send(&mut w, &Reply::Error { error: "bad token".into() }).await?;
+        send(
+            &mut w,
+            &Reply::Error {
+                error: "bad token".into(),
+            },
+        )
+        .await?;
         return Ok(());
     }
-    if let Op::Shell { target, cols, rows, term } = req.op {
+    if let Op::Shell {
+        target,
+        cols,
+        rows,
+        term,
+    } = req.op
+    {
         let (lines_tx, mut lines_rx) = mpsc::unbounded_channel();
         let opening = open_shell(&ctx, target, cols, rows, term, move |r| {
             let _ = lines_tx.send(r);
@@ -914,7 +1330,15 @@ async fn handle(ctx: Ctx, conn: TcpStream, token: &str) -> Result<()> {
                 let mut conn = r.into_inner().reunite(w)?;
                 let _ = tokio::io::copy_bidirectional(&mut conn, &mut stream).await;
             }
-            Err(e) => send(&mut w, &Reply::Error { error: e.to_string() }).await?,
+            Err(e) => {
+                send(
+                    &mut w,
+                    &Reply::Error {
+                        error: e.to_string(),
+                    },
+                )
+                .await?
+            }
         }
         return Ok(());
     }
@@ -957,7 +1381,9 @@ pub async fn open_shell(
     let npub = crate::ui::resolve(&members, &target)?;
     let name = crate::ui::label(&members, &npub);
     if !members.iter().any(|m| m.npub == npub && m.control) {
-        show(Reply::Line { text: format!("{name} does not say it offers a terminal; trying anyway") });
+        show(Reply::Line {
+            text: format!("{name} does not say it offers a terminal; trying anyway"),
+        });
     }
     let mut events = ctx.events.subscribe();
     let n = npub.clone();
@@ -981,10 +1407,13 @@ pub async fn open_shell(
 /// A connection to the running device for `dir`, if one answers.
 pub async fn connect(dir: &Path) -> Option<(TcpStream, String)> {
     let file: ControlFile = serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()?;
-    let conn = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(("127.0.0.1", file.port)))
-        .await
-        .ok()?
-        .ok()?;
+    let conn = tokio::time::timeout(
+        Duration::from_secs(2),
+        TcpStream::connect(("127.0.0.1", file.port)),
+    )
+    .await
+    .ok()?
+    .ok()?;
     Some((conn, file.token))
 }
 
@@ -992,14 +1421,26 @@ pub async fn connect(dir: &Path) -> Option<(TcpStream, String)> {
 /// runs on `dir` and answers. A stale control file, or one whose port now
 /// belongs to something else, does not count: it must answer a request.
 pub async fn service_running(dir: &Path) -> bool {
-    let Some(file) = std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<ControlFile>(&b).ok()) else {
+    let Some(file) = std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<ControlFile>(&b).ok())
+    else {
         return false;
     };
     if !file.service {
         return false;
     }
-    let Some((conn, token)) = connect(dir).await else { return false };
-    matches!(tokio::time::timeout(Duration::from_secs(3), ask(conn, token, Op::Members, |_| {})).await, Ok(Ok(())))
+    let Some((conn, token)) = connect(dir).await else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            ask(conn, token, Op::Members, |_| {})
+        )
+        .await,
+        Ok(Ok(()))
+    )
 }
 
 /// Run `op` on the device behind `conn`, printing its narration through
@@ -1046,13 +1487,24 @@ pub async fn ask(
 
 /// Who may use a service, for people: "for everyone", "for nobody",
 /// "for Laptop, Phone", or "for chosen devices, none yet".
-fn service_rule_text(rule: &noscat_client::ServiceAccess, members: &[noscat_client::Member]) -> String {
+fn service_rule_text(
+    rule: &noscat_client::ServiceAccess,
+    members: &[noscat_client::Member],
+) -> String {
     use noscat_client::ServiceAccess;
     match rule {
         ServiceAccess::Everyone => "for everyone the services rules allow".into(),
         ServiceAccess::Nobody => "for nobody".into(),
-        ServiceAccess::Chosen(v) if v.is_empty() => "for chosen devices, none yet (`noscat expose allow`)".into(),
-        ServiceAccess::Chosen(v) => format!("for {}", v.iter().map(|d| crate::ui::label(members, d)).collect::<Vec<_>>().join(", ")),
+        ServiceAccess::Chosen(v) if v.is_empty() => {
+            "for chosen devices, none yet (`noscat expose allow`)".into()
+        }
+        ServiceAccess::Chosen(v) => format!(
+            "for {}",
+            v.iter()
+                .map(|d| crate::ui::label(members, d))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
 }
 
@@ -1073,17 +1525,35 @@ mod tests {
     // pinned.
     #[test]
     fn requests_and_replies_keep_their_shape() {
-        let req: Request = serde_json::from_str(r#"{"token":"t","op":{"op":"invite","target":"npub1x"}}"#).unwrap();
+        let req: Request =
+            serde_json::from_str(r#"{"token":"t","op":{"op":"invite","target":"npub1x"}}"#)
+                .unwrap();
         assert_eq!(req.token, "t");
         assert!(matches!(req.op, Op::Invite { target } if target == "npub1x"));
-        let op = serde_json::to_value(Op::Join { inviter: "i".into(), timeout_secs: 5 }).unwrap();
-        assert_eq!(op, serde_json::json!({"op": "join", "inviter": "i", "timeout_secs": 5}));
-        assert!(serde_json::from_str::<Request>(r#"{"token":"t","op":{"op":"no_such_op"}}"#).is_err());
-        assert_eq!(serde_json::to_string(&Reply::Done).unwrap(), r#"{"t":"done"}"#);
+        let op = serde_json::to_value(Op::Join {
+            inviter: "i".into(),
+            timeout_secs: 5,
+        })
+        .unwrap();
+        assert_eq!(
+            op,
+            serde_json::json!({"op": "join", "inviter": "i", "timeout_secs": 5})
+        );
+        assert!(
+            serde_json::from_str::<Request>(r#"{"token":"t","op":{"op":"no_such_op"}}"#).is_err()
+        );
+        assert_eq!(
+            serde_json::to_string(&Reply::Done).unwrap(),
+            r#"{"t":"done"}"#
+        );
     }
 
     fn scratch(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("noscat-control-{}-{tag}-{}", std::process::id(), rand::random::<u32>()));
+        let d = std::env::temp_dir().join(format!(
+            "noscat-control-{}-{tag}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -1104,7 +1574,16 @@ mod tests {
     }
 
     fn write_file(dir: &Path, port: u16, service: bool) {
-        std::fs::write(dir.join(FILE), serde_json::to_vec(&ControlFile { port, token: "t".into(), service }).unwrap()).unwrap();
+        std::fs::write(
+            dir.join(FILE),
+            serde_json::to_vec(&ControlFile {
+                port,
+                token: "t".into(),
+                service,
+            })
+            .unwrap(),
+        )
+        .unwrap();
     }
 
     /// Only a long-running device that answers counts: no file, a file
@@ -1119,12 +1598,24 @@ mod tests {
         assert!(!service_running(&dir).await, "a device run for one command");
         write_file(&dir, ok, true);
         assert!(service_running(&dir).await);
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         write_file(&dir, free, true);
         assert!(!service_running(&dir).await, "nothing on the port");
-        write_file(&dir, answering("{\"t\":\"error\",\"error\":\"bad token\"}\n").await, true);
+        write_file(
+            &dir,
+            answering("{\"t\":\"error\",\"error\":\"bad token\"}\n").await,
+            true,
+        );
         assert!(!service_running(&dir).await, "an error reply");
-        write_file(&dir, answering("HTTP/1.1 400 Bad Request\r\n\r\n").await, true);
+        write_file(
+            &dir,
+            answering("HTTP/1.1 400 Bad Request\r\n\r\n").await,
+            true,
+        );
         assert!(!service_running(&dir).await, "something else on the port");
         let _ = std::fs::remove_dir_all(&dir);
     }

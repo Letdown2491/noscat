@@ -74,7 +74,10 @@ pub fn seal_group_event(
     payload.extend_from_slice(&ct);
     let ephemeral = Keys::generate();
     EventBuilder::new(Kind::Custom(GROUP_KIND), B64.encode(payload))
-        .tag(Tag::parse(["h", &hex::encode(nostr_group_id)]).map_err(|e| TransportError(e.to_string()))?)
+        .tag(
+            Tag::parse(["h", &hex::encode(nostr_group_id)])
+                .map_err(|e| TransportError(e.to_string()))?,
+        )
         .tags(expires.map(|t| Tag::expiration(Timestamp::from_secs(t))))
         .finalize(&ephemeral)
         .map_err(|e| TransportError(e.to_string()))
@@ -87,7 +90,9 @@ pub fn open_group_envelope(event: &Event) -> Result<([u8; 32], Vec<u8>), Transpo
     if event.kind != Kind::Custom(GROUP_KIND) {
         return bad("not kind 445");
     }
-    event.verify().map_err(|_| TransportError("bad event signature".into()))?;
+    event
+        .verify()
+        .map_err(|_| TransportError("bad event signature".into()))?;
     for t in event.tags.iter() {
         match t.as_slice().first().map(String::as_str) {
             Some("h" | "expiration") => {}
@@ -115,7 +120,9 @@ pub fn decrypt_group_payload(group_event_key: &[u8; 32], payload: &[u8]) -> Opti
         return None;
     }
     let cipher = ChaCha20Poly1305::new(group_event_key.into());
-    cipher.decrypt(&Nonce::try_from(&payload[..12]).ok()?, &payload[12..]).ok()
+    cipher
+        .decrypt(&Nonce::try_from(&payload[..12]).ok()?, &payload[12..])
+        .ok()
 }
 
 // ---- kind 30443 --------------------------------------------------------
@@ -147,18 +154,21 @@ pub fn key_package_event(
     created_at: Timestamp,
 ) -> Result<Event, TransportError> {
     let p = |v: &[&str]| Tag::parse(v.iter().copied()).map_err(|e| TransportError(e.to_string()));
-    EventBuilder::new(Kind::Custom(KEY_PACKAGE_KIND), B64.encode(mls_message_bytes))
-        .tag(p(&["d", &hex::encode(t.slot)])?)
-        .tag(p(&["mls_protocol_version", "1.0"])?)
-        .tag(p(&["i", &hex::encode(t.key_package_ref)])?)
-        .tag(id_list("mls_ciphersuite", &[t.ciphersuite])?)
-        .tag(id_list("mls_extensions", t.extensions)?)
-        .tag(id_list("mls_proposals", t.proposals)?)
-        .tag(id_list("app_components", t.components)?)
-        .tag(p(&["client", "noscat"])?)
-        .custom_created_at(created_at)
-        .finalize(keys)
-        .map_err(|e| TransportError(e.to_string()))
+    EventBuilder::new(
+        Kind::Custom(KEY_PACKAGE_KIND),
+        B64.encode(mls_message_bytes),
+    )
+    .tag(p(&["d", &hex::encode(t.slot)])?)
+    .tag(p(&["mls_protocol_version", "1.0"])?)
+    .tag(p(&["i", &hex::encode(t.key_package_ref)])?)
+    .tag(id_list("mls_ciphersuite", &[t.ciphersuite])?)
+    .tag(id_list("mls_extensions", t.extensions)?)
+    .tag(id_list("mls_proposals", t.proposals)?)
+    .tag(id_list("app_components", t.components)?)
+    .tag(p(&["client", "noscat"])?)
+    .custom_created_at(created_at)
+    .finalize(keys)
+    .map_err(|e| TransportError(e.to_string()))
 }
 
 /// A key package event that passed the transport checks.
@@ -177,7 +187,9 @@ pub fn open_key_package_event(event: &Event) -> Result<KeyPackageEnvelope, Trans
     if event.kind != Kind::Custom(KEY_PACKAGE_KIND) {
         return bad("not kind 30443");
     }
-    event.verify().map_err(|_| TransportError("bad event signature".into()))?;
+    event
+        .verify()
+        .map_err(|_| TransportError("bad event signature".into()))?;
     let d = singleton(event, "d")?;
     let mut slot = [0u8; 32];
     if d.len() != 64 || d != d.to_lowercase() || hex::decode_to_slice(d, &mut slot).is_err() {
@@ -188,7 +200,12 @@ pub fn open_key_package_event(event: &Event) -> Result<KeyPackageEnvelope, Trans
     }
     let i = singleton(event, "i")?;
     let key_package_ref = hex::decode(i).map_err(|_| TransportError("i tag is not hex".into()))?;
-    for name in ["mls_ciphersuite", "mls_extensions", "mls_proposals", "app_components"] {
+    for name in [
+        "mls_ciphersuite",
+        "mls_extensions",
+        "mls_proposals",
+        "app_components",
+    ] {
         let lists = tags_named(event, name);
         let [list] = lists.as_slice() else {
             return bad(format!("{name} must appear exactly once"));
@@ -200,13 +217,18 @@ pub fn open_key_package_event(event: &Event) -> Result<KeyPackageEnvelope, Trans
         for v in *list {
             let ok = v.len() == 6
                 && v.starts_with("0x")
-                && v[2..].chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+                && v[2..]
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
             if !ok || !seen.insert(v) {
                 return bad(format!("{name} has a malformed or repeated id"));
             }
         }
     }
-    if !tags_named(event, "app_components")[0].iter().any(|v| v == "0x8009") {
+    if !tags_named(event, "app_components")[0]
+        .iter()
+        .any(|v| v == "0x8009")
+    {
         return bad("app_components does not list 0x8009");
     }
     let mls_bytes = B64
@@ -232,7 +254,10 @@ pub fn wrap_welcome(
     let mut relays_tag = vec!["relays".to_string()];
     relays_tag.extend(relays.iter().cloned());
     let rumor = EventBuilder::new(Kind::Custom(WELCOME_KIND), B64.encode(welcome_bytes))
-        .tag(Tag::parse(["e", &key_package_event_id.to_hex()]).map_err(|e| TransportError(e.to_string()))?)
+        .tag(
+            Tag::parse(["e", &key_package_event_id.to_hex()])
+                .map_err(|e| TransportError(e.to_string()))?,
+        )
         .tag(Tag::parse(relays_tag).map_err(|e| TransportError(e.to_string()))?)
         .finalize_unsigned(inviter.public_key());
     nostr::nips::nip59::GiftWrapBuilder::new(*invitee, rumor)
@@ -247,7 +272,10 @@ pub fn key_package_deletion(keys: &Keys, slot: &str) -> Result<Event, TransportE
     let coordinate = format!("{KEY_PACKAGE_KIND}:{}:{slot}", keys.public_key().to_hex());
     EventBuilder::new(Kind::EventDeletion, "")
         .tag(Tag::parse(["a", &coordinate]).map_err(|e| TransportError(e.to_string()))?)
-        .tag(Tag::parse(["k", &KEY_PACKAGE_KIND.to_string()]).map_err(|e| TransportError(e.to_string()))?)
+        .tag(
+            Tag::parse(["k", &KEY_PACKAGE_KIND.to_string()])
+                .map_err(|e| TransportError(e.to_string()))?,
+        )
         .finalize(keys)
         .map_err(|e| TransportError(e.to_string()))
 }
@@ -268,7 +296,10 @@ pub struct WelcomeEnvelope {
 /// Unwrap a kind 1059 gift wrap addressed to `keys` and check the kind 444
 /// rumor's shape. Returns `Ok(None)` for a gift wrap that holds something
 /// other than a Welcome.
-pub fn unwrap_welcome(keys: &Keys, gift_wrap: &Event) -> Result<Option<WelcomeEnvelope>, TransportError> {
+pub fn unwrap_welcome(
+    keys: &Keys,
+    gift_wrap: &Event,
+) -> Result<Option<WelcomeEnvelope>, TransportError> {
     if gift_wrap.kind != Kind::GiftWrap {
         return bad("not a gift wrap");
     }
@@ -301,7 +332,8 @@ pub fn unwrap_welcome(keys: &Keys, gift_wrap: &Event) -> Result<Option<WelcomeEn
     let [[_, e]] = es.as_slice() else {
         return bad("welcome needs exactly one e tag with one value");
     };
-    let key_package_event_id = EventId::from_hex(e).map_err(|_| TransportError("e tag is not an event id".into()))?;
+    let key_package_event_id =
+        EventId::from_hex(e).map_err(|_| TransportError("e tag is not an event id".into()))?;
     let rs: Vec<&[String]> = rumor
         .tags
         .iter()
@@ -330,7 +362,11 @@ pub fn unwrap_welcome(keys: &Keys, gift_wrap: &Event) -> Result<Option<WelcomeEn
 
 /// Gift-wrap a join request: "I am waiting to be invited", with this
 /// device's name, for the device whose QR was scanned.
-pub fn wrap_join_request(keys: &Keys, inviter: &PublicKey, name: &str) -> Result<Event, TransportError> {
+pub fn wrap_join_request(
+    keys: &Keys,
+    inviter: &PublicKey,
+    name: &str,
+) -> Result<Event, TransportError> {
     wrap_rejoin_request(keys, inviter, name, None)
 }
 
@@ -373,7 +409,10 @@ pub struct JoinRequest {
 
 /// Unwrap a gift wrap that holds a join request; `Ok(None)` for any other
 /// rumor kind.
-pub fn unwrap_join_request(keys: &Keys, gift_wrap: &Event) -> Result<Option<JoinRequest>, TransportError> {
+pub fn unwrap_join_request(
+    keys: &Keys,
+    gift_wrap: &Event,
+) -> Result<Option<JoinRequest>, TransportError> {
     if gift_wrap.kind != Kind::GiftWrap {
         return bad("not a gift wrap");
     }
@@ -387,7 +426,13 @@ pub fn unwrap_join_request(keys: &Keys, gift_wrap: &Event) -> Result<Option<Join
         return bad("rumor author is not the seal signer");
     }
     let name: String = crate::clean_name(&rumor.content).unwrap_or_default();
-    let tag = |n: &str| rumor.tags.iter().find(|t| t.as_slice().first().map(String::as_str) == Some(n)).and_then(|t| t.as_slice().get(1).cloned());
+    let tag = |n: &str| {
+        rumor
+            .tags
+            .iter()
+            .find(|t| t.as_slice().first().map(String::as_str) == Some(n))
+            .and_then(|t| t.as_slice().get(1).cloned())
+    };
     let epoch = tag("epoch").and_then(|e| e.parse::<u64>().ok());
     let fp = tag("branch").and_then(|h| {
         let mut fp = [0u8; 16];
@@ -403,8 +448,16 @@ pub fn unwrap_join_request(keys: &Keys, gift_wrap: &Event) -> Result<Option<Join
 
 /// A NIP-17 inbox relay list (kind 10050) or NIP-65 relay list (kind 10002)
 /// for this device.
-pub fn relay_list_event(keys: &Keys, kind: u16, relays: &[String]) -> Result<Event, TransportError> {
-    let tag_name = if kind == INBOX_RELAYS_KIND { "relay" } else { "r" };
+pub fn relay_list_event(
+    keys: &Keys,
+    kind: u16,
+    relays: &[String],
+) -> Result<Event, TransportError> {
+    let tag_name = if kind == INBOX_RELAYS_KIND {
+        "relay"
+    } else {
+        "r"
+    };
     let mut b = EventBuilder::new(Kind::Custom(kind), "");
     for r in relays {
         b = b.tag(Tag::parse([tag_name, r.as_str()]).map_err(|e| TransportError(e.to_string()))?);
@@ -442,14 +495,21 @@ fn tags_of(tags: &[Vec<String>]) -> Result<Tags, TransportError> {
         if t.is_empty() {
             return bad("empty tag");
         }
-        out.push(Tag::parse(t.iter().map(String::as_str)).map_err(|e| TransportError(e.to_string()))?);
+        out.push(
+            Tag::parse(t.iter().map(String::as_str)).map_err(|e| TransportError(e.to_string()))?,
+        );
     }
     Ok(Tags::from_list(out))
 }
 
 impl AppEvent {
     /// Build an app event and compute its id.
-    pub fn new(author: PublicKey, kind: u16, tags: Vec<Vec<String>>, content: String) -> Result<Self, TransportError> {
+    pub fn new(
+        author: PublicKey,
+        kind: u16,
+        tags: Vec<Vec<String>>,
+        content: String,
+    ) -> Result<Self, TransportError> {
         let created_at = Timestamp::now().as_secs();
         let id = EventId::compute(
             &author,
@@ -484,13 +544,18 @@ impl AppEvent {
     /// Strict decode: exactly the six members, no duplicates, lowercase
     /// hex, and an `id` that matches the canonical serialization.
     pub fn from_json(bytes: &[u8]) -> Result<Self, TransportError> {
-        let w: AppEventWire =
-            serde_json::from_slice(bytes).map_err(|_| TransportError("malformed app event".into()))?;
-        let lower_hex64 = |s: &str| s.len() == 64 && s.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c));
+        let w: AppEventWire = serde_json::from_slice(bytes)
+            .map_err(|_| TransportError("malformed app event".into()))?;
+        let lower_hex64 = |s: &str| {
+            s.len() == 64
+                && s.chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        };
         if !lower_hex64(&w.pubkey) || !lower_hex64(&w.id) {
             return bad("app event id or pubkey is not 64 lowercase hex");
         }
-        let pubkey = PublicKey::from_hex(&w.pubkey).map_err(|_| TransportError("bad pubkey".into()))?;
+        let pubkey =
+            PublicKey::from_hex(&w.pubkey).map_err(|_| TransportError("bad pubkey".into()))?;
         let id = EventId::compute(
             &pubkey,
             &Timestamp::from_secs(w.created_at),
@@ -531,7 +596,10 @@ mod tests {
         let (me, them) = (Keys::generate(), Keys::generate());
         let plain = wrap_join_request(&me, &them.public_key(), "laptop").unwrap();
         let r = unwrap_join_request(&them, &plain).unwrap().unwrap();
-        assert_eq!((r.sender, r.name.as_deref(), r.branch), (me.public_key(), Some("laptop"), None));
+        assert_eq!(
+            (r.sender, r.name.as_deref(), r.branch),
+            (me.public_key(), Some("laptop"), None)
+        );
         let fp = [0xab; 16];
         let rejoin = wrap_rejoin_request(&me, &them.public_key(), "", Some((42, fp))).unwrap();
         let r = unwrap_join_request(&them, &rejoin).unwrap().unwrap();
@@ -562,14 +630,23 @@ mod tests {
     #[test]
     fn app_event_strict_decoding() {
         let k = Keys::generate();
-        let ev = AppEvent::new(k.public_key(), 9, vec![vec!["name".into(), "x".into()]], "hi".into()).unwrap();
+        let ev = AppEvent::new(
+            k.public_key(),
+            9,
+            vec![vec!["name".into(), "x".into()]],
+            "hi".into(),
+        )
+        .unwrap();
         let json = ev.to_json();
         assert_eq!(AppEvent::from_json(&json).unwrap(), ev);
         let s = String::from_utf8(json).unwrap();
         let with_sig = s.replacen('{', "{\"sig\":\"00\",", 1);
         assert!(AppEvent::from_json(with_sig.as_bytes()).is_err());
         let dup = s.replacen('{', &format!("{{\"kind\":{},", 9), 1);
-        assert!(AppEvent::from_json(dup.as_bytes()).is_err(), "duplicate keys are rejected");
+        assert!(
+            AppEvent::from_json(dup.as_bytes()).is_err(),
+            "duplicate keys are rejected"
+        );
         let tampered = s.replace("\"hi\"", "\"ho\"");
         assert!(AppEvent::from_json(tampered.as_bytes()).is_err());
     }
@@ -578,7 +655,14 @@ mod tests {
     fn welcome_wrap_round_trip() {
         let (a, b) = (Keys::generate(), Keys::generate());
         let kp_id = EventId::from_byte_array([0u8; 32]);
-        let gw = wrap_welcome(&a, &b.public_key(), b"welcome", &kp_id, &["wss://r.example".into()]).unwrap();
+        let gw = wrap_welcome(
+            &a,
+            &b.public_key(),
+            b"welcome",
+            &kp_id,
+            &["wss://r.example".into()],
+        )
+        .unwrap();
         let w = unwrap_welcome(&b, &gw).unwrap().unwrap();
         assert_eq!(w.sender, a.public_key());
         assert_eq!(w.mls_bytes, b"welcome");

@@ -67,7 +67,13 @@ fn seal_with(key: Option<[u8; 32]>, name: &str, plain: &[u8]) -> io::Result<Vec<
     let mut nonce = [0u8; 24];
     rand::RngCore::fill_bytes(&mut rand::rng(), &mut nonce);
     let ct = XChaCha20Poly1305::new(&key.into())
-        .encrypt(&XNonce::from(nonce), Payload { msg: plain, aad: name.as_bytes() })
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: plain,
+                aad: name.as_bytes(),
+            },
+        )
         .map_err(|_| io::Error::other("sealing failed"))?;
     let mut out = Vec::with_capacity(SEAL_MAGIC.len() + nonce.len() + ct.len());
     out.extend_from_slice(SEAL_MAGIC);
@@ -95,12 +101,22 @@ fn unseal_with(key: Option<[u8; 32]>, name: &str, data: &[u8]) -> io::Result<Vec
         )
     })?;
     if rest.len() < 24 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name}: truncated sealed file")));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{name}: truncated sealed file"),
+        ));
     }
     let (nonce, ct) = rest.split_at(24);
-    let nonce = XNonce::try_from(nonce).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: bad nonce")))?;
+    let nonce = XNonce::try_from(nonce)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: bad nonce")))?;
     XChaCha20Poly1305::new(&key.into())
-        .decrypt(&nonce, Payload { msg: ct, aad: name.as_bytes() })
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ct,
+                aad: name.as_bytes(),
+            },
+        )
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -110,7 +126,9 @@ fn unseal_with(key: Option<[u8; 32]>, name: &str, data: &[u8]) -> io::Result<Vec
 }
 
 fn file_name(path: &Path) -> &str {
-    path.file_name().and_then(|n| n.to_str()).unwrap_or("noscat")
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("noscat")
 }
 
 /// Read a secret file, unsealing it.
@@ -130,9 +148,12 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Opti
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", path.display())))
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: {e}", path.display()),
+        )
+    })
 }
 
 /// Write a secret file atomically and owner-only, sealed when a storage
@@ -158,7 +179,10 @@ fn sync_dir(path: &Path) {
 fn temp_path(path: &Path) -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("noscat");
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("noscat");
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     dir.join(format!("{name}.{}.{n}.tmp", std::process::id()))
 }
@@ -167,15 +191,24 @@ fn temp_path(path: &Path) -> std::path::PathBuf {
 /// any older than an hour (a write takes milliseconds, so none of them is
 /// still being written).
 pub fn sweep_temp_files(dir: &Path) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in rd.flatten() {
         let name = e.file_name();
         let Some(name) = name.to_str() else { continue };
-        let Some(rest) = name.strip_suffix(".tmp") else { continue };
+        let Some(rest) = name.strip_suffix(".tmp") else {
+            continue;
+        };
         // `<file>.<pid>.<n>.tmp`
         let mut parts = rest.rsplitn(3, '.');
-        let numeric = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-        if !(numeric(parts.next()) && numeric(parts.next()) && parts.next().is_some_and(|f| !f.is_empty())) {
+        let numeric = |p: Option<&str>| {
+            p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        if !(numeric(parts.next())
+            && numeric(parts.next())
+            && parts.next().is_some_and(|f| !f.is_empty()))
+        {
             continue;
         }
         let old = e
@@ -210,7 +243,10 @@ fn write_atomic_with(path: &Path, contents: &[u8], private: bool) -> io::Result<
     let tmp = temp_path(path);
     let written = (|| {
         let mut f = if private {
-            new_secret_options().write(true).create_new(true).open(&tmp)?
+            new_secret_options()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?
         } else {
             std::fs::File::create(&tmp)?
         };
@@ -306,7 +342,11 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| std::path::Path::new(n).extension().is_some_and(|e| e == "tmp"))
+            .filter(|n| {
+                std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e == "tmp")
+            })
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         std::fs::remove_dir_all(&dir).ok();
@@ -326,7 +366,10 @@ mod tests {
         let sealed = seal_with(k, "mesh-state.json", b"secret").unwrap();
         assert!(is_sealed(&sealed));
         assert!(!sealed.windows(6).any(|w| w == b"secret"));
-        assert_eq!(unseal_with(k, "mesh-state.json", &sealed).unwrap(), b"secret");
+        assert_eq!(
+            unseal_with(k, "mesh-state.json", &sealed).unwrap(),
+            b"secret"
+        );
         // Fresh nonce per write.
         assert_ne!(seal_with(k, "mesh-state.json", b"secret").unwrap(), sealed);
 
@@ -334,8 +377,18 @@ mod tests {
         assert!(unseal_with(k, "identity.nsec", &sealed).is_err());
         // A wrong key or no key is an error, never empty or "missing".
         let denied = io::ErrorKind::PermissionDenied;
-        assert_eq!(unseal_with(Some([8; 32]), "mesh-state.json", &sealed).unwrap_err().kind(), denied);
-        assert_eq!(unseal_with(None, "mesh-state.json", &sealed).unwrap_err().kind(), denied);
+        assert_eq!(
+            unseal_with(Some([8; 32]), "mesh-state.json", &sealed)
+                .unwrap_err()
+                .kind(),
+            denied
+        );
+        assert_eq!(
+            unseal_with(None, "mesh-state.json", &sealed)
+                .unwrap_err()
+                .kind(),
+            denied
+        );
         assert!(unseal_with(k, "mesh-state.json", SEAL_MAGIC).is_err());
     }
 
@@ -362,10 +415,12 @@ mod tests {
             std::fs::write(p, b"x").unwrap();
         }
         let f = std::fs::File::options().write(true).open(&old).unwrap();
-        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
         drop(f);
         let f = std::fs::File::options().write(true).open(&other).unwrap();
-        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200))
+            .unwrap();
         drop(f);
         sweep_temp_files(&dir);
         assert!(!old.exists());

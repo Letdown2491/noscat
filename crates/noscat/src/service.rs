@@ -5,7 +5,10 @@
 //! made absolute, so the service runs exactly what `install` was given.
 
 // Each platform uses only part of this module.
-#![cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code, unused_imports))]
+#![cfg_attr(
+    not(all(unix, not(target_os = "macos"))),
+    allow(dead_code, unused_imports)
+)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -39,11 +42,21 @@ pub fn systemd_quote(arg: &str) -> String {
 /// The systemd user unit running `argv`.
 pub fn systemd_unit(argv: &[String]) -> String {
     // The program path stays bare when it can (older systemd wants it so).
-    let plain = |a: &str| !a.is_empty() && a.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c));
+    let plain = |a: &str| {
+        !a.is_empty()
+            && a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c))
+    };
     let exec = argv
         .iter()
         .enumerate()
-        .map(|(i, a)| if i == 0 && plain(a) { a.clone() } else { systemd_quote(a) })
+        .map(|(i, a)| {
+            if i == 0 && plain(a) {
+                a.clone()
+            } else {
+                systemd_quote(a)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ");
     format!(
@@ -66,7 +79,10 @@ pub fn systemd_unit(argv: &[String]) -> String {
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// The launchd agent running `argv`, logging to `log`.
@@ -107,7 +123,10 @@ pub fn launchd_plist(label: &str, argv: &[String], log: &Path) -> String {
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<()> {
-    let status = Command::new(cmd).args(args).status().with_context(|| format!("could not run {cmd}"))?;
+    let status = Command::new(cmd)
+        .args(args)
+        .status()
+        .with_context(|| format!("could not run {cmd}"))?;
     if !status.success() {
         bail!("`{cmd} {}` failed ({status})", args.join(" "));
     }
@@ -116,18 +135,23 @@ fn run(cmd: &str, args: &[&str]) -> Result<()> {
 
 fn quiet(cmd: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(cmd).args(args).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn home() -> Result<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .context("HOME is not set")
 }
 
 /// Whether the service is running now.
 pub fn active() -> bool {
     #[cfg(target_os = "macos")]
     {
-        quiet("launchctl", &["print", &format!("gui/{}/{LABEL}", uid())]).is_some_and(|s| s.contains("state = running"))
+        quiet("launchctl", &["print", &format!("gui/{}/{LABEL}", uid())])
+            .is_some_and(|s| s.contains("state = running"))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -142,7 +166,9 @@ fn uid() -> String {
 
 #[cfg(target_os = "macos")]
 fn plist_path() -> Result<PathBuf> {
-    Ok(home()?.join("Library/LaunchAgents").join(format!("{LABEL}.plist")))
+    Ok(home()?
+        .join("Library/LaunchAgents")
+        .join(format!("{LABEL}.plist")))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -159,7 +185,9 @@ pub fn install(argv: &[String]) -> Result<()> {
     #[cfg(windows)]
     {
         let _ = argv;
-        bail!("noscat service is not available on Windows yet; run `noscat up` from Task Scheduler at logon");
+        bail!(
+            "noscat service is not available on Windows yet; run `noscat up` from Task Scheduler at logon"
+        );
     }
     #[cfg(target_os = "macos")]
     {
@@ -170,15 +198,23 @@ pub fn install(argv: &[String]) -> Result<()> {
         // Replacing: unload the old one first (fails harmlessly when none).
         let _ = quiet("launchctl", &["bootout", &format!("{target}/{LABEL}")]);
         std::fs::write(&path, launchd_plist(LABEL, argv, &log))?;
-        run("launchctl", &["bootstrap", &target, &path.to_string_lossy()])?;
-        println!("installed {} and started it; it starts at every login", path.display());
+        run(
+            "launchctl",
+            &["bootstrap", &target, &path.to_string_lossy()],
+        )?;
+        println!(
+            "installed {} and started it; it starts at every login",
+            path.display()
+        );
         println!("logs: {}", log.display());
         Ok(())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if quiet("systemctl", &["--user", "--version"]).is_none() {
-            bail!("no systemd user manager here (`systemctl --user`); run `noscat up` from your init system instead");
+            bail!(
+                "no systemd user manager here (`systemctl --user`); run `noscat up` from your init system instead"
+            );
         }
         let path = unit_path()?;
         std::fs::create_dir_all(path.parent().expect("has a parent"))?;
@@ -186,11 +222,16 @@ pub fn install(argv: &[String]) -> Result<()> {
         run("systemctl", &["--user", "daemon-reload"])?;
         run("systemctl", &["--user", "enable", UNIT])?;
         run("systemctl", &["--user", "restart", UNIT])?;
-        println!("installed {} and started it; it starts at every login", path.display());
+        println!(
+            "installed {} and started it; it starts at every login",
+            path.display()
+        );
         // Lingering keeps user services running without a login session
         // (boot, logout): what a server or always-on machine wants.
         let user = std::env::var("USER").unwrap_or_default();
-        let lingering = quiet("loginctl", &["show-user", &user, "-p", "Linger", "--value"]).as_deref() == Some("yes");
+        let lingering = quiet("loginctl", &["show-user", &user, "-p", "Linger", "--value"])
+            .as_deref()
+            == Some("yes");
         if !lingering && !user.is_empty() {
             if run("loginctl", &["enable-linger", &user]).is_ok() {
                 println!("enabled lingering for {user}: noscat also runs at boot and after logout");
@@ -230,7 +271,9 @@ pub fn uninstall() -> Result<()> {
         std::fs::remove_file(&path)?;
         let _ = quiet("systemctl", &["--user", "daemon-reload"]);
         println!("stopped and removed {}", path.display());
-        println!("lingering is left as it was (other services may use it): loginctl disable-linger turns it off");
+        println!(
+            "lingering is left as it was (other services may use it): loginctl disable-linger turns it off"
+        );
         Ok(())
     }
 }
@@ -245,7 +288,9 @@ pub fn status() -> Result<()> {
             println!("no noscat service installed (noscat service install)");
             return Ok(());
         }
-        let _ = Command::new("launchctl").args(["print", &format!("gui/{}/{LABEL}", uid())]).status();
+        let _ = Command::new("launchctl")
+            .args(["print", &format!("gui/{}/{LABEL}", uid())])
+            .status();
         Ok(())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -254,7 +299,9 @@ pub fn status() -> Result<()> {
             println!("no noscat service installed (noscat service install)");
             return Ok(());
         }
-        let _ = Command::new("systemctl").args(["--user", "status", "--no-pager", UNIT]).status();
+        let _ = Command::new("systemctl")
+            .args(["--user", "status", "--no-pager", UNIT])
+            .status();
         Ok(())
     }
 }
@@ -269,14 +316,23 @@ mod tests {
         assert_eq!(systemd_quote("50%$x\"\\"), "\"50%%$$x\\\"\\\\\"");
         assert_eq!(systemd_quote("two\nlines"), "\"two\\nlines\"");
         assert_eq!(systemd_quote(""), "\"\"");
-        let unit = systemd_unit(&["/usr/bin/noscat".into(), "up".into(), "--name".into(), "my box".into()]);
+        let unit = systemd_unit(&[
+            "/usr/bin/noscat".into(),
+            "up".into(),
+            "--name".into(),
+            "my box".into(),
+        ]);
         assert!(unit.contains("ExecStart=/usr/bin/noscat \"up\" \"--name\" \"my box\"\n"));
         assert!(unit.contains("WantedBy=default.target"));
     }
 
     #[test]
     fn plist_escapes() {
-        let p = launchd_plist("l", &["/bin/noscat".into(), "--name".into(), "a<b&c".into()], Path::new("/tmp/x.log"));
+        let p = launchd_plist(
+            "l",
+            &["/bin/noscat".into(), "--name".into(), "a<b&c".into()],
+            Path::new("/tmp/x.log"),
+        );
         assert!(p.contains("<string>a&lt;b&amp;c</string>"));
         assert!(p.contains("<string>/tmp/x.log</string>"));
     }

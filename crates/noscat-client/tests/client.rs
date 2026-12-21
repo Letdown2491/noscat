@@ -15,7 +15,6 @@ use noscat_client::{Client, ClientConfig, ClientError, Event, IdentitySource};
 
 const T: Duration = Duration::from_secs(30);
 
-
 /// Ends the test process if `name` runs longer than `secs`. A stalled QUIC
 /// transfer otherwise waits forever (keep-alives hold the connection open),
 /// which on CI is a job stuck for hours instead of a failure.
@@ -23,17 +22,27 @@ fn watchdog(name: &'static str, secs: u64) {
     std::thread::spawn(move || {
         use std::io::Write as _;
         std::thread::sleep(std::time::Duration::from_secs(secs));
-        let _ = writeln!(std::io::stderr(), "\n{name} still running after {secs} s: giving up");
+        let _ = writeln!(
+            std::io::stderr(),
+            "\n{name} still running after {secs} s: giving up"
+        );
         std::process::exit(101);
     });
 }
 
 fn free_udp() -> SocketAddr {
-    std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap()
+    std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
 }
 
 fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("noscat-client-{}-{}-{tag}", std::process::id(), rand::random::<u32>()));
+    let d = std::env::temp_dir().join(format!(
+        "noscat-client-{}-{}-{tag}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -117,13 +126,20 @@ fn end_to_end(built_in: bool) {
     let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
 
-    let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
+    let (ida, idb) = (
+        noscat_core::Identity::generate(),
+        noscat_core::Identity::generate(),
+    );
     let (pa, pb) = (free_udp(), free_udp());
     let peers = vec![(ida.npub(), pa), (idb.npub(), pb)];
     let dir_b = tmp("bravo");
     let cfg = |id: &noscat_core::Identity, listen, name: &str, dir: PathBuf| ClientConfig {
         identity: IdentitySource::Secret(id.secret_hex()),
-        relays: Some(if built_in { Vec::new() } else { vec![url.clone()] }),
+        relays: Some(if built_in {
+            Vec::new()
+        } else {
+            vec![url.clone()]
+        }),
         listen: Some(listen),
         mesh_dir: Some(dir),
         device_name: Some(name.into()),
@@ -138,17 +154,28 @@ fn end_to_end(built_in: bool) {
     let (ea, eb) = (a.events().unwrap(), b.events().unwrap());
 
     // Mesh.
-    if built_in { a.create_mesh("home") } else { a.create_mesh_on_relays("home") }.unwrap();
+    if built_in {
+        a.create_mesh("home")
+    } else {
+        a.create_mesh_on_relays("home")
+    }
+    .unwrap();
     assert_eq!(a.mesh_name().as_deref(), Some("home"));
     let joiner = {
         let b = b.clone();
-        let inviter = if built_in { a.pairing_uri() } else { a.npub().to_string() };
+        let inviter = if built_in {
+            a.pairing_uri()
+        } else {
+            a.npub().to_string()
+        };
         std::thread::spawn(move || b.join(&inviter, T))
     };
     asked(&a, b.npub());
     a.invite(b.npub()).unwrap();
     joiner.join().unwrap().unwrap();
-    wait(&eb, "b joined", |e| matches!(e, Event::MeshJoined { name } if name == "home").then_some(()));
+    wait(&eb, "b joined", |e| {
+        matches!(e, Event::MeshJoined { name } if name == "home").then_some(())
+    });
     assert!(b.in_mesh());
     assert_eq!(a.members().len(), 2);
     assert_eq!(b.members().len(), 2);
@@ -165,7 +192,9 @@ fn end_to_end(built_in: bool) {
         Event::ChatMessage { text, .. } => Some(text.clone()),
         _ => None,
     });
-    wait(&ea, "chat delivered", |e| matches!(e, Event::ChatDelivered { .. }).then_some(()));
+    wait(&ea, "chat delivered", |e| {
+        matches!(e, Event::ChatDelivered { .. }).then_some(())
+    });
     // A live connection counts as connected, both ways.
     let b_npub = b.npub().to_string();
     assert!(a.members().iter().any(|m| m.npub == b_npub && m.connected));
@@ -176,7 +205,11 @@ fn end_to_end(built_in: bool) {
     assert_eq!(a.device_name(), "renamed laptop");
     let a_npub = a.npub().to_string();
     wait(&eb, "rename", |e| match e {
-        Event::MemberSeen { peer, name } if *peer == a_npub && name.as_deref() == Some("renamed laptop") => Some(()),
+        Event::MemberSeen { peer, name }
+            if *peer == a_npub && name.as_deref() == Some("renamed laptop") =>
+        {
+            Some(())
+        }
         _ => None,
     });
 
@@ -190,13 +223,22 @@ fn end_to_end(built_in: bool) {
     let mut rid = None;
     let mut received = 0;
     let got = wait(&eb, "file received", |e| match e {
-        Event::TransferStarted { id, name, size, incoming, path, .. } => {
+        Event::TransferStarted {
+            id,
+            name,
+            size,
+            incoming,
+            path,
+            ..
+        } => {
             assert!(*incoming && path.is_none());
             assert_eq!((name.as_str(), *size), ("notes.txt", body.len() as u64));
             rid = Some(*id);
             None
         }
-        Event::TransferProgress { id, sent, total, .. } => {
+        Event::TransferProgress {
+            id, sent, total, ..
+        } => {
             assert_eq!(Some(*id), rid, "progress before started, or another id");
             assert_eq!(*total, body.len() as u64);
             received = *sent;
@@ -209,12 +251,22 @@ fn end_to_end(built_in: bool) {
         Event::TransferFailed { error, .. } => panic!("receive failed: {error}"),
         _ => None,
     });
-    assert_eq!(received, body.len() as u64, "receive progress reached the whole file");
+    assert_eq!(
+        received,
+        body.len() as u64,
+        "receive progress reached the whole file"
+    );
     assert_eq!(std::fs::read(&got).unwrap(), body);
     // The sender: the id send_file returned, from started to done.
     let mut started = false;
     wait(&ea, "file sent", |e| match e {
-        Event::TransferStarted { id, incoming, path, size, .. } if *id == sid => {
+        Event::TransferStarted {
+            id,
+            incoming,
+            path,
+            size,
+            ..
+        } if *id == sid => {
             assert!(!*incoming && path.as_deref() == Some(src.as_path()));
             assert_eq!(*size, body.len() as u64);
             started = true;
@@ -230,17 +282,25 @@ fn end_to_end(built_in: bool) {
     });
 
     // Forward to the default service.
-    let local = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let local = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
     let id = a.forward(b.npub(), local);
     assert_eq!(roundtrip(local, b"ping"), b"ping");
     assert_eq!(a.list_forwards().len(), 1);
     assert!(a.cancel_forward(id));
-    wait(&ea, "forward stopped", |e| matches!(e, Event::ForwardStopped { id: i, .. } if *i == id).then_some(()));
+    wait(&ea, "forward stopped", |e| {
+        matches!(e, Event::ForwardStopped { id: i, .. } if *i == id).then_some(())
+    });
 
     // Forward to a served port.
     let port_svc = echo();
     b.serve_port(port_svc.port(), true);
-    let local2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let local2 = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
     a.forward_port(b.npub(), local2, port_svc.port());
     assert_eq!(roundtrip(local2, b"served"), b"served");
 
@@ -248,8 +308,13 @@ fn end_to_end(built_in: bool) {
     // permitted" (not a generic failure), bravo logs the refusal, and the
     // rule is saved in bravo's directory only.
     use noscat_client::{AccessGroup, AccessOutcome, AccessRule};
-    assert_eq!(b.access_of(a.npub()).unwrap().control, AccessRule::Ask, "control asks by default");
-    b.set_access(Some(a.npub()), AccessGroup::Send, Some(AccessRule::Deny)).unwrap();
+    assert_eq!(
+        b.access_of(a.npub()).unwrap().control,
+        AccessRule::Ask,
+        "control asks by default"
+    );
+    b.set_access(Some(a.npub()), AccessGroup::Send, Some(AccessRule::Deny))
+        .unwrap();
     a.send_chat(b.npub(), "let me in");
     let err = wait(&ea, "chat refused", |e| match e {
         Event::ChatFailed { error, .. } => Some(error.clone()),
@@ -266,15 +331,23 @@ fn end_to_end(built_in: bool) {
     assert!(err.contains("not permitted"), "{err}");
     let log = b.access_requests();
     assert_eq!(log.len(), 1, "a repeated refusal is one entry: {log:?}");
-    assert_eq!((log[0].peer.as_str(), log[0].group, log[0].outcome), (a_npub.as_str(), AccessGroup::Send, AccessOutcome::Denied));
+    assert_eq!(
+        (log[0].peer.as_str(), log[0].group, log[0].outcome),
+        (a_npub.as_str(), AccessGroup::Send, AccessOutcome::Denied)
+    );
     assert!(dir_b.join("access.json").exists());
     // A forward is "services", untouched by the send rule.
     assert_eq!(roundtrip(local2, b"still served"), b"still served");
     b.reset_access(a.npub()).unwrap();
     a.send_chat(b.npub(), "thanks");
-    wait(&ea, "chat delivered again", |e| matches!(e, Event::ChatDelivered { .. }).then_some(()));
+    wait(&ea, "chat delivered again", |e| {
+        matches!(e, Event::ChatDelivered { .. }).then_some(())
+    });
     // Ask is for control only.
-    assert!(b.set_access(None, AccessGroup::Services, Some(AccessRule::Ask)).is_err());
+    assert!(
+        b.set_access(None, AccessGroup::Services, Some(AccessRule::Ask))
+            .is_err()
+    );
 
     drop(a);
     drop(b);
@@ -306,11 +379,17 @@ fn dropping_the_client_frees_the_directory() {
     let first = Client::start(cfg()).unwrap();
     first.create_mesh_on_relays("home").unwrap();
     let helper = Client::running(&dir).expect("registered while running");
-    assert!(matches!(Client::start(cfg()), Err(ClientError::Busy(_))), "a second client must not open a running directory");
+    assert!(
+        matches!(Client::start(cfg()), Err(ClientError::Busy(_))),
+        "a second client must not open a running directory"
+    );
     drop(helper);
     drop(first);
 
-    assert!(Client::running(&dir).is_none(), "the device stopped with its last handle");
+    assert!(
+        Client::running(&dir).is_none(),
+        "the device stopped with its last handle"
+    );
     let again = Client::start(cfg()).expect("the directory is free once the client is dropped");
     assert_eq!(again.mesh_name().as_deref(), Some("home"));
     drop(again);
@@ -318,13 +397,20 @@ fn dropping_the_client_frees_the_directory() {
 }
 
 fn free_tcp_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 /// Two devices join a mesh over `url`; `a_relays` are alpha's relays.
 fn join_over(rt: &tokio::runtime::Runtime, a_relays: Vec<String>, url: &str) {
     let _ = rt;
-    let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
+    let (ida, idb) = (
+        noscat_core::Identity::generate(),
+        noscat_core::Identity::generate(),
+    );
     let cfg = |id: &noscat_core::Identity, relays: Vec<String>, name: &str| ClientConfig {
         identity: IdentitySource::Secret(id.secret_hex()),
         relays: Some(relays),
@@ -360,7 +446,11 @@ fn a_dead_relay_does_not_block() {
     let dead = format!("ws://127.0.0.1:{}", free_tcp_port());
     let t0 = std::time::Instant::now();
     join_over(&rt, vec![dead, url.clone()], &url);
-    assert!(t0.elapsed() < Duration::from_secs(20), "took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_secs(20),
+        "took {:?}",
+        t0.elapsed()
+    );
     drop(relay);
 }
 
@@ -373,7 +463,10 @@ fn a_relay_that_comes_up_later_is_used() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let port = free_tcp_port();
     let url = format!("ws://127.0.0.1:{port}");
-    let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
+    let (ida, idb) = (
+        noscat_core::Identity::generate(),
+        noscat_core::Identity::generate(),
+    );
     let cfg = |id: &noscat_core::Identity, name: &str| ClientConfig {
         identity: IdentitySource::Secret(id.secret_hex()),
         relays: Some(vec![url.clone()]),
@@ -385,7 +478,9 @@ fn a_relay_that_comes_up_later_is_used() {
         ..ClientConfig::default()
     };
     let a = Client::start(cfg(&ida, "late-a")).unwrap();
-    let relay = nostr_relay_builder::LocalRelay::new(nostr_relay_builder::RelayBuilder::default().port(port));
+    let relay = nostr_relay_builder::LocalRelay::new(
+        nostr_relay_builder::RelayBuilder::default().port(port),
+    );
     rt.block_on(relay.run()).unwrap();
     let b = Client::start(cfg(&idb, "late-b")).unwrap();
     // alpha's connection task retries every 10 seconds at first.
@@ -394,7 +489,10 @@ fn a_relay_that_comes_up_later_is_used() {
         if a.create_mesh_on_relays("home").is_ok() {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "alpha never reached the relay");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "alpha never reached the relay"
+        );
         std::thread::sleep(Duration::from_secs(1));
     }
     let joiner = {
@@ -404,7 +502,10 @@ fn a_relay_that_comes_up_later_is_used() {
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(40);
     while a.invite(b.npub()).is_err() {
-        assert!(std::time::Instant::now() < deadline, "alpha could not invite over the late relay");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "alpha could not invite over the late relay"
+        );
         std::thread::sleep(Duration::from_secs(1));
     }
     joiner.join().unwrap().unwrap();
@@ -421,7 +522,10 @@ fn join_requests_are_listed_until_invited() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
-    let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
+    let (ida, idb) = (
+        noscat_core::Identity::generate(),
+        noscat_core::Identity::generate(),
+    );
     let cfg = |id: &noscat_core::Identity, name: &str| ClientConfig {
         identity: IdentitySource::Secret(id.secret_hex()),
         relays: Some(vec![url.clone()]),
@@ -448,7 +552,10 @@ fn join_requests_are_listed_until_invited() {
         if let Some(r) = a.join_requests().into_iter().find(|r| r.npub == b.npub()) {
             break r;
         }
-        assert!(Instant::now() < deadline, "the join request never showed up");
+        assert!(
+            Instant::now() < deadline,
+            "the join request never showed up"
+        );
         std::thread::sleep(Duration::from_millis(300));
     };
     assert_eq!(req.name.as_deref(), Some("req-b"));
@@ -456,13 +563,19 @@ fn join_requests_are_listed_until_invited() {
 
     a.invite(&req.npub).unwrap();
     joiner.join().unwrap().unwrap();
-    assert!(a.join_requests().is_empty(), "a member is no longer a request");
+    assert!(
+        a.join_requests().is_empty(),
+        "a member is no longer a request"
+    );
     drop(relay);
 }
 
 /// Two clients in one mesh, `b` receiving.
 fn mesh_pair(url: &str) -> (Client, Client, Receiver<Event>, Receiver<Event>) {
-    let (ida, idb) = (noscat_core::Identity::generate(), noscat_core::Identity::generate());
+    let (ida, idb) = (
+        noscat_core::Identity::generate(),
+        noscat_core::Identity::generate(),
+    );
     let (pa, pb) = (free_udp(), free_udp());
     let peers = vec![(ida.npub(), pa), (idb.npub(), pb)];
     let cfg = |id: &noscat_core::Identity, listen, name: &str| ClientConfig {
@@ -494,16 +607,28 @@ fn mesh_pair(url: &str) -> (Client, Client, Receiver<Event>, Receiver<Event>) {
 }
 
 /// Read terminal output until the exit status.
-fn session_output(rt: &tokio::runtime::Runtime, s: &mut noscat_client::MeshStream) -> (String, i32) {
+fn session_output(
+    rt: &tokio::runtime::Runtime,
+    s: &mut noscat_client::MeshStream,
+) -> (String, i32) {
     use noscat_client::TermFrame;
     rt.block_on(async {
         let mut out = Vec::new();
         loop {
-            match tokio::time::timeout(T, TermFrame::read(s)).await.expect("terminal output timed out").unwrap() {
+            match tokio::time::timeout(T, TermFrame::read(s))
+                .await
+                .expect("terminal output timed out")
+                .unwrap()
+            {
                 Some(TermFrame::Output(b)) => out.extend(b),
-                Some(TermFrame::Exit(code)) => return (String::from_utf8_lossy(&out).into_owned(), code),
+                Some(TermFrame::Exit(code)) => {
+                    return (String::from_utf8_lossy(&out).into_owned(), code);
+                }
                 Some(_) => {}
-                None => panic!("session ended without an exit status: {}", String::from_utf8_lossy(&out)),
+                None => panic!(
+                    "session ended without an exit status: {}",
+                    String::from_utf8_lossy(&out)
+                ),
             }
         }
     })
@@ -511,13 +636,14 @@ fn session_output(rt: &tokio::runtime::Runtime, s: &mut noscat_client::MeshStrea
 
 fn type_in(rt: &tokio::runtime::Runtime, s: &mut noscat_client::MeshStream, text: &str) {
     use tokio::io::AsyncWriteExt as _;
-    rt.block_on(s.write_all(&noscat_client::TermFrame::Input(text.as_bytes().to_vec()).encode())).unwrap();
+    rt.block_on(s.write_all(&noscat_client::TermFrame::Input(text.as_bytes().to_vec()).encode()))
+        .unwrap();
 }
 
 #[test]
 #[cfg(unix)]
 fn an_unanswered_ask_is_refused_after_the_timeout() {
-    use noscat_client::{AccessAnswer, AccessGroup, AccessOutcome, ACCESS_ASK_TIMEOUT};
+    use noscat_client::{ACCESS_ASK_TIMEOUT, AccessAnswer, AccessGroup, AccessOutcome};
     watchdog("an_unanswered_ask_is_refused_after_the_timeout", 240);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let relay = rt.block_on(mock_relay());
@@ -534,18 +660,34 @@ fn an_unanswered_ask_is_refused_after_the_timeout() {
         std::thread::spawn(move || a.open_terminal(&bn, 80, 24, "xterm"))
     };
     let id = wait(&eb, "access request", |e| match e {
-        Event::AccessRequest { id, peer, group: AccessGroup::Control } if *peer == an => Some(*id),
+        Event::AccessRequest {
+            id,
+            peer,
+            group: AccessGroup::Control,
+        } if *peer == an => Some(*id),
         _ => None,
     });
-    wait(&ea, "waiting", |e| matches!(e, Event::TerminalWaiting { peer } if *peer == bn).then_some(()));
-    let err = opener.join().unwrap().err().expect("an unanswered terminal opened");
+    wait(&ea, "waiting", |e| {
+        matches!(e, Event::TerminalWaiting { peer } if *peer == bn).then_some(())
+    });
+    let err = opener
+        .join()
+        .unwrap()
+        .err()
+        .expect("an unanswered terminal opened");
     assert!(err.to_string().contains("not permitted"), "{err}");
-    assert!(started.elapsed() >= ACCESS_ASK_TIMEOUT, "refused before the timeout: {:?}", started.elapsed());
+    assert!(
+        started.elapsed() >= ACCESS_ASK_TIMEOUT,
+        "refused before the timeout: {:?}",
+        started.elapsed()
+    );
     wait(&eb, "resolved", |e| match e {
-        Event::AccessResolved { id: rid, outcome, .. } if *rid == id => {
+        Event::AccessResolved {
+            id: rid, outcome, ..
+        } if *rid == id => {
             let _: () = assert_eq!(*outcome, AccessOutcome::TimedOut);
             Some(())
-        },
+        }
         _ => None,
     });
     assert_eq!(b.access_requests()[0].outcome, AccessOutcome::TimedOut);
@@ -567,18 +709,27 @@ fn a_terminal_runs_cmd_on_windows() {
     let url = rt.block_on(relay.url()).to_string();
     let (a, b, _ea, eb) = mesh_pair(&url);
     let (an, bn) = (a.npub().to_string(), b.npub().to_string());
-    b.set_access(Some(an.as_str()), AccessGroup::Control, Some(AccessRule::Allow)).unwrap();
+    b.set_access(
+        Some(an.as_str()),
+        AccessGroup::Control,
+        Some(AccessRule::Allow),
+    )
+    .unwrap();
 
     // `set /a` prints the sum: 42 is in the output, not in what was typed.
     let mut s = a.open_terminal(&bn, 100, 30, "xterm-256color").unwrap();
-    wait(&eb, "session opened", |e| matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(()));
+    wait(&eb, "session opened", |e| {
+        matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(())
+    });
     type_in(&rt, &mut s, "set /a 40+2\r");
     std::thread::sleep(Duration::from_millis(500));
     type_in(&rt, &mut s, "exit 3\r");
     let (out, code) = session_output(&rt, &mut s);
     assert!(out.contains("42"), "cmd ran: {out}");
     assert_eq!(code, 3, "the exit status comes through");
-    wait(&eb, "session closed", |e| matches!(e, Event::TerminalClosed { error: None, .. }).then_some(()));
+    wait(&eb, "session closed", |e| {
+        matches!(e, Event::TerminalClosed { error: None, .. }).then_some(())
+    });
 
     // The host ends a session: the viewer gets an exit status, not a hang.
     let mut s = a.open_terminal(&bn, 80, 24, "xterm").unwrap();
@@ -605,7 +756,10 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
 
     // Control asks by default, and a host with no app to ask refuses. It
     // offers no terminal in its adverts, since nobody could get in.
-    let err = a.open_terminal(&bn, 80, 24, "xterm").err().expect("opened without approval");
+    let err = a
+        .open_terminal(&bn, 80, 24, "xterm")
+        .err()
+        .expect("opened without approval");
     assert!(err.to_string().contains("not permitted"), "{err}");
     assert_eq!(b.access_requests()[0].outcome, AccessOutcome::NoOneToAsk);
     assert!(!b.members().iter().any(|m| m.this_device && m.control));
@@ -616,34 +770,58 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
     let mut s = a.open_terminal(&bn, 80, 24, "xterm").expect("allowed once");
     type_in(&rt, &mut s, "exit 0\n");
     let _ = session_output(&rt, &mut s);
-    wait(&eb, "once session closed", |e| matches!(e, Event::TerminalClosed { .. }).then_some(()));
-    let err = a.open_terminal(&bn, 80, 24, "xterm").err().expect("once let two in");
+    wait(&eb, "once session closed", |e| {
+        matches!(e, Event::TerminalClosed { .. }).then_some(())
+    });
+    let err = a
+        .open_terminal(&bn, 80, 24, "xterm")
+        .err()
+        .expect("once let two in");
     assert!(err.to_string().contains("not permitted"), "{err}");
 
     // With an app attached it asks; the viewer hears it waits; allow once.
     b.set_access_prompts(true);
-    assert!(b.members().iter().any(|m| m.this_device && m.control), "now offered");
+    assert!(
+        b.members().iter().any(|m| m.this_device && m.control),
+        "now offered"
+    );
     let opener = {
         let (a, bn) = (a.clone(), bn.clone());
         std::thread::spawn(move || a.open_terminal(&bn, 100, 30, "xterm-256color"))
     };
     let id = wait(&eb, "access request", |e| match e {
-        Event::AccessRequest { id, peer, group: AccessGroup::Control } if *peer == an => Some(*id),
+        Event::AccessRequest {
+            id,
+            peer,
+            group: AccessGroup::Control,
+        } if *peer == an => Some(*id),
         _ => None,
     });
-    wait(&ea, "waiting", |e| matches!(e, Event::TerminalWaiting { peer } if *peer == bn).then_some(()));
+    wait(&ea, "waiting", |e| {
+        matches!(e, Event::TerminalWaiting { peer } if *peer == bn).then_some(())
+    });
     b.answer_access(id, AccessAnswer::Once).unwrap();
     let mut s = opener.join().unwrap().unwrap();
-    wait(&eb, "session opened", |e| matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(()));
+    wait(&eb, "session opened", |e| {
+        matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(())
+    });
     assert_eq!(b.terminal_sessions().len(), 1);
     type_in(&rt, &mut s, "echo hi-$((40+2)) $(stty size)\nexit 3\n");
     let (out, code) = session_output(&rt, &mut s);
-    assert!(out.contains("hi-42 30 100"), "the shell ran at the requested size: {out}");
+    assert!(
+        out.contains("hi-42 30 100"),
+        "the shell ran at the requested size: {out}"
+    );
     assert_eq!(code, 3, "the exit status comes through");
-    wait(&eb, "session closed", |e| matches!(e, Event::TerminalClosed { error: None, .. }).then_some(()));
+    wait(&eb, "session closed", |e| {
+        matches!(e, Event::TerminalClosed { error: None, .. }).then_some(())
+    });
     assert!(b.terminal_sessions().is_empty());
     let log = std::fs::read_to_string(b.state_dir().join("terminal.log")).unwrap();
-    assert!(log.contains("opened session") && log.contains("exit 3"), "{log}");
+    assert!(
+        log.contains("opened session") && log.contains("exit 3"),
+        "{log}"
+    );
 
     // Once means once: the next request asks again. Deny it.
     let opener = {
@@ -657,10 +835,20 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
     let _ = id;
     // Answered by device and group (`noscat deny <device> control`), not by
     // id: only a waiting request of that group counts.
-    assert!(!b.answer_waiting(&an, AccessGroup::Send, false).unwrap(), "nothing waits in send");
+    assert!(
+        !b.answer_waiting(&an, AccessGroup::Send, false).unwrap(),
+        "nothing waits in send"
+    );
     assert!(b.answer_waiting(&an, AccessGroup::Control, false).unwrap());
-    assert!(!b.answer_waiting(&an, AccessGroup::Control, false).unwrap(), "answered already");
-    let err = opener.join().unwrap().err().expect("a denied terminal opened");
+    assert!(
+        !b.answer_waiting(&an, AccessGroup::Control, false).unwrap(),
+        "answered already"
+    );
+    let err = opener
+        .join()
+        .unwrap()
+        .err()
+        .expect("a denied terminal opened");
     assert!(err.to_string().contains("not permitted"), "{err}");
 
     // Always: saved as an allow rule. The host ends the session; the
@@ -674,7 +862,11 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
         _ => None,
     });
     b.answer_access(id, AccessAnswer::Always).unwrap();
-    assert_eq!(b.access_of(&an).unwrap().control, noscat_client::AccessRule::Allow, "always is saved");
+    assert_eq!(
+        b.access_of(&an).unwrap().control,
+        noscat_client::AccessRule::Allow,
+        "always is saved"
+    );
     let mut s = opener.join().unwrap().unwrap();
     let sid = wait(&eb, "session opened", |e| match e {
         Event::TerminalOpened { id, .. } => Some(*id),
@@ -696,7 +888,11 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
             out.extend_from_slice(data);
             None
         }
-        Event::TerminalExited { session, code, error } if *session == h.id() => {
+        Event::TerminalExited {
+            session,
+            code,
+            error,
+        } if *session == h.id() => {
             assert!(error.is_none(), "{error:?}");
             Some(*code)
         }
@@ -707,7 +903,9 @@ fn a_terminal_asks_first_then_runs_a_real_shell() {
     // Closing ends the host's session.
     let h = a.start_terminal(&bn, 80, 24, "xterm").unwrap();
     h.close();
-    wait(&ea, "closed handle exit", |e| matches!(e, Event::TerminalExited { session, .. } if *session == h.id()).then_some(()));
+    wait(&ea, "closed handle exit", |e| {
+        matches!(e, Event::TerminalExited { session, .. } if *session == h.id()).then_some(())
+    });
 
     drop(a);
     drop(b);
@@ -734,29 +932,54 @@ fn blocking_a_member_ends_what_it_has_open() {
     a.forward_port(&bn, local, svc.port());
     assert_eq!(roundtrip(local, b"warm"), b"warm");
     let mut conn = TcpStream::connect(local).unwrap();
-    conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
     conn.write_all(b"open").unwrap();
     let mut got = [0u8; 4];
     conn.read_exact(&mut got).unwrap();
     assert_eq!(&got, b"open");
 
     // A terminal session, allowed.
-    b.set_access(Some(an.as_str()), AccessGroup::Control, Some(AccessRule::Allow)).unwrap();
+    b.set_access(
+        Some(an.as_str()),
+        AccessGroup::Control,
+        Some(AccessRule::Allow),
+    )
+    .unwrap();
     let mut s = a.open_terminal(&bn, 80, 24, "xterm").unwrap();
-    wait(&eb, "session opened", |e| matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(()));
+    wait(&eb, "session opened", |e| {
+        matches!(e, Event::TerminalOpened { peer, .. } if *peer == an).then_some(())
+    });
     type_in(&rt, &mut s, "echo ready\n");
     std::thread::sleep(Duration::from_millis(500));
 
     // Block both: the session ends and the connection closes.
-    b.set_access(Some(an.as_str()), AccessGroup::Services, Some(AccessRule::Deny)).unwrap();
-    b.set_access(Some(an.as_str()), AccessGroup::Control, Some(AccessRule::Deny)).unwrap();
-    wait(&eb, "blocked session closed", |e| matches!(e, Event::TerminalClosed { .. }).then_some(()));
+    b.set_access(
+        Some(an.as_str()),
+        AccessGroup::Services,
+        Some(AccessRule::Deny),
+    )
+    .unwrap();
+    b.set_access(
+        Some(an.as_str()),
+        AccessGroup::Control,
+        Some(AccessRule::Deny),
+    )
+    .unwrap();
+    wait(&eb, "blocked session closed", |e| {
+        matches!(e, Event::TerminalClosed { .. }).then_some(())
+    });
     let _ = conn.write_all(b"after");
     let mut buf = [0u8; 5];
     match conn.read(&mut buf) {
         Ok(0) => {}
         Ok(_) => panic!("a blocked member's open forward still works"),
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
             panic!("a blocked member's open forward was never closed")
         }
         Err(_) => {}
@@ -772,7 +995,10 @@ fn blocking_a_member_ends_what_it_has_open() {
 #[test]
 fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
     use noscat_client::{AccessGroup, AccessRule};
-    watchdog("a_removed_member_loses_its_allows_and_keeps_its_blocks", 300);
+    watchdog(
+        "a_removed_member_loses_its_allows_and_keeps_its_blocks",
+        300,
+    );
     let rt = tokio::runtime::Runtime::new().unwrap();
     let relay = rt.block_on(mock_relay());
     let url = rt.block_on(relay.url()).to_string();
@@ -803,7 +1029,10 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
         // it is there.
         let deadline = Instant::now() + T;
         while let Err(e) = a.invite(c.npub()) {
-            assert!(Instant::now() < deadline && e.to_string().contains("no key package"), "{e}");
+            assert!(
+                Instant::now() < deadline && e.to_string().contains("no key package"),
+                "{e}"
+            );
             std::thread::sleep(Duration::from_millis(300));
         }
         joiner.join().unwrap().unwrap();
@@ -811,7 +1040,11 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
     let b_lists = |npub: &str, present: bool| {
         let deadline = Instant::now() + T;
         while b.members().iter().any(|m| m.npub == npub) != present {
-            assert!(Instant::now() < deadline, "bravo never saw {npub} {}", if present { "join" } else { "leave" });
+            assert!(
+                Instant::now() < deadline,
+                "bravo never saw {npub} {}",
+                if present { "join" } else { "leave" }
+            );
             std::thread::sleep(Duration::from_millis(200));
         }
     };
@@ -820,8 +1053,14 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
     let cn = c.npub().to_string();
     join_c(&c);
     b_lists(&cn, true);
-    b.set_access(Some(cn.as_str()), AccessGroup::Control, Some(AccessRule::Allow)).unwrap();
-    b.set_access(Some(cn.as_str()), AccessGroup::Send, Some(AccessRule::Deny)).unwrap();
+    b.set_access(
+        Some(cn.as_str()),
+        AccessGroup::Control,
+        Some(AccessRule::Allow),
+    )
+    .unwrap();
+    b.set_access(Some(cn.as_str()), AccessGroup::Send, Some(AccessRule::Deny))
+        .unwrap();
 
     a.remove(&cn).unwrap();
     b_lists(&cn, false);
@@ -832,7 +1071,11 @@ fn a_removed_member_loses_its_allows_and_keeps_its_blocks() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let rules = b.access_of(&cn).unwrap();
-    assert_eq!(rules.send, AccessRule::Deny, "a removed member loses a block");
+    assert_eq!(
+        rules.send,
+        AccessRule::Deny,
+        "a removed member loses a block"
+    );
 
     // Added back with the same key: still the defaults, and still blocked.
     drop(c);
@@ -893,12 +1136,23 @@ fn the_default_service_can_be_another_device_on_the_lan() {
     b.up(tmp("inbox-lan"), Some(svc)).unwrap();
     let local = SocketAddr::from(([127, 0, 0, 1], free_tcp_port()));
     let id = a.forward(b.npub(), local);
-    assert_eq!(roundtrip(local, b"lan"), b"lan", "the default service on {svc} answered");
+    assert_eq!(
+        roundtrip(local, b"lan"),
+        b"lan",
+        "the default service on {svc} answered"
+    );
     assert!(a.cancel_forward(id));
-    wait(&ea, "forward stopped", |e| matches!(e, Event::ForwardStopped { id: i, .. } if *i == id).then_some(()));
+    wait(&ea, "forward stopped", |e| {
+        matches!(e, Event::ForwardStopped { id: i, .. } if *i == id).then_some(())
+    });
 
     // The services rule applies to it like any forward.
-    b.set_access(Some(a.npub()), AccessGroup::Services, Some(AccessRule::Deny)).unwrap();
+    b.set_access(
+        Some(a.npub()),
+        AccessGroup::Services,
+        Some(AccessRule::Deny),
+    )
+    .unwrap();
     let local = SocketAddr::from(([127, 0, 0, 1], free_tcp_port()));
     a.forward(b.npub(), local);
     // The forward listens once it is set up.
@@ -913,7 +1167,10 @@ fn the_default_service_can_be_another_device_on_the_lan() {
     s.set_read_timeout(Some(T)).unwrap();
     let _ = s.write_all(b"denied");
     let mut buf = [0u8; 6];
-    assert!(!matches!(s.read(&mut buf), Ok(n) if n > 0), "a denied member reached the LAN service");
+    assert!(
+        !matches!(s.read(&mut buf), Ok(n) if n > 0),
+        "a denied member reached the LAN service"
+    );
     drop(a);
     drop(b);
     drop(relay);

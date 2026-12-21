@@ -132,7 +132,9 @@ pub fn get_varint(bytes: &[u8]) -> Result<(u64, usize), CodecError> {
 fn take_vec(bytes: &[u8]) -> Result<(&[u8], &[u8]), CodecError> {
     let (len, n) = get_varint(bytes)?;
     let len = usize::try_from(len).map_err(|_| CodecError("length too large".into()))?;
-    let end = n.checked_add(len).ok_or_else(|| CodecError("length overflow".into()))?;
+    let end = n
+        .checked_add(len)
+        .ok_or_else(|| CodecError("length overflow".into()))?;
     if bytes.len() < end {
         return err("truncated vector");
     }
@@ -226,7 +228,10 @@ pub fn valid_relay_url(url: &str) -> bool {
     if url.is_empty() || url.len() > 512 {
         return false;
     }
-    let Some(rest) = url.strip_prefix("wss://").or_else(|| url.strip_prefix("ws://")) else {
+    let Some(rest) = url
+        .strip_prefix("wss://")
+        .or_else(|| url.strip_prefix("ws://"))
+    else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -266,11 +271,15 @@ pub fn decode_routing(bytes: &[u8]) -> Result<Routing, CodecError> {
         if url.is_empty() || url.len() > 512 {
             return err("relay url length out of range");
         }
-        let url = std::str::from_utf8(url).map_err(|_| CodecError("relay url is not UTF-8".into()))?;
+        let url =
+            std::str::from_utf8(url).map_err(|_| CodecError("relay url is not UTF-8".into()))?;
         if !valid_relay_url(url) {
             return err("relay url does not match the relay URL profile");
         }
-        if relays.last().is_some_and(|p| p.as_bytes() >= url.as_bytes()) {
+        if relays
+            .last()
+            .is_some_and(|p| p.as_bytes() >= url.as_bytes())
+        {
             return err("relay list is not sorted and unique");
         }
         relays.push(url.to_string());
@@ -346,7 +355,12 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<String, CodecError> {
 /// anything else, including a non-canonical spelling or port 0.
 #[must_use]
 pub fn canonical_stun(addr: &str) -> Option<String> {
-    let parsed: std::net::SocketAddr = addr.trim().strip_prefix("stun:").unwrap_or(addr.trim()).parse().ok()?;
+    let parsed: std::net::SocketAddr = addr
+        .trim()
+        .strip_prefix("stun:")
+        .unwrap_or(addr.trim())
+        .parse()
+        .ok()?;
     (parsed.port() != 0).then(|| parsed.to_string())
 }
 
@@ -374,7 +388,8 @@ pub fn decode_stun(bytes: &[u8]) -> Result<Vec<String>, CodecError> {
     while !body.is_empty() {
         let (entry, more) = take_vec(body)?;
         body = more;
-        let entry = std::str::from_utf8(entry).map_err(|_| CodecError("stun server is not UTF-8".into()))?;
+        let entry = std::str::from_utf8(entry)
+            .map_err(|_| CodecError("stun server is not UTF-8".into()))?;
         if canonical_stun(entry).as_deref() != Some(entry) {
             return err("stun server is not a canonical ip:port");
         }
@@ -398,7 +413,12 @@ pub fn stun_list(servers: &[String]) -> Result<Vec<String>, CodecError> {
             Some(c) => {
                 set.insert(c);
             }
-            None => return Err(CodecError(format!("not an ip:port (no hostnames): {}", s.trim()))),
+            None => {
+                return Err(CodecError(format!(
+                    "not an ip:port (no hostnames): {}",
+                    s.trim()
+                )));
+            }
         }
     }
     if set.len() > MAX_STUN {
@@ -409,12 +429,20 @@ pub fn stun_list(servers: &[String]) -> Result<Vec<String>, CodecError> {
 
 /// Check `noscat.built-in-relays.v1` state: always empty.
 pub fn validate_built_in(bytes: &[u8]) -> Result<(), CodecError> {
-    if bytes.is_empty() { Ok(()) } else { err("built-in relays state must be empty") }
+    if bytes.is_empty() {
+        Ok(())
+    } else {
+        err("built-in relays state must be empty")
+    }
 }
 
 /// Check `noscat.private.v1` state: always empty.
 pub fn validate_private(bytes: &[u8]) -> Result<(), CodecError> {
-    if bytes.is_empty() { Ok(()) } else { err("private state must be empty") }
+    if bytes.is_empty() {
+        Ok(())
+    } else {
+        err("private state must be empty")
+    }
 }
 
 /// Structural check of `marmot.group.profile.v1` (two var-bytes fields:
@@ -444,7 +472,11 @@ mod tests {
         let mut out = Vec::new();
         put_varint(7, &mut out);
         assert_eq!(out, [0x07]);
-        for (len, prefix) in [(64u64, vec![0x40, 0x40]), (16383, vec![0x7f, 0xff]), (16384, vec![0x80, 0x00, 0x40, 0x00])] {
+        for (len, prefix) in [
+            (64u64, vec![0x40, 0x40]),
+            (16383, vec![0x7f, 0xff]),
+            (16384, vec![0x80, 0x00, 0x40, 0x00]),
+        ] {
             let mut out = Vec::new();
             put_varint(len, &mut out);
             assert_eq!(out, prefix);
@@ -500,22 +532,54 @@ mod tests {
 
     #[test]
     fn stun_lists_are_canonical_ip_literals() {
-        assert_eq!(canonical_stun("203.0.113.60:3478").as_deref(), Some("203.0.113.60:3478"));
-        assert_eq!(canonical_stun(" stun:203.0.113.60:3478 ").as_deref(), Some("203.0.113.60:3478"));
-        assert_eq!(canonical_stun("[2001:db8::1]:3478").as_deref(), Some("[2001:db8::1]:3478"));
-        assert_eq!(canonical_stun("stun.example.net:3478"), None, "no hostnames");
+        assert_eq!(
+            canonical_stun("203.0.113.60:3478").as_deref(),
+            Some("203.0.113.60:3478")
+        );
+        assert_eq!(
+            canonical_stun(" stun:203.0.113.60:3478 ").as_deref(),
+            Some("203.0.113.60:3478")
+        );
+        assert_eq!(
+            canonical_stun("[2001:db8::1]:3478").as_deref(),
+            Some("[2001:db8::1]:3478")
+        );
+        assert_eq!(
+            canonical_stun("stun.example.net:3478"),
+            None,
+            "no hostnames"
+        );
         assert_eq!(canonical_stun("203.0.113.60:0"), None);
         assert_eq!(canonical_stun("203.0.113.60"), None, "a port is required");
 
-        let list = stun_list(&["[2001:db8::1]:3478".into(), "203.0.113.60:3478".into(), "203.0.113.60:3478".into()]).unwrap();
+        let list = stun_list(&[
+            "[2001:db8::1]:3478".into(),
+            "203.0.113.60:3478".into(),
+            "203.0.113.60:3478".into(),
+        ])
+        .unwrap();
         assert_eq!(list, ["203.0.113.60:3478", "[2001:db8::1]:3478"]);
         assert_eq!(decode_stun(&encode_stun(&list)).unwrap(), list);
-        assert!(stun_list(&["host.example:3478".into()]).unwrap_err().0.contains("host.example"));
+        assert!(
+            stun_list(&["host.example:3478".into()])
+                .unwrap_err()
+                .0
+                .contains("host.example")
+        );
 
         let unsorted = encode_stun(&["[2001:db8::1]:3478".into(), "203.0.113.60:3478".into()]);
-        assert!(decode_stun(&unsorted).is_err(), "unsorted lists are not canonical");
+        assert!(
+            decode_stun(&unsorted).is_err(),
+            "unsorted lists are not canonical"
+        );
         let spelled = encode_stun(&["[2001:0db8::1]:3478".into()]);
-        assert!(decode_stun(&spelled).is_err(), "non-canonical spellings are refused");
-        assert!(decode_stun(&encode_stun(&[])).is_err(), "an empty list is a removed component");
+        assert!(
+            decode_stun(&spelled).is_err(),
+            "non-canonical spellings are refused"
+        );
+        assert!(
+            decode_stun(&encode_stun(&[])).is_err(),
+            "an empty list is a removed component"
+        );
     }
 }

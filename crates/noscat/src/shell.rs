@@ -12,7 +12,10 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 /// This terminal's size and `TERM`, for the request.
 pub fn local_terminal() -> (u16, u16, String) {
     let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-    let term = std::env::var("TERM").ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "xterm-256color".into());
+    let term = std::env::var("TERM")
+        .ok()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "xterm-256color".into());
     (cols, rows, term)
 }
 
@@ -53,9 +56,10 @@ impl Drop for Raw {
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::System::Console::{
-        DISABLE_NEWLINE_AUTO_RETURN, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        GetConsoleCP, GetConsoleMode, GetConsoleOutputCP, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-        SetConsoleCP, SetConsoleMode, SetConsoleOutputCP,
+        DISABLE_NEWLINE_AUTO_RETURN, ENABLE_VIRTUAL_TERMINAL_INPUT,
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
+        GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCP, SetConsoleMode,
+        SetConsoleOutputCP,
     };
 
     const UTF8: u32 = 65001;
@@ -71,19 +75,31 @@ mod win {
         // Safety: plain Win32 console calls on this process's own standard
         // handles; a handle that is not a console fails GetConsoleMode.
         unsafe {
-            let (hin, hout) = (GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE));
+            let (hin, hout) = (
+                GetStdHandle(STD_INPUT_HANDLE),
+                GetStdHandle(STD_OUTPUT_HANDLE),
+            );
             let mut input = 0;
             if GetConsoleMode(hin, &mut input) == 0 {
                 return None;
             }
             let mut out = 0;
             let output = (GetConsoleMode(hout, &mut out) != 0).then_some(out);
-            let saved = Saved { input, output, cp: GetConsoleCP(), out_cp: GetConsoleOutputCP() };
+            let saved = Saved {
+                input,
+                output,
+                cp: GetConsoleCP(),
+                out_cp: GetConsoleOutputCP(),
+            };
             SetConsoleMode(hin, input | ENABLE_VIRTUAL_TERMINAL_INPUT);
             if let Some(out) = output {
                 // Older consoles lack DISABLE_NEWLINE_AUTO_RETURN: then VT
                 // output alone.
-                if SetConsoleMode(hout, out | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN) == 0 {
+                if SetConsoleMode(
+                    hout,
+                    out | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN,
+                ) == 0
+                {
                     SetConsoleMode(hout, out | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
                 }
             }

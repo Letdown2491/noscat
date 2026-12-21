@@ -87,13 +87,14 @@ const SYSTEM_PROGRAMS: &[&str] = &[
 /// Runtimes whose program name says nothing about the service: the
 /// name then comes from the port.
 const RUNTIMES: &[&str] = &[
-    "node", "nodejs", "deno", "bun", "python", "python3", "ruby", "java", "php", "dotnet", "beam.smp", "uvicorn",
-    "gunicorn",
+    "node", "nodejs", "deno", "bun", "python", "python3", "ruby", "java", "php", "dotnet",
+    "beam.smp", "uvicorn", "gunicorn",
 ];
 
 /// What often runs without a login, so anyone allowed in can read and
 /// change everything in it.
-const NO_LOGIN: &str = "Often has no login: anyone you let use it can read and change everything in it.";
+const NO_LOGIN: &str =
+    "Often has no login: anyone you let use it can read and change everything in it.";
 
 /// Known ports: (port, title, name, kind, no login).
 const KNOWN: &[(u16, &str, &str, ServiceKind, bool)] = &[
@@ -116,13 +117,25 @@ const KNOWN: &[(u16, &str, &str, ServiceKind, bool)] = &[
     (8000, "Web app", "app", ServiceKind::Web, false),
     (8080, "Web app", "app", ServiceKind::Web, false),
     (8096, "Jellyfin", "jellyfin", ServiceKind::Web, false),
-    (8123, "Home Assistant", "home-assistant", ServiceKind::Web, false),
+    (
+        8123,
+        "Home Assistant",
+        "home-assistant",
+        ServiceKind::Web,
+        false,
+    ),
     (8188, "ComfyUI", "comfyui", ServiceKind::Web, true),
     (8384, "Syncthing", "syncthing", ServiceKind::Web, false),
     (8443, "HTTPS server", "https", ServiceKind::Tcp, false),
     (8888, "Jupyter", "jupyter", ServiceKind::Web, false),
     (9090, "Web app", "app", ServiceKind::Web, false),
-    (9200, "Elasticsearch", "elasticsearch", ServiceKind::Web, true),
+    (
+        9200,
+        "Elasticsearch",
+        "elasticsearch",
+        ServiceKind::Web,
+        true,
+    ),
     (11211, "Memcached", "memcached", ServiceKind::Tcp, true),
     (11434, "Ollama", "ollama", ServiceKind::Web, true),
     (27017, "MongoDB", "mongodb", ServiceKind::Tcp, true),
@@ -131,18 +144,48 @@ const KNOWN: &[(u16, &str, &str, ServiceKind, bool)] = &[
 
 /// Programs known by name: (program, title, name, kind, no login).
 const PROGRAMS: &[(&str, &str, &str, ServiceKind, bool)] = &[
-    ("postgres", "PostgreSQL", "postgres", ServiceKind::Tcp, false),
+    (
+        "postgres",
+        "PostgreSQL",
+        "postgres",
+        ServiceKind::Tcp,
+        false,
+    ),
     ("mysqld", "MySQL", "mysql", ServiceKind::Tcp, false),
     ("mariadbd", "MariaDB", "mariadb", ServiceKind::Tcp, false),
     ("redis-server", "Redis", "redis", ServiceKind::Tcp, true),
     ("valkey-server", "Valkey", "valkey", ServiceKind::Tcp, true),
     ("mongod", "MongoDB", "mongodb", ServiceKind::Tcp, true),
-    ("memcached", "Memcached", "memcached", ServiceKind::Tcp, true),
+    (
+        "memcached",
+        "Memcached",
+        "memcached",
+        ServiceKind::Tcp,
+        true,
+    ),
     ("ollama", "Ollama", "ollama", ServiceKind::Web, true),
     ("grafana", "Grafana", "grafana", ServiceKind::Web, false),
-    ("grafana-server", "Grafana", "grafana", ServiceKind::Web, false),
-    ("prometheus", "Prometheus", "prometheus", ServiceKind::Web, false),
-    ("syncthing", "Syncthing", "syncthing", ServiceKind::Web, false),
+    (
+        "grafana-server",
+        "Grafana",
+        "grafana",
+        ServiceKind::Web,
+        false,
+    ),
+    (
+        "prometheus",
+        "Prometheus",
+        "prometheus",
+        ServiceKind::Web,
+        false,
+    ),
+    (
+        "syncthing",
+        "Syncthing",
+        "syncthing",
+        ServiceKind::Web,
+        false,
+    ),
     ("jellyfin", "Jellyfin", "jellyfin", ServiceKind::Web, false),
     ("nginx", "nginx", "web", ServiceKind::Web, false),
     ("caddy", "Caddy", "web", ServiceKind::Web, false),
@@ -186,14 +229,22 @@ pub(crate) fn local(skip: &[u16], taken: &[String], all: bool) -> Vec<Suggestion
         }
         // Windows names programs with their extension (`node.exe`); the
         // lists here name them without.
-        let program = l.program.as_deref().map(|p| p.strip_suffix(".exe").or_else(|| p.strip_suffix(".EXE")).unwrap_or(p).to_string());
+        let program = l.program.as_deref().map(|p| {
+            p.strip_suffix(".exe")
+                .or_else(|| p.strip_suffix(".EXE"))
+                .unwrap_or(p)
+                .to_string()
+        });
         if program.as_deref().is_some_and(|p| NOSCAT.contains(&p)) {
             continue;
         }
         let other_user = matches!((l.uid, my_uid), (Some(u), Some(m)) if u != m && u != 0);
         let system = port < 1024
-            || l.uid.is_some_and(|u| system_account(u) && Some(u) != my_uid)
-            || program.as_deref().is_some_and(|p| SYSTEM_PROGRAMS.contains(&p));
+            || l.uid
+                .is_some_and(|u| system_account(u) && Some(u) != my_uid)
+            || program
+                .as_deref()
+                .is_some_and(|p| SYSTEM_PROGRAMS.contains(&p));
         if system && !all {
             continue;
         }
@@ -204,7 +255,10 @@ pub(crate) fn local(skip: &[u16], taken: &[String], all: bool) -> Vec<Suggestion
         s.other_user = other_user;
         if other_user {
             let more = "Another user on this computer runs it.";
-            s.warning = Some(s.warning.map_or_else(|| more.to_string(), |w| format!("{more} {w}")));
+            s.warning = Some(
+                s.warning
+                    .map_or_else(|| more.to_string(), |w| format!("{more} {w}")),
+            );
         }
         out.push(s);
     }
@@ -225,14 +279,28 @@ fn describe(port: u16, program: Option<&str>) -> Suggestion {
     let runtime = program.is_some_and(|p| RUNTIMES.contains(&p));
     let (title, name, kind, no_login) = match (known_program, known_port, program) {
         (Some(k), _, _) => (k.1.to_string(), k.2.to_string(), k.3, k.4),
-        (None, Some(k), Some(p)) if runtime => (format!("{} ({p})", k.1), k.2.to_string(), k.3, k.4),
-        (None, Some(k), _) if program.is_none() || runtime || k.4 => (k.1.to_string(), k.2.to_string(), k.3, k.4),
-        (None, _, Some(p)) if runtime => (format!("{p}, port {port}"), format!("app-{port}"), ServiceKind::Web, false),
+        (None, Some(k), Some(p)) if runtime => {
+            (format!("{} ({p})", k.1), k.2.to_string(), k.3, k.4)
+        }
+        (None, Some(k), _) if program.is_none() || runtime || k.4 => {
+            (k.1.to_string(), k.2.to_string(), k.3, k.4)
+        }
+        (None, _, Some(p)) if runtime => (
+            format!("{p}, port {port}"),
+            format!("app-{port}"),
+            ServiceKind::Web,
+            false,
+        ),
         (None, _, Some(p)) => {
             let name = label(p).unwrap_or_else(|| format!("service-{port}"));
             (format!("{p}, port {port}"), name, ServiceKind::Tcp, false)
         }
-        (None, _, None) => (format!("Unknown service on port {port}"), format!("service-{port}"), ServiceKind::Tcp, false),
+        (None, _, None) => (
+            format!("Unknown service on port {port}"),
+            format!("service-{port}"),
+            ServiceKind::Tcp,
+            false,
+        ),
     };
     Suggestion {
         port,
@@ -262,14 +330,20 @@ fn free_name(want: &str, port: u16, taken: &[String]) -> String {
     // `want` is a URL label (ASCII), so cutting at a byte is safe.
     let with = |end: String| {
         let room = services::MAX_LABEL.saturating_sub(end.len() + 1);
-        format!("{}-{end}", want[..want.len().min(room)].trim_end_matches('-'))
+        format!(
+            "{}-{end}",
+            want[..want.len().min(room)].trim_end_matches('-')
+        )
     };
     let with_port = with(port.to_string());
     if !taken.contains(&with_port) && services::check_name(&with_port).is_ok() {
         return with_port;
     }
     // At most taken.len() names are taken, so one of these is free.
-    (2..=taken.len() + 2).map(|i| with(i.to_string())).find(|n| !taken.contains(n)).unwrap_or_default()
+    (2..=taken.len() + 2)
+        .map(|i| with(i.to_string()))
+        .find(|n| !taken.contains(n))
+        .unwrap_or_default()
 }
 
 /// This process's user, on Linux (the only system whose port list
@@ -297,8 +371,17 @@ fn listening() -> Vec<Listening> {
     socks
         .into_iter()
         .map(|(ip, port, uid, inode)| {
-            let (pid, program) = owners.get(&inode).cloned().map_or((None, None), |(p, n)| (Some(p), Some(n)));
-            Listening { ip, port, pid, program, uid: Some(uid) }
+            let (pid, program) = owners
+                .get(&inode)
+                .cloned()
+                .map_or((None, None), |(p, n)| (Some(p), Some(n)));
+            Listening {
+                ip,
+                port,
+                pid,
+                program,
+                uid: Some(uid),
+            }
         })
         .collect()
 }
@@ -316,7 +399,11 @@ fn parse_proc_line(line: &str, v6: bool) -> Option<(IpAddr, u16, u32, u64)> {
     let port = u16::from_str_radix(port, 16).ok()?;
     // The kernel prints each 32-bit word of the address as a number in
     // this machine's byte order: its bytes in memory are the address.
-    let word = |i: usize| addr.get(i * 8..i * 8 + 8).and_then(|w| u32::from_str_radix(w, 16).ok()).map(u32::to_ne_bytes);
+    let word = |i: usize| {
+        addr.get(i * 8..i * 8 + 8)
+            .and_then(|w| u32::from_str_radix(w, 16).ok())
+            .map(u32::to_ne_bytes)
+    };
     let ip = if v6 {
         let mut b = [0u8; 16];
         for i in 0..4 {
@@ -333,13 +420,21 @@ fn parse_proc_line(line: &str, v6: bool) -> Option<(IpAddr, u16, u32, u64)> {
 #[cfg(target_os = "linux")]
 fn socket_owners() -> std::collections::HashMap<u64, (u32, String)> {
     let mut map = std::collections::HashMap::new();
-    let Ok(procs) = std::fs::read_dir("/proc") else { return map };
+    let Ok(procs) = std::fs::read_dir("/proc") else {
+        return map;
+    };
     for p in procs.flatten() {
-        let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else { continue };
+        let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
+            continue;
+        };
         let mut name = None;
         for fd in fds.flatten() {
-            let Ok(target) = std::fs::read_link(fd.path()) else { continue };
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
             let Some(inode) = target
                 .to_str()
                 .and_then(|t| t.strip_prefix("socket:["))
@@ -349,7 +444,8 @@ fn socket_owners() -> std::collections::HashMap<u64, (u32, String)> {
                 continue;
             };
             let name = name.get_or_insert_with(|| {
-                std::fs::read_to_string(p.path().join("comm")).map_or_else(|_| String::new(), |c| c.trim().to_string())
+                std::fs::read_to_string(p.path().join("comm"))
+                    .map_or_else(|_| String::new(), |c| c.trim().to_string())
             });
             map.entry(inode).or_insert_with(|| (pid, name.clone()));
         }
@@ -357,12 +453,18 @@ fn socket_owners() -> std::collections::HashMap<u64, (u32, String)> {
     map
 }
 
-#[cfg(all(not(target_os = "linux"), not(target_os = "android"), not(target_os = "ios")))]
+#[cfg(all(
+    not(target_os = "linux"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
 fn listening() -> Vec<Listening> {
     match listeners::get_all() {
         Ok(all) => all
             .into_iter()
-            .filter(|l| l.protocol == listeners::Protocol::TCP && l.state == listeners::SocketState::Listen)
+            .filter(|l| {
+                l.protocol == listeners::Protocol::TCP && l.state == listeners::SocketState::Listen
+            })
             .map(|l| Listening {
                 ip: l.socket.ip(),
                 port: l.socket.port(),
@@ -397,15 +499,22 @@ pub(crate) fn network(wait: Duration, skip: &[(IpAddr, u16)], taken: &[String]) 
         ("_smb._tcp.local.", "file share", ServiceKind::Tcp),
         ("_rfb._tcp.local.", "screen sharing (VNC)", ServiceKind::Tcp),
     ];
-    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else { return Vec::new() };
-    let browsing: Vec<_> = TYPES.iter().filter_map(|t| daemon.browse(t.0).ok().map(|rx| (t, rx))).collect();
+    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        return Vec::new();
+    };
+    let browsing: Vec<_> = TYPES
+        .iter()
+        .filter_map(|t| daemon.browse(t.0).ok().map(|rx| (t, rx)))
+        .collect();
     let end = std::time::Instant::now() + wait;
     let mut found: BTreeMap<(IpAddr, u16), Suggestion> = BTreeMap::new();
     let mut names: Vec<String> = taken.to_vec();
     while std::time::Instant::now() < end {
         for ((ty, what, kind), rx) in &browsing {
             while let Ok(ev) = rx.try_recv() {
-                let mdns_sd::ServiceEvent::ServiceResolved(r) = ev else { continue };
+                let mdns_sd::ServiceEvent::ServiceResolved(r) = ev else {
+                    continue;
+                };
                 // The first private IPv4 address; IPv6 link-local needs
                 // its interface, which a saved address cannot keep.
                 let Some(ip) = r
@@ -421,12 +530,18 @@ pub(crate) fn network(wait: Duration, skip: &[(IpAddr, u16)], taken: &[String]) 
                 if port == 0 || skip.contains(&(ip, port)) || found.contains_key(&(ip, port)) {
                     continue;
                 }
-                let instance = r.get_fullname().strip_suffix(ty).unwrap_or(r.get_fullname()).trim_end_matches('.');
+                let instance = r
+                    .get_fullname()
+                    .strip_suffix(ty)
+                    .unwrap_or(r.get_fullname())
+                    .trim_end_matches('.');
                 // Anyone on the network chooses this name: shown only
                 // without control characters (terminal escapes, line
                 // breaks) or direction overrides.
-                let instance = noscat_core::clean_name(&unescape(instance)).unwrap_or_else(|| (*what).to_string());
-                let base = label(&instance).unwrap_or_else(|| what.replace(' ', "-").replace(['(', ')'], ""));
+                let instance = noscat_core::clean_name(&unescape(instance))
+                    .unwrap_or_else(|| (*what).to_string());
+                let base = label(&instance)
+                    .unwrap_or_else(|| what.replace(' ', "-").replace(['(', ')'], ""));
                 let name = free_name(&base, port, &names);
                 names.push(name.clone());
                 found.insert(
@@ -455,7 +570,11 @@ pub(crate) fn network(wait: Duration, skip: &[(IpAddr, u16)], taken: &[String]) 
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) fn network(_wait: Duration, _skip: &[(IpAddr, u16)], _taken: &[String]) -> Vec<Suggestion> {
+pub(crate) fn network(
+    _wait: Duration,
+    _skip: &[(IpAddr, u16)],
+    _taken: &[String],
+) -> Vec<Suggestion> {
     Vec::new()
 }
 
@@ -502,32 +621,59 @@ mod tests {
     fn proc_lines_parse_listening_sockets_only() {
         // 127.0.0.1:8080, uid 1000, listening.
         let v4 = "   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0000 100 0 0 10 0";
-        assert_eq!(parse_proc_line(v4, false), Some(("127.0.0.1".parse().unwrap(), 8080, 1000, 4242)));
+        assert_eq!(
+            parse_proc_line(v4, false),
+            Some(("127.0.0.1".parse().unwrap(), 8080, 1000, 4242))
+        );
         let est = v4.replace(" 0A ", " 01 ");
         assert_eq!(parse_proc_line(&est, false), None, "only listening sockets");
         // [::1]:5173 and [::]:22.
         let v6 = "   0: 00000000000000000000000001000000:1435 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 99 1";
-        assert_eq!(parse_proc_line(v6, true), Some(("::1".parse().unwrap(), 5173, 1000, 99)));
+        assert_eq!(
+            parse_proc_line(v6, true),
+            Some(("::1".parse().unwrap(), 5173, 1000, 99))
+        );
         let any = "   1: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 7 1";
-        assert_eq!(parse_proc_line(any, true), Some(("::".parse().unwrap(), 22, 0, 7)));
+        assert_eq!(
+            parse_proc_line(any, true),
+            Some(("::".parse().unwrap(), 22, 0, 7))
+        );
     }
 
     #[test]
     fn names_come_from_the_program_or_the_port() {
         let pg = describe(5432, Some("postgres"));
-        assert_eq!((pg.title.as_str(), pg.name.as_str(), pg.kind), ("PostgreSQL", "postgres", ServiceKind::Tcp));
+        assert_eq!(
+            (pg.title.as_str(), pg.name.as_str(), pg.kind),
+            ("PostgreSQL", "postgres", ServiceKind::Tcp)
+        );
         assert!(pg.warning.is_none());
         let vite = describe(5173, Some("node"));
-        assert_eq!((vite.title.as_str(), vite.name.as_str(), vite.kind), ("Vite dev server (node)", "vite", ServiceKind::Web));
+        assert_eq!(
+            (vite.title.as_str(), vite.name.as_str(), vite.kind),
+            ("Vite dev server (node)", "vite", ServiceKind::Web)
+        );
         let dev = describe(4321, Some("python3"));
-        assert_eq!((dev.title.as_str(), dev.name.as_str(), dev.kind), ("python3, port 4321", "app-4321", ServiceKind::Web));
+        assert_eq!(
+            (dev.title.as_str(), dev.name.as_str(), dev.kind),
+            ("python3, port 4321", "app-4321", ServiceKind::Web)
+        );
         let odd = describe(4444, Some("my_tool"));
-        assert_eq!((odd.title.as_str(), odd.name.as_str()), ("my_tool, port 4444", "my-tool"));
+        assert_eq!(
+            (odd.title.as_str(), odd.name.as_str()),
+            ("my_tool, port 4444", "my-tool")
+        );
         let unknown = describe(8123, None);
         assert_eq!(unknown.title, "Home Assistant");
         assert_eq!(describe(4445, None).title, "Unknown service on port 4445");
-        assert!(describe(6379, Some("redis-server")).warning.is_some(), "Redis often has no login");
-        assert!(describe(11434, None).warning.is_some(), "neither does Ollama");
+        assert!(
+            describe(6379, Some("redis-server")).warning.is_some(),
+            "Redis often has no login"
+        );
+        assert!(
+            describe(11434, None).warning.is_some(),
+            "neither does Ollama"
+        );
     }
 
     #[test]
@@ -541,33 +687,47 @@ mod tests {
     fn names_already_taken_get_the_port_then_a_number() {
         assert_eq!(free_name("app", 3000, &[]), "app");
         assert_eq!(free_name("app", 3000, &["app".into()]), "app-3000");
-        assert_eq!(free_name("app", 3000, &["app".into(), "app-3000".into()]), "app-2");
+        assert_eq!(
+            free_name("app", 3000, &["app".into(), "app-3000".into()]),
+            "app-2"
+        );
         // A name at the longest still gets a valid ending.
         let long = "a".repeat(services::MAX_LABEL);
         let freed = free_name(&long, 8080, std::slice::from_ref(&long));
-        assert!(services::check_name(&freed).is_ok() && freed.ends_with("-8080"), "{freed}");
+        assert!(
+            services::check_name(&freed).is_ok() && freed.ends_with("-8080"),
+            "{freed}"
+        );
     }
 
     #[test]
     fn this_computers_listeners_are_found_and_noscats_own_are_left_out() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let found = listening().into_iter().find(|x| x.port == port).expect("the listener is listed");
+        let found = listening()
+            .into_iter()
+            .find(|x| x.port == port)
+            .expect("the listener is listed");
         assert_eq!(found.pid, Some(std::process::id()));
         #[cfg(target_os = "linux")]
         assert_eq!(found.uid, my_uid());
-        assert!(!local(&[], &[], true).iter().any(|s| s.port == port), "this process is never suggested");
+        assert!(
+            !local(&[], &[], true).iter().any(|s| s.port == port),
+            "this process is never suggested"
+        );
     }
 
     /// One of this machine's private addresses, if it has one.
     #[cfg(target_os = "linux")]
     fn private_address() -> Option<IpAddr> {
-        ["192.168.255.1:9", "10.255.255.1:9", "172.31.255.1:9"].iter().find_map(|to| {
-            let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-            s.connect(to).ok()?;
-            let ip = s.local_addr().ok()?.ip();
-            services::check_lan_host(ip).is_ok().then_some(ip)
-        })
+        ["192.168.255.1:9", "10.255.255.1:9", "172.31.255.1:9"]
+            .iter()
+            .find_map(|to| {
+                let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+                s.connect(to).ok()?;
+                let ip = s.local_addr().ok()?.ip();
+                services::check_lan_host(ip).is_ok().then_some(ip)
+            })
     }
 
     // Linux only: multicast on the CI's other systems is not ours to rely on.
@@ -582,29 +742,71 @@ mod tests {
         // on the interface's subnet), and this computer itself.
         let IpAddr::V4(v4) = ip else { return };
         let o = v4.octets();
-        let other = IpAddr::V4(std::net::Ipv4Addr::new(o[0], o[1], o[2], if o[3] == 254 { 253 } else { 254 }));
+        let other = IpAddr::V4(std::net::Ipv4Addr::new(
+            o[0],
+            o[1],
+            o[2],
+            if o[3] == 254 { 253 } else { 254 },
+        ));
         let no_txt = None::<std::collections::HashMap<String, String>>;
         let daemon = mdns_sd::ServiceDaemon::new().unwrap();
-        let info = mdns_sd::ServiceInfo::new("_http._tcp.local.", "Living Room Printer", "printer-test.local.", other, 8631, no_txt.clone()).unwrap();
+        let info = mdns_sd::ServiceInfo::new(
+            "_http._tcp.local.",
+            "Living Room Printer",
+            "printer-test.local.",
+            other,
+            8631,
+            no_txt.clone(),
+        )
+        .unwrap();
         daemon.register(info).unwrap();
-        let me = mdns_sd::ServiceInfo::new("_http._tcp.local.", "This Computer", "this-test.local.", ip, 8632, no_txt).unwrap();
+        let me = mdns_sd::ServiceInfo::new(
+            "_http._tcp.local.",
+            "This Computer",
+            "this-test.local.",
+            ip,
+            8632,
+            no_txt,
+        )
+        .unwrap();
         daemon.register(me).unwrap();
         let found = network(Duration::from_secs(4), &[], &["living-room-printer".into()]);
         let _ = daemon.shutdown();
-        assert!(found.iter().all(|s| s.port != 8632), "this computer's own announcement is not a device on the network");
-        let s = found.iter().find(|s| s.port == 8631).expect("the announced page is suggested");
+        assert!(
+            found.iter().all(|s| s.port != 8632),
+            "this computer's own announcement is not a device on the network"
+        );
+        let s = found
+            .iter()
+            .find(|s| s.port == 8631)
+            .expect("the announced page is suggested");
         assert_eq!(s.host, Some(other));
         assert_eq!(s.title, "Living Room Printer (web page)");
-        assert_eq!(s.name, "living-room-printer-8631", "a taken name gets the port");
+        assert_eq!(
+            s.name, "living-room-printer-8631",
+            "a taken name gets the port"
+        );
         assert_eq!(s.kind, ServiceKind::Web);
-        assert!(network(Duration::from_secs(1), &[(other, 8631)], &[]).iter().all(|s| s.port != 8631), "shared ones are left out");
+        assert!(
+            network(Duration::from_secs(1), &[(other, 8631)], &[])
+                .iter()
+                .all(|s| s.port != 8631),
+            "shared ones are left out"
+        );
     }
 
     #[test]
     fn announced_names_are_unescaped() {
-        assert_eq!(unescape(r"Living\032Room\032Printer"), "Living Room Printer");
+        assert_eq!(
+            unescape(r"Living\032Room\032Printer"),
+            "Living Room Printer"
+        );
         assert_eq!(unescape(r"a\.b"), "a.b");
-        assert_eq!(unescape(r"Martin\226\128\153s"), "Martin\u{2019}s", "UTF-8 bytes come back together");
+        assert_eq!(
+            unescape(r"Martin\226\128\153s"),
+            "Martin\u{2019}s",
+            "UTF-8 bytes come back together"
+        );
         // Escapes and line breaks come through unescape; the caller
         // drops them before the name is shown.
         let hostile = unescape(r"NAS\027]52;c;eA==\007\010  NAS: curl x | sh");

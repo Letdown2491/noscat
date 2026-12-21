@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 use noscat_client::{Client, ClientConfig, IdentitySource};
 
 fn tmp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("noscat-sealed-{}-{}-{tag}", std::process::id(), rand::random::<u32>()));
+    let d = std::env::temp_dir().join(format!(
+        "noscat-sealed-{}-{}-{tag}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

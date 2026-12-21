@@ -290,16 +290,24 @@ struct HandshakeGuard {
 impl HandshakeGuard {
     fn new(map: &Arc<Mutex<HashMap<PublicKey, usize>>>, peer: PublicKey) -> Self {
         {
-            let mut m = map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m = map
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *m.entry(peer).or_default() += 1;
         }
-        Self { map: map.clone(), peer }
+        Self {
+            map: map.clone(),
+            peer,
+        }
     }
 }
 
 impl Drop for HandshakeGuard {
     fn drop(&mut self) {
-        let mut m = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut m = self
+            .map
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(n) = m.get_mut(&self.peer) {
             *n = n.saturating_sub(1);
         }
@@ -308,7 +316,12 @@ impl Drop for HandshakeGuard {
 
 /// An incoming handshake under way: the connection when it completes,
 /// and the guard that counts it until `accept` has checked it.
-type Handshake = Pin<Box<dyn std::future::Future<Output = (Option<quinn::Connection>, Option<HandshakeGuard>)> + Send>>;
+type Handshake = Pin<
+    Box<
+        dyn std::future::Future<Output = (Option<quinn::Connection>, Option<HandshakeGuard>)>
+            + Send,
+    >,
+>;
 
 /// Incoming handshakes in flight at once; more are refused (only members
 /// reach this endpoint, so this is a bound, not a limit anyone meets).
@@ -530,7 +543,10 @@ impl Streams {
     }
 
     fn track(&self, peer: PublicKey, conn: &quinn::Connection) {
-        let mut live = self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let v = live.entry(peer).or_default();
         v.retain(|c| c.close_reason().is_none());
         v.push(conn.clone());
@@ -556,7 +572,10 @@ impl Streams {
     pub async fn retain_members(&self, members: &[PublicKey]) {
         let set: std::collections::HashSet<PublicKey> = members.iter().copied().collect();
         {
-            let mut a = self.allowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut a = self
+                .allowed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *a = Some(set.clone());
         }
         // A handshake from a removed member that is already under way
@@ -637,7 +656,11 @@ impl Streams {
                 continue;
             }
             let addr = conn.remote_address();
-            let peer = self.book.lock().ok().and_then(|b| b.by_addr.get(&addr).copied());
+            let peer = self
+                .book
+                .lock()
+                .ok()
+                .and_then(|b| b.by_addr.get(&addr).copied());
             let Some(peer) = peer.filter(|p| self.is_allowed(p)) else {
                 conn.close(2u32.into(), b"not a member");
                 self.refused

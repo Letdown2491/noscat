@@ -45,7 +45,9 @@ impl Group {
     /// The inverse of [`Group::name`].
     #[must_use]
     pub fn parse(s: &str) -> Option<Group> {
-        Group::ALL.into_iter().find(|g| g.name().eq_ignore_ascii_case(s.trim()))
+        Group::ALL
+            .into_iter()
+            .find(|g| g.name().eq_ignore_ascii_case(s.trim()))
     }
 
     /// Today's behavior for the first two groups; Control asks.
@@ -110,7 +112,9 @@ impl ServiceRule {
     /// Chosen devices, from public keys.
     #[must_use]
     pub fn chosen<'a>(devices: impl IntoIterator<Item = &'a PublicKey>) -> Self {
-        ServiceRule::Chosen { devices: devices.into_iter().map(PublicKey::to_hex).collect() }
+        ServiceRule::Chosen {
+            devices: devices.into_iter().map(PublicKey::to_hex).collect(),
+        }
     }
 
     /// Whether the rule lets `device` in.
@@ -127,7 +131,10 @@ impl ServiceRule {
     #[must_use]
     pub fn devices(&self) -> Vec<PublicKey> {
         match self {
-            ServiceRule::Chosen { devices } => devices.iter().filter_map(|k| PublicKey::from_hex(k).ok()).collect(),
+            ServiceRule::Chosen { devices } => devices
+                .iter()
+                .filter_map(|k| PublicKey::from_hex(k).ok())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -173,19 +180,30 @@ impl Access {
     pub fn load(dir: &Path) -> Result<Self, AccessError> {
         let path = dir.join(FILE);
         let settings = crate::fsutil::read_json(&path)?.unwrap_or_default();
-        Ok(Self { path: Some(path), settings })
+        Ok(Self {
+            path: Some(path),
+            settings,
+        })
     }
 
     /// Rules kept in memory only (tests, a client without a directory).
     #[must_use]
     pub fn in_memory() -> Self {
-        Self { path: None, settings: Settings::default() }
+        Self {
+            path: None,
+            settings: Settings::default(),
+        }
     }
 
     /// The rule for every member without one of its own.
     #[must_use]
     pub fn default_rule(&self, group: Group) -> Rule {
-        self.settings.defaults.0.get(&group).copied().unwrap_or_else(|| group.default_rule())
+        self.settings
+            .defaults
+            .0
+            .get(&group)
+            .copied()
+            .unwrap_or_else(|| group.default_rule())
     }
 
     /// The rule that applies to `device` for `group`: deny while it is
@@ -195,7 +213,8 @@ impl Access {
         if self.is_blocked(device) {
             return Rule::Deny;
         }
-        self.own_rule(device, group).unwrap_or_else(|| self.default_rule(group))
+        self.own_rule(device, group)
+            .unwrap_or_else(|| self.default_rule(group))
     }
 
     /// Whether `device` is blocked.
@@ -207,7 +226,11 @@ impl Access {
     /// The blocked members.
     #[must_use]
     pub fn blocked(&self) -> Vec<PublicKey> {
-        self.settings.blocked.iter().filter_map(|k| PublicKey::from_hex(k).ok()).collect()
+        self.settings
+            .blocked
+            .iter()
+            .filter_map(|k| PublicKey::from_hex(k).ok())
+            .collect()
     }
 
     /// Block or unblock `device` and save. Its rules are kept either way.
@@ -224,7 +247,11 @@ impl Access {
     /// The rule of the service called `name` (everyone when it has none).
     #[must_use]
     pub fn service_rule(&self, name: &str) -> ServiceRule {
-        self.settings.services.get(name).cloned().unwrap_or_default()
+        self.settings
+            .services
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Set the rule of the service called `name` and save. Everyone is
@@ -266,18 +293,30 @@ impl Access {
     /// `device`'s own rule for `group`, if it has one.
     #[must_use]
     pub fn own_rule(&self, device: &PublicKey, group: Group) -> Option<Rule> {
-        self.settings.devices.get(&device.to_hex()).and_then(|r| r.0.get(&group).copied())
+        self.settings
+            .devices
+            .get(&device.to_hex())
+            .and_then(|r| r.0.get(&group).copied())
     }
 
     /// Members with a rule of their own.
     #[must_use]
     pub fn devices(&self) -> Vec<PublicKey> {
-        self.settings.devices.keys().filter_map(|k| PublicKey::from_hex(k).ok()).collect()
+        self.settings
+            .devices
+            .keys()
+            .filter_map(|k| PublicKey::from_hex(k).ok())
+            .collect()
     }
 
     /// Set `device`'s rule for `group` (`None` device: the default for
     /// everyone; `None` rule: back to the default) and save.
-    pub fn set(&mut self, device: Option<&PublicKey>, group: Group, rule: Option<Rule>) -> Result<(), AccessError> {
+    pub fn set(
+        &mut self,
+        device: Option<&PublicKey>,
+        group: Group,
+        rule: Option<Rule>,
+    ) -> Result<(), AccessError> {
         if rule == Some(Rule::Ask) && group != Group::Control {
             return Err(AccessError::AskOutsideControl);
         }
@@ -388,10 +427,16 @@ mod tests {
         a.set(Some(&d), Group::Send, Some(Rule::Allow)).unwrap();
         assert_eq!(a.rule(&d, Group::Send), Rule::Allow);
         assert_eq!(a.rule(&e, Group::Send), Rule::Deny);
-        assert!(matches!(a.set(Some(&d), Group::Services, Some(Rule::Ask)), Err(AccessError::AskOutsideControl)));
+        assert!(matches!(
+            a.set(Some(&d), Group::Services, Some(Rule::Ask)),
+            Err(AccessError::AskOutsideControl)
+        ));
         a.set(Some(&d), Group::Send, None).unwrap();
         assert_eq!(a.rule(&d, Group::Send), Rule::Deny);
-        assert!(a.devices().is_empty(), "a member with no rules left is dropped");
+        assert!(
+            a.devices().is_empty(),
+            "a member with no rules left is dropped"
+        );
     }
 
     #[test]
@@ -399,19 +444,34 @@ mod tests {
         let mut a = Access::in_memory();
         let (stays, gone, blocked, unknown) = (pk(), pk(), pk(), pk());
         a.set(None, Group::Control, Some(Rule::Allow)).unwrap();
-        a.set(Some(&stays), Group::Control, Some(Rule::Allow)).unwrap();
-        a.set(Some(&gone), Group::Control, Some(Rule::Allow)).unwrap();
+        a.set(Some(&stays), Group::Control, Some(Rule::Allow))
+            .unwrap();
+        a.set(Some(&gone), Group::Control, Some(Rule::Allow))
+            .unwrap();
         a.set(Some(&gone), Group::Send, Some(Rule::Deny)).unwrap();
-        a.set(Some(&blocked), Group::Control, Some(Rule::Ask)).unwrap();
-        a.set(Some(&blocked), Group::Services, Some(Rule::Allow)).unwrap();
+        a.set(Some(&blocked), Group::Control, Some(Rule::Ask))
+            .unwrap();
+        a.set(Some(&blocked), Group::Services, Some(Rule::Allow))
+            .unwrap();
         let dropped = a.forget_allows(&[gone, blocked, unknown]).unwrap();
         assert_eq!(dropped, vec![gone, blocked]);
-        assert_eq!(a.own_rule(&stays, Group::Control), Some(Rule::Allow), "a member keeps its rules");
+        assert_eq!(
+            a.own_rule(&stays, Group::Control),
+            Some(Rule::Allow),
+            "a member keeps its rules"
+        );
         assert_eq!(a.own_rule(&gone, Group::Control), None, "an allow goes");
         assert_eq!(a.rule(&gone, Group::Send), Rule::Deny, "a block stays");
         assert_eq!(a.own_rule(&blocked, Group::Services), None);
-        assert_eq!(a.rule(&blocked, Group::Control), Rule::Ask, "an ask stays, though the default allows");
-        assert!(a.forget_allows(&[gone, blocked]).unwrap().is_empty(), "nothing left to drop");
+        assert_eq!(
+            a.rule(&blocked, Group::Control),
+            Rule::Ask,
+            "an ask stays, though the default allows"
+        );
+        assert!(
+            a.forget_allows(&[gone, blocked]).unwrap().is_empty(),
+            "nothing left to drop"
+        );
     }
 
     #[test]
@@ -425,37 +485,67 @@ mod tests {
             assert_eq!(a.rule(&d, g), Rule::Deny, "{g:?}");
         }
         assert_eq!(a.service_access(&d, None), Rule::Deny);
-        assert_eq!(a.own_rule(&d, Group::Control), Some(Rule::Allow), "its rules stay");
+        assert_eq!(
+            a.own_rule(&d, Group::Control),
+            Some(Rule::Allow),
+            "its rules stay"
+        );
         assert_eq!(a.blocked(), vec![d]);
         a.set_blocked(&d, false).unwrap();
-        assert_eq!(a.rule(&d, Group::Control), Rule::Allow, "unblocking restores them");
+        assert_eq!(
+            a.rule(&d, Group::Control),
+            Rule::Allow,
+            "unblocking restores them"
+        );
     }
 
     #[test]
     fn a_service_needs_the_services_group_and_its_own_rule() {
         let mut a = Access::in_memory();
         let (chosen, other, kept_out) = (pk(), pk(), pk());
-        assert_eq!(a.service_access(&other, Some("grafana")), Rule::Allow, "no rule of its own is everyone");
-        a.set_service_rule("grafana", ServiceRule::chosen([&chosen, &kept_out])).unwrap();
+        assert_eq!(
+            a.service_access(&other, Some("grafana")),
+            Rule::Allow,
+            "no rule of its own is everyone"
+        );
+        a.set_service_rule("grafana", ServiceRule::chosen([&chosen, &kept_out]))
+            .unwrap();
         a.set_service_rule("db", ServiceRule::Nobody).unwrap();
-        a.set(Some(&kept_out), Group::Services, Some(Rule::Deny)).unwrap();
+        a.set(Some(&kept_out), Group::Services, Some(Rule::Deny))
+            .unwrap();
         assert_eq!(a.service_access(&chosen, Some("grafana")), Rule::Allow);
         assert_eq!(a.service_access(&other, Some("grafana")), Rule::Deny);
-        assert_eq!(a.service_access(&kept_out, Some("grafana")), Rule::Deny, "the services group comes first");
+        assert_eq!(
+            a.service_access(&kept_out, Some("grafana")),
+            Rule::Deny,
+            "the services group comes first"
+        );
         assert_eq!(a.service_access(&chosen, Some("db")), Rule::Deny);
-        assert_eq!(a.service_access(&chosen, None), Rule::Allow, "a quick expose has no rule of its own");
+        assert_eq!(
+            a.service_access(&chosen, None),
+            Rule::Allow,
+            "a quick expose has no rule of its own"
+        );
         assert_eq!(a.service_access(&kept_out, None), Rule::Deny);
         a.forget_service("grafana").unwrap();
-        assert_eq!(a.service_rule("grafana"), ServiceRule::Everyone, "a reused name starts without the old rule");
+        assert_eq!(
+            a.service_rule("grafana"),
+            ServiceRule::Everyone,
+            "a reused name starts without the old rule"
+        );
         a.set_service_rule("db", ServiceRule::Everyone).unwrap();
-        assert!(a.settings.services.is_empty(), "everyone is stored as no rule");
+        assert!(
+            a.settings.services.is_empty(),
+            "everyone is stored as no rule"
+        );
     }
 
     #[test]
     fn a_departed_member_is_no_longer_chosen() {
         let mut a = Access::in_memory();
         let (stays, gone) = (pk(), pk());
-        a.set_service_rule("grafana", ServiceRule::chosen([&stays, &gone])).unwrap();
+        a.set_service_rule("grafana", ServiceRule::chosen([&stays, &gone]))
+            .unwrap();
         assert_eq!(a.forget_allows(&[gone]).unwrap(), vec![gone]);
         assert_eq!(a.service_rule("grafana").devices(), vec![stays]);
     }
@@ -465,7 +555,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("noscat-access-old-{}", rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
         let d = pk();
-        let old = format!(r#"{{"defaults":{{"services":"deny"}},"devices":{{"{}":{{"services":"allow"}}}}}}"#, d.to_hex());
+        let old = format!(
+            r#"{{"defaults":{{"services":"deny"}},"devices":{{"{}":{{"services":"allow"}}}}}}"#,
+            d.to_hex()
+        );
         std::fs::write(dir.join(FILE), old).unwrap();
         let a = Access::load(&dir).unwrap();
         assert_eq!(a.service_access(&d, Some("grafana")), Rule::Allow);

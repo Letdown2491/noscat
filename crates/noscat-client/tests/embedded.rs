@@ -25,17 +25,33 @@ struct Dev {
 }
 
 fn dev(tag: &str) -> Dev {
-    let dir = std::env::temp_dir().join(format!("noscat-embedded-{}-{}-{tag}", std::process::id(), rand::random::<u32>()));
+    let dir = std::env::temp_dir().join(format!(
+        "noscat-embedded-{}-{}-{tag}",
+        std::process::id(),
+        rand::random::<u32>()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
-    let addr = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    Dev { id: Identity::generate(), addr, dir }
+    let addr = std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    Dev {
+        id: Identity::generate(),
+        addr,
+        dir,
+    }
 }
 
 fn start(d: &Dev, all: &[&Dev]) -> (Client, Receiver<Event>) {
     start_on(d, all, Vec::new(), None)
 }
 
-fn start_on(d: &Dev, all: &[&Dev], relays: Vec<String>, reachable: Option<SocketAddr>) -> (Client, Receiver<Event>) {
+fn start_on(
+    d: &Dev,
+    all: &[&Dev],
+    relays: Vec<String>,
+    reachable: Option<SocketAddr>,
+) -> (Client, Receiver<Event>) {
     let mut c = Client::start(ClientConfig {
         identity: IdentitySource::Secret(d.id.secret_hex()),
         relays: Some(relays),
@@ -103,7 +119,12 @@ fn a_mesh_needs_no_relay_of_its_own() {
     join(&a, &b);
     chat(&a, &b, &eb, "hi b");
     chat(&b, &a, &ea, "hi a");
-    assert!(std::fs::read_dir(db.dir.join("relay")).unwrap().all(|f| private(&f.unwrap().path())), "others on this computer can read the relay");
+    assert!(
+        std::fs::read_dir(db.dir.join("relay"))
+            .unwrap()
+            .all(|f| private(&f.unwrap().path())),
+        "others on this computer can read the relay"
+    );
 
     // b misses that c joined, and learns it from a once it is back. Its
     // folder is free again at once.
@@ -128,7 +149,12 @@ fn a_device_being_added_gets_the_relay_and_nothing_else() {
     let (a, _ea) = start(&da, &[&dx]);
     let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     a.create_mesh("home").unwrap();
-    a.add_service(Service::local("web", web.local_addr().unwrap().port(), ServiceKind::Web)).unwrap();
+    a.add_service(Service::local(
+        "web",
+        web.local_addr().unwrap().port(),
+        ServiceKind::Web,
+    ))
+    .unwrap();
 
     let (dp, streams) = rt.block_on(async {
         let cfg = DataplaneConfig {
@@ -138,12 +164,22 @@ fn a_device_being_added_gets_the_relay_and_nothing_else() {
             lan_discovery: false,
         };
         let dp = Arc::new(Dataplane::start(&dx.id, cfg).await.unwrap());
-        dp.set_members(&[Member { device: da.id.public_key(), addresses: vec![da.addr], pending: false }]).await.unwrap();
+        dp.set_members(&[Member {
+            device: da.id.public_key(),
+            addresses: vec![da.addr],
+            pending: false,
+        }])
+        .await
+        .unwrap();
         let streams = Arc::new(Streams::start(dp.clone()).await.unwrap());
         (dp, streams)
     });
     let a_key = da.id.public_key();
-    assert!(rt.block_on(streams.connect(a_key, Duration::from_secs(3))).is_err(), "a stranger got in");
+    assert!(
+        rt.block_on(streams.connect(a_key, Duration::from_secs(3)))
+            .is_err(),
+        "a stranger got in"
+    );
 
     std::thread::scope(|s| {
         // Waits a minute for a key package that never comes.
@@ -155,10 +191,26 @@ fn a_device_being_added_gets_the_relay_and_nothing_else() {
                 }
             };
             apps::open_relay(&c).await.expect("the relay");
-            assert!(matches!(apps::send_text(&c, TextKind::Chat, "hi").await, Err(AppError::NotPermitted)), "chat");
+            assert!(
+                matches!(
+                    apps::send_text(&c, TextKind::Chat, "hi").await,
+                    Err(AppError::NotPermitted)
+                ),
+                "chat"
+            );
             assert!(apps::open_service(&c, "web").await.is_err(), "a service");
-            assert!(apps::open_forward(&c, web.local_addr().unwrap().port()).await.is_err(), "a port");
-            assert!(apps::open_terminal(&c, 80, 24, "xterm", || {}).await.is_err(), "a terminal");
+            assert!(
+                apps::open_forward(&c, web.local_addr().unwrap().port())
+                    .await
+                    .is_err(),
+                "a port"
+            );
+            assert!(
+                apps::open_terminal(&c, 80, 24, "xterm", || {})
+                    .await
+                    .is_err(),
+                "a terminal"
+            );
         });
     });
     drop(dp);
@@ -180,19 +232,30 @@ fn a_mesh_on_relays_switches_once_every_device_can() {
     a.create_mesh_on_relays("home").unwrap();
     join(&a, &b);
     join(&a, &c);
-    until("everyone to say they run a relay", || a.relay_status().waiting_for.is_empty());
+    until("everyone to say they run a relay", || {
+        a.relay_status().waiting_for.is_empty()
+    });
     let s = a.relay_status();
     assert!(!s.built_in && !s.reached, "no device is reachable: {s:?}");
     std::thread::sleep(Duration::from_secs(8));
-    assert!(!a.relay_status().built_in, "switched without a reachable device");
+    assert!(
+        !a.relay_status().built_in,
+        "switched without a reachable device"
+    );
     chat(&b, &c, &ec, "still on the relay");
 
     // c is off while a becomes reachable and the mesh switches.
     drop((c, ec));
     drop((a, ea));
     let (a, ea) = start_on(&da, &all, on.clone(), Some(da.addr));
-    until("the switch", || a.relay_status().built_in && b.relay_status().built_in);
-    assert!(a.members().iter().any(|m| m.this_device && m.reachable && m.reached));
+    until("the switch", || {
+        a.relay_status().built_in && b.relay_status().built_in
+    });
+    assert!(
+        a.members()
+            .iter()
+            .any(|m| m.this_device && m.reachable && m.reached)
+    );
     assert_eq!(a.relay_status().outside, on, "kept as the last resort");
     let (c, ec) = start_on(&dc, &all, on, None);
     until("c to learn of the switch", || c.relay_status().built_in);
@@ -204,7 +267,9 @@ fn a_mesh_on_relays_switches_once_every_device_can() {
     until("a to see the removal", || a.members().len() == 2);
     // Turned off, the last resort is gone for everyone.
     a.set_mesh_relays(&[]).unwrap();
-    until("b to forget the old relay", || b.relay_status().outside.is_empty());
+    until("b to forget the old relay", || {
+        b.relay_status().outside.is_empty()
+    });
     drop(ea);
 }
 
@@ -218,15 +283,24 @@ fn a_scan_shows_up_as_a_join_request() {
     a.create_mesh("home").unwrap();
     std::thread::scope(|s| {
         let joining = s.spawn(|| b.join(&a.pairing_uri(), T));
-        until("b's request", || a.join_requests().iter().any(|r| r.npub == b.npub()));
+        until("b's request", || {
+            a.join_requests().iter().any(|r| r.npub == b.npub())
+        });
         assert_eq!(a.members().len(), 1, "asking let it in");
         let request = a.join_requests().remove(0);
-        assert_eq!(request.code, noscat_client::pairing_code(b.npub(), &a.pairing_uri()).unwrap());
+        assert_eq!(
+            request.code,
+            noscat_client::pairing_code(b.npub(), &a.pairing_uri()).unwrap()
+        );
         let t = Instant::now();
         a.invite(b.npub()).unwrap();
         joining.join().unwrap().unwrap();
         println!("approved in {:?}", t.elapsed());
-        assert!(t.elapsed() < Duration::from_secs(20), "approval took {:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_secs(20),
+            "approval took {:?}",
+            t.elapsed()
+        );
     });
     assert!(a.join_requests().is_empty(), "a member still asks");
 
@@ -258,8 +332,16 @@ fn a_restart_after_joining_finds_the_others_at_once() {
     drop((b, eb));
     let t = Instant::now();
     let (b, _eb) = start(&db, &[]);
-    until("b to find a again", || b.members().iter().any(|m| m.npub == a.npub() && m.connected));
-    assert!(t.elapsed() < Duration::from_secs(15), "found after {:?}", t.elapsed());
+    until("b to find a again", || {
+        b.members()
+            .iter()
+            .any(|m| m.npub == a.npub() && m.connected)
+    });
+    assert!(
+        t.elapsed() < Duration::from_secs(15),
+        "found after {:?}",
+        t.elapsed()
+    );
 }
 
 /// c scans a's code but only b is within its reach: a, whose user looks at
@@ -273,18 +355,34 @@ fn the_device_whose_code_was_scanned_gets_the_request() {
     join(&a, &b);
     chat(&a, &b, &eb, "hi b");
     let _ = a.open_pairing();
-    let code = noscat_client::pairing_uri(a.npub(), &[format!("ws://{}.noscat", a.npub()), format!("ws://{}.noscat#{}", b.npub(), db.addr)]);
+    let code = noscat_client::pairing_uri(
+        a.npub(),
+        &[
+            format!("ws://{}.noscat", a.npub()),
+            format!("ws://{}.noscat#{}", b.npub(), db.addr),
+        ],
+    );
     let (c, _ec) = start(&dc, &[]);
     std::thread::scope(|s| {
         let joining = s.spawn(|| c.join(&code, 2 * T));
-        until("c's request at a", || a.join_requests().iter().any(|r| r.npub == c.npub()));
+        until("c's request at a", || {
+            a.join_requests().iter().any(|r| r.npub == c.npub())
+        });
         let expected = noscat_client::pairing_code(c.npub(), &code).unwrap();
         assert_eq!(a.join_requests().remove(0).code, expected);
-        assert_eq!(b.join_requests().first().map(|r| r.code.clone()), Some(expected), "b compares with the same code");
+        assert_eq!(
+            b.join_requests().first().map(|r| r.code.clone()),
+            Some(expected),
+            "b compares with the same code"
+        );
         a.invite(c.npub()).unwrap();
         joining.join().unwrap().unwrap();
     });
-    let asked = |e: &Receiver<Event>| e.try_iter().filter(|e| matches!(e, Event::JoinRequest { .. })).count();
+    let asked = |e: &Receiver<Event>| {
+        e.try_iter()
+            .filter(|e| matches!(e, Event::JoinRequest { .. }))
+            .count()
+    };
     assert_eq!((asked(&ea), asked(&eb)), (1, 0), "prompts at a and at b");
 }
 
@@ -315,8 +413,14 @@ fn a_device_whose_addition_lost_gets_in() {
     join(&a, &d);
     let (b, _eb) = start(&db, &all);
     let (c, _ec) = start(&dc, &all);
-    until("all to follow b", || [&a, &b, &c, &d].iter().all(|x| x.mesh_stun() == ["203.0.113.1:6"]));
-    until("all to list four", || [&a, &b, &c, &d].iter().all(|x| x.members().len() == 4));
+    until("all to follow b", || {
+        [&a, &b, &c, &d]
+            .iter()
+            .all(|x| x.mesh_stun() == ["203.0.113.1:6"])
+    });
+    until("all to list four", || {
+        [&a, &b, &c, &d].iter().all(|x| x.members().len() == 4)
+    });
     chat(&b, &d, &ed, "hi d");
 }
 
@@ -336,7 +440,10 @@ fn leaving_right_after_a_start_and_without_the_others() {
 
     join(&a, &b);
     drop((a, ea));
-    assert!(b.leave(Duration::from_secs(1)).is_err(), "nobody heard of it");
+    assert!(
+        b.leave(Duration::from_secs(1)).is_err(),
+        "nobody heard of it"
+    );
     assert!(b.in_mesh());
     b.forget_mesh().unwrap();
     assert!(!b.in_mesh());

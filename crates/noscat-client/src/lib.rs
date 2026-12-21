@@ -24,11 +24,11 @@
 //! The CLI (`crates/noscat`) is built on this crate too, which keeps the
 //! layer honest.
 
+use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -170,7 +170,10 @@ impl Default for ClientConfig {
 /// same one with its request ([`JoinRequest::code`]). Takes a moment: not
 /// for a UI thread.
 pub fn pairing_code(joiner: &str, inviter: &str) -> Result<String, ClientError> {
-    Ok(noscat_core::pairing_code(&parse_target(joiner)?, &parse_target(inviter)?))
+    Ok(noscat_core::pairing_code(
+        &parse_target(joiner)?,
+        &parse_target(inviter)?,
+    ))
 }
 
 /// A device that asked to join (scanned this device's QR) and is not a
@@ -281,43 +284,105 @@ pub struct MeshService {
 #[derive(Debug, Clone)]
 pub enum Event {
     /// Receiving is set up ([`Client::up`], [`Client::expose`]).
-    Listening { npub: String, addr: SocketAddr },
+    Listening {
+        npub: String,
+        addr: SocketAddr,
+    },
     /// A connection with a member is up (dialed or accepted).
-    TunnelUp { peer: String },
+    TunnelUp {
+        peer: String,
+    },
     /// A connection with a member ended; `error` is set when not clean.
-    TunnelClosed { peer: String, error: Option<String> },
+    TunnelClosed {
+        peer: String,
+        error: Option<String>,
+    },
     /// A transfer began, in either direction. `id` names it in every later
     /// transfer event. `path` is the source file of a send; `None` on a
     /// receive (the final name is only known at the end).
-    TransferStarted { id: u64, peer: String, name: String, size: u64, incoming: bool, path: Option<PathBuf> },
+    TransferStarted {
+        id: u64,
+        peer: String,
+        name: String,
+        size: u64,
+        incoming: bool,
+        path: Option<PathBuf>,
+    },
     /// A transfer finished and verified (source path on send, final path
     /// on receive, which may differ from the sent name when it was taken).
-    TransferDone { id: u64, peer: String, path: PathBuf },
+    TransferDone {
+        id: u64,
+        peer: String,
+        path: PathBuf,
+    },
     /// A receive ended without a whole file; the `.noscat-part` resumes
     /// when the same file is sent again.
-    TransferPartial { id: u64, peer: String, path: PathBuf },
+    TransferPartial {
+        id: u64,
+        peer: String,
+        path: PathBuf,
+    },
     /// Both directions, at most one event per percent. `path` is the source
     /// on a send and the `.noscat-part` file on a receive.
-    TransferProgress { id: u64, peer: String, path: PathBuf, sent: u64, total: u64 },
-    TransferFailed { id: u64, peer: String, path: Option<PathBuf>, error: String },
+    TransferProgress {
+        id: u64,
+        peer: String,
+        path: PathBuf,
+        sent: u64,
+        total: u64,
+    },
+    TransferFailed {
+        id: u64,
+        peer: String,
+        path: Option<PathBuf>,
+        error: String,
+    },
     /// A send cancelled by this side; the receiver keeps its partial.
-    TransferCancelled { id: u64, peer: String, path: PathBuf },
+    TransferCancelled {
+        id: u64,
+        peer: String,
+        path: PathBuf,
+    },
     /// A forward ended (cancelled, or `error` set).
-    ForwardStopped { id: u64, error: Option<String> },
-    ChatMessage { peer: String, text: String },
+    ForwardStopped {
+        id: u64,
+        error: Option<String>,
+    },
+    ChatMessage {
+        peer: String,
+        text: String,
+    },
     /// A member shared its clipboard.
-    Clipboard { peer: String, text: String },
-    ChatFailed { peer: String, error: String },
+    Clipboard {
+        peer: String,
+        text: String,
+    },
+    ChatFailed {
+        peer: String,
+        error: String,
+    },
     /// The member confirmed it has the chat message or clipboard text.
-    ChatDelivered { peer: String },
+    ChatDelivered {
+        peer: String,
+    },
     /// A background operation stopped.
-    Stopped { what: &'static str, error: Option<String> },
+    Stopped {
+        what: &'static str,
+        error: Option<String>,
+    },
     /// This device is now in a mesh (created or joined).
-    MeshJoined { name: String },
+    MeshJoined {
+        name: String,
+    },
     /// The member list changed.
-    Roster { members: Vec<Member> },
+    Roster {
+        members: Vec<Member>,
+    },
     /// A member's advert arrived (presence and name).
-    MemberSeen { peer: String, name: Option<String> },
+    MemberSeen {
+        peer: String,
+        name: Option<String>,
+    },
     /// Some member's services changed, or its name (and so its services'
     /// URLs), or the roster: read [`Client::mesh_services`] again (new in
     /// 0.8.0).
@@ -331,34 +396,68 @@ pub enum Event {
     /// waiting in [`Client::join`]. Show a prompt with `code`, to compare
     /// with the code on that device's screen; [`Client::invite`] with
     /// `peer` adds it.
-    JoinRequest { peer: String, name: Option<String>, code: String },
+    JoinRequest {
+        peer: String,
+        name: Option<String>,
+        code: String,
+    },
     /// A member asks for a group set to ask (Control). Show a prompt and
     /// answer with [`Client::answer_access`] within
     /// [`ACCESS_ASK_TIMEOUT`]; raised only after
     /// [`Client::set_access_prompts`]`(true)`.
-    AccessRequest { id: u64, peer: String, group: AccessGroup },
+    AccessRequest {
+        id: u64,
+        peer: String,
+        group: AccessGroup,
+    },
     /// An asked request ended (answered, or timed out as denied). Close
     /// its prompt.
-    AccessResolved { id: u64, peer: String, group: AccessGroup, outcome: AccessOutcome },
+    AccessResolved {
+        id: u64,
+        peer: String,
+        group: AccessGroup,
+        outcome: AccessOutcome,
+    },
     /// The rules refused a member something (new in 0.10.0): `service` is
     /// the saved service it asked for, when a services rule refused it.
     /// Read [`Client::access_refusals`] again for Activity.
-    AccessRefused { peer: String, group: AccessGroup, service: Option<String> },
+    AccessRefused {
+        peer: String,
+        group: AccessGroup,
+        service: Option<String>,
+    },
     /// Viewer: [`Client::open_terminal`] waits while the member asks its
     /// user. Show "waiting for <member> to approve".
-    TerminalWaiting { peer: String },
+    TerminalWaiting {
+        peer: String,
+    },
     /// Host: a member's terminal session started here. Show it (the apps
     /// keep a banner up while any session is open).
-    TerminalOpened { id: u64, peer: String },
+    TerminalOpened {
+        id: u64,
+        peer: String,
+    },
     /// Host: a session ended (`error` set when the shell could not run).
-    TerminalClosed { id: u64, peer: String, secs: u64, error: Option<String> },
+    TerminalClosed {
+        id: u64,
+        peer: String,
+        secs: u64,
+        error: Option<String>,
+    },
     /// Viewer: output of a session opened with [`Client::start_terminal`]
     /// (raw terminal bytes; feed them to the emulator in order).
-    TerminalOutput { session: u64, data: Vec<u8> },
+    TerminalOutput {
+        session: u64,
+        data: Vec<u8>,
+    },
     /// Viewer: the session ended. `code` is the shell's exit status (`-1`:
     /// ended by the host); `None` with `error` when the connection broke.
     /// The last event of a session.
-    TerminalExited { session: u64, code: Option<i32>, error: Option<String> },
+    TerminalExited {
+        session: u64,
+        code: Option<i32>,
+        error: Option<String>,
+    },
 }
 
 /// A terminal open on a member, from [`Client::start_terminal`]. Output
@@ -440,14 +539,23 @@ enum ForwardTarget {
     Default,
     /// A port on this device's loopback, or on a LAN device's address
     /// (`host`), and the saved service it is.
-    Local { port: u16, host: Option<std::net::IpAddr>, service: Option<String> },
+    Local {
+        port: u16,
+        host: Option<std::net::IpAddr>,
+        service: Option<String>,
+    },
     /// Nothing this device serves.
     Missing,
 }
 
 /// The rule for `peer` in `group`; for services, with the service's own
 /// rule on top when the stream reached a saved service.
-fn rule_for(a: &noscat_core::access::Access, peer: &PublicKey, group: AccessGroup, service: Option<&str>) -> AccessRule {
+fn rule_for(
+    a: &noscat_core::access::Access,
+    peer: &PublicKey,
+    group: AccessGroup,
+    service: Option<&str>,
+) -> AccessRule {
     if group == AccessGroup::Services {
         a.service_access(peer, service)
     } else {
@@ -471,7 +579,11 @@ struct AdmittedGuard {
 
 impl Drop for AdmittedGuard {
     fn drop(&mut self) {
-        self.inner.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.id);
+        self.inner
+            .admitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
     }
 }
 
@@ -549,7 +661,11 @@ pub struct AccessRules {
 
 impl AccessRules {
     fn from_fn(f: impl Fn(AccessGroup) -> AccessRule) -> Self {
-        Self { send: f(AccessGroup::Send), services: f(AccessGroup::Services), control: f(AccessGroup::Control) }
+        Self {
+            send: f(AccessGroup::Send),
+            services: f(AccessGroup::Services),
+            control: f(AccessGroup::Control),
+        }
     }
 }
 
@@ -570,7 +686,9 @@ impl ServiceAccess {
         use noscat_core::access::ServiceRule;
         match r {
             ServiceRule::Everyone => Self::Everyone,
-            ServiceRule::Chosen { .. } => Self::Chosen(r.devices().iter().map(noscat_core::npub).collect()),
+            ServiceRule::Chosen { .. } => {
+                Self::Chosen(r.devices().iter().map(noscat_core::npub).collect())
+            }
             ServiceRule::Nobody => Self::Nobody,
         }
     }
@@ -580,7 +698,10 @@ impl ServiceAccess {
         Ok(match self {
             Self::Everyone => ServiceRule::Everyone,
             Self::Chosen(devices) => {
-                let keys = devices.iter().map(|d| parse_target(d)).collect::<Result<Vec<_>, _>>()?;
+                let keys = devices
+                    .iter()
+                    .map(|d| parse_target(d))
+                    .collect::<Result<Vec<_>, _>>()?;
                 ServiceRule::chosen(keys.iter())
             }
             Self::Nobody => ServiceRule::Nobody,
@@ -621,19 +742,31 @@ impl Asks {
 
     /// Log an outcome. A refusal repeating the previous entry within a
     /// minute refreshes it, so a member retrying in a loop takes one line.
-    fn record(&mut self, id: Option<u64>, peer: PublicKey, group: AccessGroup, outcome: AccessOutcome) -> u64 {
+    fn record(
+        &mut self,
+        id: Option<u64>,
+        peer: PublicKey,
+        group: AccessGroup,
+        outcome: AccessOutcome,
+    ) -> u64 {
         if id.is_none()
             && let Some(last) = self.recent.back_mut()
-                && last.peer == peer
-                    && last.group == group
-                    && last.outcome == outcome
-                    && last.at.elapsed() < Duration::from_secs(60)
-                {
-                    last.at = Instant::now();
-                    return last.id;
-                }
+            && last.peer == peer
+            && last.group == group
+            && last.outcome == outcome
+            && last.at.elapsed() < Duration::from_secs(60)
+        {
+            last.at = Instant::now();
+            return last.id;
+        }
         let id = id.unwrap_or_else(|| self.next_id());
-        self.recent.push_back(RecentAsk { id, peer, group, at: Instant::now(), outcome });
+        self.recent.push_back(RecentAsk {
+            id,
+            peer,
+            group,
+            at: Instant::now(),
+            outcome,
+        });
         while self.recent.len() > ACCESS_RECENT {
             self.recent.pop_front();
         }
@@ -729,10 +862,16 @@ impl AsyncWrite for MeshStream {
     ) -> std::task::Poll<io::Result<usize>> {
         AsyncWrite::poll_write(std::pin::Pin::new(&mut self.send), cx, buf)
     }
-    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
         AsyncWrite::poll_flush(std::pin::Pin::new(&mut self.send), cx)
     }
-    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
         AsyncWrite::poll_shutdown(std::pin::Pin::new(&mut self.send), cx)
     }
 }
@@ -882,9 +1021,13 @@ fn utc_now() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
 }
-
 
 fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
     let id = |e: &dyn std::fmt::Display| ClientError::Identity(e.to_string());
@@ -895,13 +1038,16 @@ fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
             if !path.exists() {
                 let fresh = Identity::generate();
                 if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)
-                        .map_err(|e| ClientError::Identity(format!("cannot create {}: {e}", dir.display())))?;
+                    std::fs::create_dir_all(dir).map_err(|e| {
+                        ClientError::Identity(format!("cannot create {}: {e}", dir.display()))
+                    })?;
                 }
                 // A lost create race reads the winner instead of
                 // overwriting it.
                 let created = noscat_core::fsutil::create_secret_file(path, &fresh.secret_hex())
-                    .map_err(|e| ClientError::Identity(format!("cannot write {}: {e}", path.display())))?;
+                    .map_err(|e| {
+                        ClientError::Identity(format!("cannot write {}: {e}", path.display()))
+                    })?;
                 if created {
                     return Ok(fresh);
                 }
@@ -909,7 +1055,9 @@ fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
-                let mode = std::fs::metadata(path).map(|m| m.permissions().mode()).unwrap_or(0o600);
+                let mode = std::fs::metadata(path)
+                    .map(|m| m.permissions().mode())
+                    .unwrap_or(0o600);
                 if mode & 0o077 != 0 {
                     return Err(ClientError::Identity(format!(
                         "{} is readable by other users (mode {:o}); chmod 600 it and retry",
@@ -918,17 +1066,25 @@ fn load_identity(src: &IdentitySource) -> Result<Identity, ClientError> {
                     )));
                 }
             }
-            let raw = std::fs::read(path)
-                .map_err(|e| ClientError::Identity(format!("cannot read {}: {e}", path.display())))?;
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("identity.nsec");
-            let plain = noscat_core::fsutil::unseal(name, &raw).map_err(|e| ClientError::Identity(e.to_string()))?;
-            let secret = String::from_utf8(plain).map_err(|_| ClientError::Identity(format!("{} is not text", path.display())))?;
+            let raw = std::fs::read(path).map_err(|e| {
+                ClientError::Identity(format!("cannot read {}: {e}", path.display()))
+            })?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("identity.nsec");
+            let plain = noscat_core::fsutil::unseal(name, &raw)
+                .map_err(|e| ClientError::Identity(e.to_string()))?;
+            let secret = String::from_utf8(plain)
+                .map_err(|_| ClientError::Identity(format!("{} is not text", path.display())))?;
             let identity = Identity::from_secret(secret.trim()).map_err(|e| id(&e))?;
             // A plain file from before the storage key was set: seal it now.
-            if !noscat_core::fsutil::is_sealed(&raw) && noscat_core::fsutil::has_storage_key()
-                && let Err(e) = noscat_core::fsutil::write_secret(path, &raw) {
-                    tracing::warn!("could not seal {}: {e}", path.display());
-                }
+            if !noscat_core::fsutil::is_sealed(&raw)
+                && noscat_core::fsutil::has_storage_key()
+                && let Err(e) = noscat_core::fsutil::write_secret(path, &raw)
+            {
+                tracing::warn!("could not seal {}: {e}", path.display());
+            }
             Ok(identity)
         }
     }
@@ -959,7 +1115,8 @@ type RefusalKey = (PublicKey, AccessGroup, Option<String>);
 const REFUSED_EVERY: Duration = Duration::from_secs(1);
 
 fn locked<'a, T>(m: &'a Mutex<T>, what: &str) -> Result<std::sync::MutexGuard<'a, T>, ClientError> {
-    m.lock().map_err(|_| ClientError::Mesh(format!("{what} unavailable")))
+    m.lock()
+        .map_err(|_| ClientError::Mesh(format!("{what} unavailable")))
 }
 
 fn parse_target(target: &str) -> Result<PublicKey, ClientError> {
@@ -984,7 +1141,12 @@ impl Inner {
         let live: std::collections::HashSet<PublicKey> = self
             .conns
             .lock()
-            .map(|m| m.iter().filter(|(_, c)| c.inner.close_reason().is_none()).map(|(k, _)| *k).collect())
+            .map(|m| {
+                m.iter()
+                    .filter(|(_, c)| c.inner.close_reason().is_none())
+                    .map(|(k, _)| *k)
+                    .collect()
+            })
             .unwrap_or_default();
         let mut members: Vec<Member> = self
             .device
@@ -1001,7 +1163,8 @@ impl Inner {
                 reachable: m.reachable,
                 reached: m.reached,
                 control: m.control,
-                connected: !m.this_device && (direct.contains(&m.device) || live.contains(&m.device)),
+                connected: !m.this_device
+                    && (direct.contains(&m.device) || live.contains(&m.device)),
                 state: m.state,
                 services: m.services,
             })
@@ -1070,9 +1233,10 @@ impl Inner {
     /// A live connection to `peer`, reusing one if it is open.
     async fn conn(self: &Arc<Self>, peer: PublicKey) -> Result<Connection, ClientError> {
         if let Some(c) = self.conns.lock().ok().and_then(|m| m.get(&peer).cloned())
-            && c.inner.close_reason().is_none() {
-                return Ok(c);
-            }
+            && c.inner.close_reason().is_none()
+        {
+            return Ok(c);
+        }
         let c = self
             .device
             .streams()
@@ -1087,7 +1251,10 @@ impl Inner {
     /// streams the member opens on it.
     fn adopt(self: &Arc<Self>, c: Connection) {
         {
-            let mut m = self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m = self
+                .conns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             m.insert(c.peer, c.clone());
         }
         self.device.note_connection(&c);
@@ -1095,7 +1262,10 @@ impl Inner {
         // A device being added, or added to, is no member to show yet:
         // `announce_tunnels` does it when it is.
         if !self.device.is_outsider(&c.peer) {
-            self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(c.peer);
+            self.announced
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(c.peer);
             self.emit(Event::TunnelUp { peer: peer.clone() });
         }
         let me = self.clone();
@@ -1119,7 +1289,10 @@ impl Inner {
             }
             let reason = c.inner.close_reason();
             let superseded = {
-                let mut m = me.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut m = me
+                    .conns
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 match m.get(&c.peer) {
                     Some(x) if x.inner.stable_id() == c.inner.stable_id() => {
                         m.remove(&c.peer);
@@ -1137,10 +1310,19 @@ impl Inner {
                 return;
             }
             let error = match reason {
-                Some(quinn::ConnectionError::LocallyClosed | quinn::ConnectionError::ApplicationClosed(_)) | None => None,
+                Some(
+                    quinn::ConnectionError::LocallyClosed
+                    | quinn::ConnectionError::ApplicationClosed(_),
+                )
+                | None => None,
                 Some(e) => Some(e.to_string()),
             };
-            if me.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&c.peer) {
+            if me
+                .announced
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&c.peer)
+            {
                 me.emit(Event::TunnelClosed { peer, error });
             }
             let members = me.members().await;
@@ -1150,10 +1332,23 @@ impl Inner {
 
     /// Raise `TunnelUp` for devices that were linked before they were members.
     fn announce_tunnels(&self) {
-        let linked: Vec<PublicKey> = self.conns.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keys().copied().collect();
+        let linked: Vec<PublicKey> = self
+            .conns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
         for d in linked.into_iter().filter(|d| !self.device.is_outsider(d)) {
-            if self.announced.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(d) {
-                self.emit(Event::TunnelUp { peer: noscat_core::npub(&d) });
+            if self
+                .announced
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(d)
+            {
+                self.emit(Event::TunnelUp {
+                    peer: noscat_core::npub(&d),
+                });
             }
         }
     }
@@ -1171,12 +1366,13 @@ impl Inner {
         }
         let mut incoming = incoming;
         if let Incoming::Terminal(_) = incoming
-            && !terminal::SUPPORTED {
-                if let Incoming::Terminal(t) = incoming {
-                    t.refuse().await;
-                }
-                return;
+            && !terminal::SUPPORTED
+        {
+            if let Incoming::Terminal(t) = incoming {
+                t.refuse().await;
             }
+            return;
+        }
         let group = incoming.group();
         // A forward is matched to its service first: a saved service's own
         // rule applies on top of the services group.
@@ -1190,22 +1386,41 @@ impl Inner {
         };
         let allowed = match &mut incoming {
             Incoming::Terminal(t) => self.authorize(pk, group, None, t.waiting()).await,
-            _ => self.authorize(pk, group, service.as_deref(), std::future::ready(())).await,
+            _ => {
+                self.authorize(pk, group, service.as_deref(), std::future::ready(()))
+                    .await
+            }
         };
         if !allowed {
             incoming.not_permitted().await;
             return;
         }
-        let by_rule = self.access.lock().is_ok_and(|a| rule_for(&a, &pk, group, service.as_deref()) == AccessRule::Allow);
+        let by_rule = self
+            .access
+            .lock()
+            .is_ok_and(|a| rule_for(&a, &pk, group, service.as_deref()) == AccessRule::Allow);
         // A rule that comes to deny this member ends what it has open
         // ([`Inner::enforce_access`]): files and forwards through this
         // list, terminals through their own entry.
         let (stop_tx, mut stop) = tokio::sync::oneshot::channel::<()>();
         let _admitted = matches!(incoming, Incoming::File(_) | Incoming::Forward(_)).then(|| {
             let id = self.next_admitted_id.fetch_add(1, Ordering::Relaxed);
-            let entry = Admitted { peer: pk, group, service: service.clone(), since: Instant::now(), by_rule, stop: Some(stop_tx) };
-            self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, entry);
-            AdmittedGuard { inner: self.clone(), id }
+            let entry = Admitted {
+                peer: pk,
+                group,
+                service: service.clone(),
+                since: Instant::now(),
+                by_rule,
+                stop: Some(stop_tx),
+            };
+            self.admitted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id, entry);
+            AdmittedGuard {
+                inner: self.clone(),
+                id,
+            }
         });
         match incoming {
             Incoming::Relay(_) => {}
@@ -1244,7 +1459,13 @@ impl Inner {
                     let pct = (got * 100).checked_div(total).unwrap_or(100);
                     if pct != last_pct {
                         last_pct = pct;
-                        self.emit(Event::TransferProgress { id, peer: peer.clone(), path: part.clone(), sent: got, total });
+                        self.emit(Event::TransferProgress {
+                            id,
+                            peer: peer.clone(),
+                            path: part.clone(),
+                            sent: got,
+                            total,
+                        });
                     }
                 };
                 let received = tokio::select! {
@@ -1257,15 +1478,24 @@ impl Inner {
                 };
                 match received {
                     Ok(Received::Done(path)) => self.emit(Event::TransferDone { id, peer, path }),
-                    Ok(Received::Partial(path)) => self.emit(Event::TransferPartial { id, peer, path }),
-                    Err(e) => self.emit(Event::TransferFailed { id, peer, path: None, error: e.to_string() }),
+                    Ok(Received::Partial(path)) => {
+                        self.emit(Event::TransferPartial { id, peer, path })
+                    }
+                    Err(e) => self.emit(Event::TransferFailed {
+                        id,
+                        peer,
+                        path: None,
+                        error: e.to_string(),
+                    }),
                 }
             }
             Incoming::Terminal(t) => self.host_terminal(pk, peer, t, by_rule).await,
             Incoming::Forward(fw) => {
                 let (stdio, to, local) = match target {
                     ForwardTarget::Default => {
-                        let Ok(mut s) = self.serving.lock() else { return };
+                        let Ok(mut s) = self.serving.lock() else {
+                            return;
+                        };
                         match s.stdio.take() {
                             Some(tx) => (Some(tx), None, None),
                             None => (None, s.bridge, None),
@@ -1273,8 +1503,14 @@ impl Inner {
                     }
                     // A LAN service is bridged to its address like the
                     // bridge target is.
-                    ForwardTarget::Local { port, host: Some(ip), .. } => (None, Some(SocketAddr::new(ip, port)), None),
-                    ForwardTarget::Local { port, host: None, .. } => (None, None, Some(port)),
+                    ForwardTarget::Local {
+                        port,
+                        host: Some(ip),
+                        ..
+                    } => (None, Some(SocketAddr::new(ip, port)), None),
+                    ForwardTarget::Local {
+                        port, host: None, ..
+                    } => (None, None, Some(port)),
                     ForwardTarget::Missing => (None, None, None),
                 };
                 if let Some(tx) = stdio {
@@ -1308,48 +1544,98 @@ impl Inner {
     /// and a quick expose takes the saved service's rule.
     fn forward_target(&self, port: u16, name: Option<&str>) -> ForwardTarget {
         let saved = self.services.lock().map(|v| v.clone()).unwrap_or_default();
-        let quick = self.serving.lock().map(|s| s.ports.clone()).unwrap_or_default();
+        let quick = self
+            .serving
+            .lock()
+            .map(|s| s.ports.clone())
+            .unwrap_or_default();
         // A port names a service on this device only: a LAN service is
         // opened by name, never by a port an older member asks for.
         let on_port = |p: u16| saved.iter().find(|s| s.port == p && s.host.is_none());
         match name {
             Some(name) => {
                 if let Some(s) = saved.iter().find(|s| s.name == name) {
-                    return ForwardTarget::Local { port: s.port, host: s.host, service: Some(s.name.clone()) };
+                    return ForwardTarget::Local {
+                        port: s.port,
+                        host: s.host,
+                        service: Some(s.name.clone()),
+                    };
                 }
                 // A quick expose goes by its port number.
                 match name.parse::<u16>() {
-                    Ok(p) if p != 0 && quick.contains(&p) => {
-                        ForwardTarget::Local { port: p, host: None, service: on_port(p).map(|s| s.name.clone()) }
-                    }
+                    Ok(p) if p != 0 && quick.contains(&p) => ForwardTarget::Local {
+                        port: p,
+                        host: None,
+                        service: on_port(p).map(|s| s.name.clone()),
+                    },
                     _ => ForwardTarget::Missing,
                 }
             }
             None if port == 0 => ForwardTarget::Default,
             None => match on_port(port) {
-                Some(s) => ForwardTarget::Local { port, host: None, service: Some(s.name.clone()) },
-                None if quick.contains(&port) => ForwardTarget::Local { port, host: None, service: None },
+                Some(s) => ForwardTarget::Local {
+                    port,
+                    host: None,
+                    service: Some(s.name.clone()),
+                },
+                None if quick.contains(&port) => ForwardTarget::Local {
+                    port,
+                    host: None,
+                    service: None,
+                },
                 None => ForwardTarget::Missing,
             },
         }
     }
 
-    async fn host_terminal(self: &Arc<Self>, pk: PublicKey, peer: String, t: apps::IncomingTerminal, by_rule: bool) {
+    async fn host_terminal(
+        self: &Arc<Self>,
+        pk: PublicKey,
+        peer: String,
+        t: apps::IncomingTerminal,
+        by_rule: bool,
+    ) {
         let id = self.next_terminal_id.fetch_add(1, Ordering::Relaxed);
         let (end_tx, end_rx) = tokio::sync::oneshot::channel();
         {
-            let mut m = self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            m.insert(id, TerminalEntry { peer: pk, started: Instant::now(), end: Some(end_tx), by_rule });
+            let mut m = self
+                .terminals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            m.insert(
+                id,
+                TerminalEntry {
+                    peer: pk,
+                    started: Instant::now(),
+                    end: Some(end_tx),
+                    by_rule,
+                },
+            );
         }
         self.log_terminal(&format!("{peer} opened session {id}"));
-        self.emit(Event::TerminalOpened { id, peer: peer.clone() });
+        self.emit(Event::TerminalOpened {
+            id,
+            peer: peer.clone(),
+        });
         let res = terminal::host(t, end_rx).await;
-        let secs = self.terminals.lock().ok().and_then(|mut m| m.remove(&id)).map_or(0, |e| e.started.elapsed().as_secs());
+        let secs = self
+            .terminals
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(&id))
+            .map_or(0, |e| e.started.elapsed().as_secs());
         match &res {
-            Ok(code) => self.log_terminal(&format!("{peer} session {id} ended after {secs} s, exit {code}")),
+            Ok(code) => self.log_terminal(&format!(
+                "{peer} session {id} ended after {secs} s, exit {code}"
+            )),
             Err(e) => self.log_terminal(&format!("{peer} session {id} failed: {e}")),
         }
-        self.emit(Event::TerminalClosed { id, peer, secs, error: res.err() });
+        self.emit(Event::TerminalClosed {
+            id,
+            peer,
+            secs,
+            error: res.err(),
+        });
     }
 
     /// Append to `<dir>/terminal.log`: who opened a session, when, and for
@@ -1372,26 +1658,38 @@ impl Inner {
     /// (after a rule, a default or a member's reset changed, or a member
     /// was removed). Returns how many streams it ended.
     fn enforce_access(&self) -> usize {
-        let Ok(access) = self.access.lock() else { return 0 };
+        let Ok(access) = self.access.lock() else {
+            return 0;
+        };
         let mut ended = 0;
         {
-            let mut m = self.terminals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m = self
+                .terminals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (id, e) in m.iter_mut() {
                 if revoked(access.rule(&e.peer, AccessGroup::Control), e.by_rule)
-                    && let Some(tx) = e.end.take() {
-                        tracing::debug!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
-                        let _ = tx.send(());
-                        ended += 1;
-                    }
-            }
-        }
-        let mut m = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for a in m.values_mut() {
-            if revoked(rule_for(&access, &a.peer, a.group, a.service.as_deref()), a.by_rule)
-                && let Some(tx) = a.stop.take() {
+                    && let Some(tx) = e.end.take()
+                {
+                    tracing::debug!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
                     let _ = tx.send(());
                     ended += 1;
                 }
+            }
+        }
+        let mut m = self
+            .admitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for a in m.values_mut() {
+            if revoked(
+                rule_for(&access, &a.peer, a.group, a.service.as_deref()),
+                a.by_rule,
+            ) && let Some(tx) = a.stop.take()
+            {
+                let _ = tx.send(());
+                ended += 1;
+            }
         }
         ended
     }
@@ -1400,8 +1698,14 @@ impl Inner {
     /// removed, or now leads somewhere else).
     fn end_service(&self, name: &str) -> usize {
         let mut ended = 0;
-        let mut m = self.admitted.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for a in m.values_mut().filter(|a| a.service.as_deref() == Some(name)) {
+        let mut m = self
+            .admitted
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for a in m
+            .values_mut()
+            .filter(|a| a.service.as_deref() == Some(name))
+        {
             if let Some(tx) = a.stop.take() {
                 let _ = tx.send(());
                 ended += 1;
@@ -1417,8 +1721,14 @@ impl Inner {
     async fn roster_changed(&self, now: &[PublicKey]) {
         let now: std::collections::HashSet<PublicKey> = now.iter().copied().collect();
         let gone: Vec<PublicKey> = {
-            let mut last = self.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let gone = last.as_ref().map(|l| l.difference(&now).copied().collect()).unwrap_or_default();
+            let mut last = self
+                .roster
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let gone = last
+                .as_ref()
+                .map(|l| l.difference(&now).copied().collect())
+                .unwrap_or_default();
             *last = Some(now);
             gone
         };
@@ -1450,7 +1760,9 @@ impl Inner {
         let offered = terminal::SUPPORTED
             && self.access.lock().is_ok_and(|a| {
                 opens(a.default_rule(AccessGroup::Control))
-                    || a.devices().iter().any(|d| a.own_rule(d, AccessGroup::Control).is_some_and(opens))
+                    || a.devices()
+                        .iter()
+                        .any(|d| a.own_rule(d, AccessGroup::Control).is_some_and(opens))
             });
         self.device.set_control_offered(offered).await;
     }
@@ -1459,7 +1771,11 @@ impl Inner {
     /// exposes (named by their port number).
     fn offered_services(&self) -> Vec<Service> {
         let mut out = self.services.lock().map(|s| s.clone()).unwrap_or_default();
-        let mut quick: Vec<u16> = self.serving.lock().map(|s| s.ports.iter().copied().collect()).unwrap_or_default();
+        let mut quick: Vec<u16> = self
+            .serving
+            .lock()
+            .map(|s| s.ports.iter().copied().collect())
+            .unwrap_or_default();
         quick.sort_unstable();
         for port in quick {
             if !out.iter().any(|s| s.port == port) {
@@ -1472,7 +1788,9 @@ impl Inner {
     /// Announce what this device offers (from the next advert, sent now
     /// when it changed).
     async fn announce_services(&self) {
-        self.device.set_offered_services(self.offered_services()).await;
+        self.device
+            .set_offered_services(self.offered_services())
+            .await;
     }
 
     /// Start the services proxy unless it runs. A port in use is logged
@@ -1486,7 +1804,10 @@ impl Inner {
             Ok(started) => *p = Some(started),
             Err(e) => {
                 tracing::warn!(port = self.proxy_port, "services proxy not started: {e}");
-                self.emit(Event::Stopped { what: "services proxy", error: Some(format!("127.0.0.1:{}: {e}", self.proxy_port)) });
+                self.emit(Event::Stopped {
+                    what: "services proxy",
+                    error: Some(format!("127.0.0.1:{}: {e}", self.proxy_port)),
+                });
             }
         }
     }
@@ -1502,18 +1823,24 @@ impl Inner {
         let p = self.proxy.lock().await.clone();
         let members = self.device.members().await;
         p.as_ref()
-            .map_or_else(|| proxy::directory(members.clone(), &HashMap::new()), |p| p.directory(members.clone()))
+            .map_or_else(
+                || proxy::directory(members.clone(), &HashMap::new()),
+                |p| p.directory(members.clone()),
+            )
             .into_iter()
             .flat_map(|e| {
                 let p = p.clone();
-                e.services.clone().into_iter().map(move |service| MeshService {
-                    npub: e.npub.clone(),
-                    member_name: e.name.clone(),
-                    this_device: e.this_device,
-                    online: e.online,
-                    url: p.as_ref().and_then(|p| p.url(&e, &service)),
-                    service,
-                })
+                e.services
+                    .clone()
+                    .into_iter()
+                    .map(move |service| MeshService {
+                        npub: e.npub.clone(),
+                        member_name: e.name.clone(),
+                        this_device: e.this_device,
+                        online: e.online,
+                        url: p.as_ref().and_then(|p| p.url(&e, &service)),
+                        service,
+                    })
             })
             .collect()
     }
@@ -1524,7 +1851,10 @@ impl Inner {
     fn refused_event(self: &Arc<Self>, key: RefusalKey) {
         let now = std::time::Instant::now();
         let wait = {
-            let mut m = self.refused_events.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m = self
+                .refused_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             m.retain(|_, (at, pending)| *pending || now.duration_since(*at) < REFUSED_EVERY);
             match m.get_mut(&key) {
                 None => {
@@ -1570,13 +1900,23 @@ impl Inner {
         waiting: impl std::future::Future<Output = ()>,
     ) -> bool {
         // A poisoned lock refuses: never allow what the rules might deny.
-        let rule = self.access.lock().map_or(AccessRule::Deny, |a| rule_for(&a, &peer, group, service));
+        let rule = self
+            .access
+            .lock()
+            .map_or(AccessRule::Deny, |a| rule_for(&a, &peer, group, service));
         let record = |outcome| {
-            let mut a = self.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut a = self
+                .asks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             a.record(None, peer, group, outcome);
         };
         let refused = || {
-            let saving = self.activity.lock().ok().and_then(|mut a| a.refused(&peer, group, service));
+            let saving = self
+                .activity
+                .lock()
+                .ok()
+                .and_then(|mut a| a.refused(&peer, group, service));
             if let Some(saving) = saving {
                 tokio::task::spawn_blocking(move || saving.write());
             }
@@ -1590,7 +1930,11 @@ impl Inner {
                 false
             }
             AccessRule::Ask => {
-                if self.asks.lock().is_ok_and(|mut a| a.once.remove(&(peer, group))) {
+                if self
+                    .asks
+                    .lock()
+                    .is_ok_and(|mut a| a.once.remove(&(peer, group)))
+                {
                     record(AccessOutcome::Allowed);
                     return true;
                 }
@@ -1602,12 +1946,24 @@ impl Inner {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let Ok(id) = self.asks.lock().map(|mut a| {
                     let id = a.next_id();
-                    a.pending.insert(id, PendingAsk { peer, group, at: Instant::now(), answer: tx });
+                    a.pending.insert(
+                        id,
+                        PendingAsk {
+                            peer,
+                            group,
+                            at: Instant::now(),
+                            answer: tx,
+                        },
+                    );
                     id
                 }) else {
                     return false;
                 };
-                self.emit(Event::AccessRequest { id, peer: noscat_core::npub(&peer), group });
+                self.emit(Event::AccessRequest {
+                    id,
+                    peer: noscat_core::npub(&peer),
+                    group,
+                });
                 waiting.await;
                 let outcome = match tokio::time::timeout(ACCESS_ASK_TIMEOUT, rx).await {
                     Ok(Ok(true)) => AccessOutcome::Allowed,
@@ -1615,11 +1971,19 @@ impl Inner {
                     Ok(Err(_)) | Err(_) => AccessOutcome::TimedOut,
                 };
                 {
-                    let mut a = self.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut a = self
+                        .asks
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     a.pending.remove(&id);
                     a.record(Some(id), peer, group, outcome);
                 }
-                self.emit(Event::AccessResolved { id, peer: noscat_core::npub(&peer), group, outcome });
+                self.emit(Event::AccessResolved {
+                    id,
+                    peer: noscat_core::npub(&peer),
+                    group,
+                    outcome,
+                });
                 if outcome != AccessOutcome::Allowed {
                     refused();
                 }
@@ -1654,7 +2018,10 @@ impl Inner {
         .await;
         match res {
             Ok(peer) => self.emit(Event::ChatDelivered { peer }),
-            Err(e) => self.emit(Event::ChatFailed { peer: target, error: e.to_string() }),
+            Err(e) => self.emit(Event::ChatFailed {
+                peer: target,
+                error: e.to_string(),
+            }),
         }
     }
 
@@ -1669,7 +2036,10 @@ impl Inner {
         if !self.device.opens_by_name(&pk) {
             // Port 0 would be its default service, not this one.
             if service.port == 0 {
-                return Err(ClientError::Invalid(format!("this member's Noscat is too old to open {}", service.name)));
+                return Err(ClientError::Invalid(format!(
+                    "this member's Noscat is too old to open {}",
+                    service.name
+                )));
             }
             return self.open_forward(target, service.port).await;
         }
@@ -1678,7 +2048,11 @@ impl Inner {
         Ok((noscat_core::npub(&pk), s, r))
     }
 
-    async fn open_forward(self: &Arc<Self>, target: &str, port: u16) -> Result<(String, SendStream, RecvStream), ClientError> {
+    async fn open_forward(
+        self: &Arc<Self>,
+        target: &str,
+        port: u16,
+    ) -> Result<(String, SendStream, RecvStream), ClientError> {
         let pk = parse_target(target)?;
         let c = self.conn(pk).await?;
         let (s, r) = apps::open_forward(&c, port).await?;
@@ -1693,7 +2067,9 @@ impl Inner {
                 let members = me.device.members().await;
                 if !members.is_empty() {
                     let set = members.into_iter().map(|m| m.device).collect();
-                    *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(set);
+                    *me.roster
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(set);
                 }
             }
             loop {
@@ -1701,7 +2077,13 @@ impl Inner {
                     Ok(ev) => ev,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         // A missed removal must not leave its rules behind.
-                        let now: Vec<PublicKey> = me.device.members().await.into_iter().map(|m| m.device).collect();
+                        let now: Vec<PublicKey> = me
+                            .device
+                            .members()
+                            .await
+                            .into_iter()
+                            .map(|m| m.device)
+                            .collect();
                         if now.is_empty() {
                             continue;
                         }
@@ -1712,7 +2094,9 @@ impl Inner {
                 match ev {
                     DeviceEvent::Joined => {
                         // A new mesh: its roster is the start, nobody left.
-                        *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                        *me.roster
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         let name = me.device.mesh_name().await.unwrap_or_default();
                         me.emit(Event::MeshJoined { name });
                     }
@@ -1728,15 +2112,24 @@ impl Inner {
                         me.refresh_proxy().await;
                         me.emit(Event::ServicesChanged);
                     }
-                    DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen { peer: noscat_core::npub(&device), name }),
+                    DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen {
+                        peer: noscat_core::npub(&device),
+                        name,
+                    }),
                     DeviceEvent::Superseded => me.emit(Event::MeshChangeUndone),
                     DeviceEvent::Removed => {
                         // This device left: the others were not removed.
-                        *me.roster.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                        *me.roster
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                         me.emit(Event::MeshLeft);
                     }
                     DeviceEvent::JoinRequest { device, name, code } => {
-                        me.emit(Event::JoinRequest { peer: noscat_core::npub(&device), name, code });
+                        me.emit(Event::JoinRequest {
+                            peer: noscat_core::npub(&device),
+                            name,
+                            code,
+                        });
                     }
                     DeviceEvent::App(_) => {}
                 }
@@ -1780,7 +2173,9 @@ impl Clone for Client {
 
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Client").field("npub", &self.inner.npub).finish_non_exhaustive()
+        f.debug_struct("Client")
+            .field("npub", &self.inner.npub)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1790,12 +2185,18 @@ impl Client {
     /// Must not be called from inside an async runtime.
     #[allow(clippy::needless_pass_by_value)] // part of the API: it takes the config
     pub fn start(config: ClientConfig) -> Result<Client, ClientError> {
-        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
         let identity = load_identity(&config.identity)?;
         let (dir, temp_dir) = match &config.mesh_dir {
             Some(d) => (d.clone(), false),
             None => (
-                std::env::temp_dir().join(format!("noscat-{}-{}", std::process::id(), rand::random::<u32>())),
+                std::env::temp_dir().join(format!(
+                    "noscat-{}-{}",
+                    std::process::id(),
+                    rand::random::<u32>()
+                )),
                 true,
             ),
         };
@@ -1811,11 +2212,23 @@ impl Client {
             Err(std::fs::TryLockError::WouldBlock) => return Err(ClientError::Busy(dir)),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        if registry().lock().ok().and_then(|r| r.get(&key).and_then(Weak::upgrade)).is_some() {
-            return Err(ClientError::Mesh(format!("a client is already running for {}", dir.display())));
+        if registry()
+            .lock()
+            .ok()
+            .and_then(|r| r.get(&key).and_then(Weak::upgrade))
+            .is_some()
+        {
+            return Err(ClientError::Mesh(format!(
+                "a client is already running for {}",
+                dir.display()
+            )));
         }
         let bind = config.listen.unwrap_or_else(|| {
-            let port = if config.reachable.is_some() { DEFAULT_LISTEN_PORT } else { 0 };
+            let port = if config.reachable.is_some() {
+                DEFAULT_LISTEN_PORT
+            } else {
+                0
+            };
             SocketAddr::from(([0, 0, 0, 0], port))
         });
         let mut dataplane = DataplaneConfig {
@@ -1826,14 +2239,20 @@ impl Client {
         dataplane.stun_servers.clone_from(&config.stun_servers);
         let mut peer_addresses: HashMap<PublicKey, Vec<SocketAddr>> = HashMap::new();
         for (who, addr) in &config.static_peers {
-            peer_addresses.entry(parse_target(who)?).or_default().push(*addr);
+            peer_addresses
+                .entry(parse_target(who)?)
+                .or_default()
+                .push(*addr);
         }
         if let Some(external_addr) = config.reachable {
             dataplane.reachability = Reachability::Public { external_addr };
         }
         let cfg = DeviceConfig {
             dir: dir.clone(),
-            name: config.device_name.clone().unwrap_or_else(noscat_core::default_device_name),
+            name: config
+                .device_name
+                .clone()
+                .unwrap_or_else(noscat_core::default_device_name),
             relays: config.relays.clone().unwrap_or_else(default_relays),
             join_relays: config.join_relays.clone(),
             dataplane,
@@ -1879,20 +2298,36 @@ impl Client {
         inner.rt().block_on(inner.refresh_control_offer());
         inner.rt().block_on(inner.announce_services());
         inner.pump();
-        let owner = Arc::new(Owner { rt: Some(rt), inner: inner.clone(), dir, temp_dir, _lock: lock });
+        let owner = Arc::new(Owner {
+            rt: Some(rt),
+            inner: inner.clone(),
+            dir,
+            temp_dir,
+            _lock: lock,
+        });
         {
-            let mut r = registry().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut r = registry()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             r.retain(|_, w| w.strong_count() > 0);
             r.insert(key, Arc::downgrade(&owner));
         }
-        Ok(Client { inner, owner, events_rx: Mutex::new(Some(rx)) })
+        Ok(Client {
+            inner,
+            owner,
+            events_rx: Mutex::new(Some(rx)),
+        })
     }
 
     /// The running client for a state directory, if any in this process.
     #[must_use]
     pub fn running(dir: &Path) -> Option<Client> {
         let owner = registry().lock().ok()?.get(&canonical(dir))?.upgrade()?;
-        Some(Client { inner: owner.inner.clone(), owner, events_rx: Mutex::new(None) })
+        Some(Client {
+            inner: owner.inner.clone(),
+            owner,
+            events_rx: Mutex::new(None),
+        })
     }
 
     /// This device's npub (bech32).
@@ -1952,7 +2387,9 @@ impl Client {
     /// switches to built-in relays by itself ([`Client::relay_status`]).
     /// For tests and tools; apps use [`Client::create_mesh`].
     pub fn create_mesh_on_relays(&self, name: &str) -> Result<(), ClientError> {
-        self.inner.rt().block_on(self.inner.device.create_on_relays(name))?;
+        self.inner
+            .rt()
+            .block_on(self.inner.device.create_on_relays(name))?;
         Ok(())
     }
 
@@ -1978,7 +2415,11 @@ impl Client {
     #[must_use]
     pub fn own_address(&self) -> OwnAddress {
         let a = self.inner.rt().block_on(self.inner.device.own_address());
-        OwnAddress { public: a.public, direct: a.direct, local: a.local }
+        OwnAddress {
+            public: a.public,
+            direct: a.direct,
+            local: a.local,
+        }
     }
 
     /// Add a device (npub or `noscat:` URI) to the mesh. It must be waiting
@@ -2003,7 +2444,12 @@ impl Client {
             .rt()
             .block_on(self.inner.device.pending_joins())
             .into_iter()
-            .map(|p| JoinRequest { npub: noscat_core::npub(&p.device), name: p.name, code: p.code, age_secs: now.saturating_sub(p.asked_at) })
+            .map(|p| JoinRequest {
+                npub: noscat_core::npub(&p.device),
+                name: p.name,
+                code: p.code,
+                age_secs: now.saturating_sub(p.asked_at),
+            })
             .collect()
     }
 
@@ -2013,7 +2459,9 @@ impl Client {
     pub fn join(&self, inviter: &str, timeout: Duration) -> Result<(), ClientError> {
         let pk = parse_target(inviter)?;
         let relays = parse_pairing_relays(inviter);
-        self.inner.rt().block_on(self.inner.device.join(pk, &relays, timeout))?;
+        self.inner
+            .rt()
+            .block_on(self.inner.device.join(pk, &relays, timeout))?;
         Ok(())
     }
 
@@ -2034,7 +2482,9 @@ impl Client {
     /// Replace the mesh's relays (1 to 16 `wss://` URLs). With built-in
     /// relays the list may be empty: there is no last resort then.
     pub fn set_mesh_relays(&self, relays: &[String]) -> Result<(), ClientError> {
-        self.inner.rt().block_on(self.inner.device.set_mesh_relays(relays))?;
+        self.inner
+            .rt()
+            .block_on(self.inner.device.set_mesh_relays(relays))?;
         Ok(())
     }
 
@@ -2047,13 +2497,17 @@ impl Client {
     /// Replace the mesh's STUN servers (`ip:port`, no hostnames, at most
     /// 8; empty removes them). Members use the new list at once.
     pub fn set_mesh_stun(&self, servers: &[String]) -> Result<(), ClientError> {
-        self.inner.rt().block_on(self.inner.device.set_mesh_stun(servers))?;
+        self.inner
+            .rt()
+            .block_on(self.inner.device.set_mesh_stun(servers))?;
         Ok(())
     }
 
     /// Make the mesh private, or shared again.
     pub fn set_private(&self, private: bool) -> Result<(), ClientError> {
-        self.inner.rt().block_on(self.inner.device.set_private(private))?;
+        self.inner
+            .rt()
+            .block_on(self.inner.device.set_private(private))?;
         Ok(())
     }
 
@@ -2077,7 +2531,11 @@ impl Client {
         if let Some(hints) = self.inner.device.pairing_hints() {
             return pairing_uri(self.npub(), &hints);
         }
-        let relays = if self.is_private() { self.mesh_relays() } else { Vec::new() };
+        let relays = if self.is_private() {
+            self.mesh_relays()
+        } else {
+            Vec::new()
+        };
         pairing_uri(self.npub(), &relays)
     }
 
@@ -2123,14 +2581,21 @@ impl Client {
     #[must_use]
     pub fn member_age_secs(&self, npub: &str) -> Option<u64> {
         let pk = parse_target(npub).ok()?;
-        self.members().into_iter().find(|m| m.npub == noscat_core::npub(&pk)).and_then(|m| m.last_seen_secs)
+        self.members()
+            .into_iter()
+            .find(|m| m.npub == noscat_core::npub(&pk))
+            .and_then(|m| m.last_seen_secs)
     }
 
     /// Whether a member's advert is fresh.
     #[must_use]
     pub fn member_online(&self, npub: &str) -> bool {
-        let Ok(pk) = parse_target(npub) else { return false };
-        self.members().into_iter().any(|m| m.npub == noscat_core::npub(&pk) && m.online)
+        let Ok(pk) = parse_target(npub) else {
+            return false;
+        };
+        self.members()
+            .into_iter()
+            .any(|m| m.npub == noscat_core::npub(&pk) && m.online)
     }
 
     /// Re-check network paths after a network change (Wi-Fi to mobile).
@@ -2160,11 +2625,16 @@ impl Client {
     /// Members with rules of their own, and those rules.
     #[must_use]
     pub fn access_devices(&self) -> Vec<(String, Vec<(AccessGroup, AccessRule)>)> {
-        let Ok(a) = self.inner.access.lock() else { return Vec::new() };
+        let Ok(a) = self.inner.access.lock() else {
+            return Vec::new();
+        };
         a.devices()
             .into_iter()
             .map(|pk| {
-                let own = AccessGroup::ALL.into_iter().filter_map(|g| a.own_rule(&pk, g).map(|r| (g, r))).collect();
+                let own = AccessGroup::ALL
+                    .into_iter()
+                    .filter_map(|g| a.own_rule(&pk, g).map(|r| (g, r)))
+                    .collect();
                 (noscat_core::npub(&pk), own)
             })
             .collect()
@@ -2173,7 +2643,12 @@ impl Client {
     /// Set `device`'s rule for `group` (`None` device: the default for
     /// every member; `None` rule: back to the default). `Ask` is for
     /// Control only. Saved at once.
-    pub fn set_access(&self, device: Option<&str>, group: AccessGroup, rule: Option<AccessRule>) -> Result<(), ClientError> {
+    pub fn set_access(
+        &self,
+        device: Option<&str>,
+        group: AccessGroup,
+        rule: Option<AccessRule>,
+    ) -> Result<(), ClientError> {
         let pk = device.map(parse_target).transpose()?;
         locked(&self.inner.access, "access settings")?.set(pk.as_ref(), group, rule)?;
         self.inner.enforce_access();
@@ -2196,8 +2671,12 @@ impl Client {
     /// grows.
     #[must_use]
     pub fn access_refusals(&self) -> Vec<AccessRefusal> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let Ok(a) = self.inner.activity.lock() else { return Vec::new() };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let Ok(a) = self.inner.activity.lock() else {
+            return Vec::new();
+        };
         a.refusals()
             .into_iter()
             .filter_map(|r| {
@@ -2223,7 +2702,9 @@ impl Client {
     /// (new in 0.10.0).
     #[must_use]
     pub fn open_streams(&self) -> Vec<OpenStream> {
-        let Ok(m) = self.inner.admitted.lock() else { return Vec::new() };
+        let Ok(m) = self.inner.admitted.lock() else {
+            return Vec::new();
+        };
         let mut out: Vec<OpenStream> = m
             .iter()
             .filter(|(_, a)| a.stop.is_some())
@@ -2243,7 +2724,9 @@ impl Client {
     /// open. The member may open it again if its rules allow (block it to
     /// keep it out).
     pub fn disconnect(&self, id: u64) -> bool {
-        let Ok(mut m) = self.inner.admitted.lock() else { return false };
+        let Ok(mut m) = self.inner.admitted.lock() else {
+            return false;
+        };
         match m.get_mut(&id).and_then(|a| a.stop.take()) {
             Some(tx) => tx.send(()).is_ok(),
             None => false,
@@ -2262,7 +2745,11 @@ impl Client {
     /// The blocked members (npubs).
     #[must_use]
     pub fn blocked(&self) -> Vec<String> {
-        self.inner.access.lock().map(|a| a.blocked().iter().map(noscat_core::npub).collect()).unwrap_or_default()
+        self.inner
+            .access
+            .lock()
+            .map(|a| a.blocked().iter().map(noscat_core::npub).collect())
+            .unwrap_or_default()
     }
 
     /// Block or unblock `device`. Blocking ends what it has open here.
@@ -2285,7 +2772,11 @@ impl Client {
     /// Set who may use the saved service `name`. A rule that no longer
     /// lets a member in ends what it has open on that service. Saved at
     /// once.
-    pub fn set_service_access(&self, name: &str, access: &ServiceAccess) -> Result<(), ClientError> {
+    pub fn set_service_access(
+        &self,
+        name: &str,
+        access: &ServiceAccess,
+    ) -> Result<(), ClientError> {
         self.saved_service(name)?;
         let rule = access.to_core()?;
         locked(&self.inner.access, "access settings")?.set_service_rule(name, rule)?;
@@ -2302,11 +2793,18 @@ impl Client {
     /// # Errors
     /// No such service, a device that is not a key, or a service for
     /// everyone (set it to chosen devices first: then nobody is chosen).
-    pub fn choose_service_device(&self, name: &str, device: &str, allow: bool) -> Result<ServiceAccess, ClientError> {
+    pub fn choose_service_device(
+        &self,
+        name: &str,
+        device: &str,
+        allow: bool,
+    ) -> Result<ServiceAccess, ClientError> {
         let npub = noscat_core::npub(&parse_target(device)?);
         let next = match (self.service_access(name)?, allow) {
             (ServiceAccess::Everyone, _) => {
-                return Err(ClientError::Invalid(format!("{name} is for everyone: limit it to chosen devices first")));
+                return Err(ClientError::Invalid(format!(
+                    "{name} is for everyone: limit it to chosen devices first"
+                )));
             }
             (ServiceAccess::Nobody, false) => return Ok(ServiceAccess::Nobody),
             (ServiceAccess::Nobody, true) => ServiceAccess::Chosen(vec![npub]),
@@ -2361,10 +2859,20 @@ impl Client {
 
     /// Answer `device`'s waiting `group` requests, if any. Returns whether
     /// one was waiting.
-    pub fn answer_waiting(&self, device: &str, group: AccessGroup, allow: bool) -> Result<bool, ClientError> {
+    pub fn answer_waiting(
+        &self,
+        device: &str,
+        group: AccessGroup,
+        allow: bool,
+    ) -> Result<bool, ClientError> {
         let pk = parse_target(device)?;
         let mut a = locked(&self.inner.asks, "access state")?;
-        let waiting: Vec<u64> = a.pending.iter().filter(|(_, p)| p.peer == pk && p.group == group).map(|(id, _)| *id).collect();
+        let waiting: Vec<u64> = a
+            .pending
+            .iter()
+            .filter(|(_, p)| p.peer == pk && p.group == group)
+            .map(|(id, _)| *id)
+            .collect();
         for id in &waiting {
             if let Some(p) = a.pending.remove(id) {
                 let _ = p.answer.send(allow);
@@ -2383,7 +2891,11 @@ impl Client {
         if !self.answer_waiting(device, group, true)? {
             let pk = parse_target(device)?;
             {
-                let mut a = self.inner.asks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut a = self
+                    .inner
+                    .asks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 a.once.insert((pk, group));
             }
         }
@@ -2394,7 +2906,9 @@ impl Client {
     /// first.
     #[must_use]
     pub fn access_requests(&self) -> Vec<AccessRequest> {
-        let Ok(a) = self.inner.asks.lock() else { return Vec::new() };
+        let Ok(a) = self.inner.asks.lock() else {
+            return Vec::new();
+        };
         let mut out: Vec<AccessRequest> = a
             .pending
             .iter()
@@ -2426,7 +2940,13 @@ impl Client {
     /// carries [`TermFrame`]s: write `Input` and `Resize`, read `Output`
     /// until `Exit`. Refusals are `ClientError::Stream` ("not permitted",
     /// or "does not offer this").
-    pub fn open_terminal(&self, target: &str, cols: u16, rows: u16, term: &str) -> Result<MeshStream, ClientError> {
+    pub fn open_terminal(
+        &self,
+        target: &str,
+        cols: u16,
+        rows: u16,
+        term: &str,
+    ) -> Result<MeshStream, ClientError> {
         let pk = parse_target(target)?;
         let inner = self.inner.clone();
         let term = term.to_string();
@@ -2445,7 +2965,13 @@ impl Client {
     /// [`Client::open_terminal`] (blocks until started, with
     /// [`Event::TerminalWaiting`] while asked), but the client runs the
     /// stream: write through the handle, read the events.
-    pub fn start_terminal(&self, target: &str, cols: u16, rows: u16, term: &str) -> Result<TerminalHandle, ClientError> {
+    pub fn start_terminal(
+        &self,
+        target: &str,
+        cols: u16,
+        rows: u16,
+        term: &str,
+    ) -> Result<TerminalHandle, ClientError> {
         let stream = self.open_terminal(target, cols, rows, term)?;
         let pk = parse_target(target)?;
         let id = self.inner.next_viewer_id.fetch_add(1, Ordering::Relaxed);
@@ -2455,7 +2981,8 @@ impl Client {
             let MeshStream { mut send, mut recv } = stream;
             let writer = async move {
                 while let Some(f) = rx.recv().await {
-                    if matches!(f, TermFrame::Exit(_)) || send.write_all(&f.encode()).await.is_err() {
+                    if matches!(f, TermFrame::Exit(_)) || send.write_all(&f.encode()).await.is_err()
+                    {
                         break;
                     }
                 }
@@ -2466,10 +2993,17 @@ impl Client {
             let reader = async {
                 loop {
                     match TermFrame::read(&mut recv).await {
-                        Ok(Some(TermFrame::Output(data))) => inner.emit(Event::TerminalOutput { session: id, data }),
+                        Ok(Some(TermFrame::Output(data))) => {
+                            inner.emit(Event::TerminalOutput { session: id, data })
+                        }
                         Ok(Some(TermFrame::Exit(code))) => return (Some(code), None),
                         Ok(Some(_)) => {}
-                        Ok(None) => return (None, Some("the session ended without an exit status".to_string())),
+                        Ok(None) => {
+                            return (
+                                None,
+                                Some("the session ended without an exit status".to_string()),
+                            );
+                        }
                         Err(e) => return (None, Some(e.to_string())),
                     }
                 }
@@ -2478,18 +3012,32 @@ impl Client {
                 end = reader => end,
                 () = writer => unreachable!(),
             };
-            inner.emit(Event::TerminalExited { session: id, code, error });
+            inner.emit(Event::TerminalExited {
+                session: id,
+                code,
+                error,
+            });
         });
-        Ok(TerminalHandle { id, peer: noscat_core::npub(&pk), tx })
+        Ok(TerminalHandle {
+            id,
+            peer: noscat_core::npub(&pk),
+            tx,
+        })
     }
 
     /// Terminal sessions members have open on this device.
     #[must_use]
     pub fn terminal_sessions(&self) -> Vec<TerminalSession> {
-        let Ok(m) = self.inner.terminals.lock() else { return Vec::new() };
+        let Ok(m) = self.inner.terminals.lock() else {
+            return Vec::new();
+        };
         let mut v: Vec<TerminalSession> = m
             .iter()
-            .map(|(id, e)| TerminalSession { id: *id, peer: noscat_core::npub(&e.peer), secs: e.started.elapsed().as_secs() })
+            .map(|(id, e)| TerminalSession {
+                id: *id,
+                peer: noscat_core::npub(&e.peer),
+                secs: e.started.elapsed().as_secs(),
+            })
             .collect();
         v.sort_by_key(|t| t.id);
         v
@@ -2498,7 +3046,12 @@ impl Client {
     /// End a session open on this device (its shell is killed). Whether it
     /// was open.
     pub fn end_terminal(&self, id: u64) -> bool {
-        self.inner.terminals.lock().ok().and_then(|mut m| m.get_mut(&id).and_then(|e| e.end.take())).is_some_and(|tx| tx.send(()).is_ok())
+        self.inner
+            .terminals
+            .lock()
+            .ok()
+            .and_then(|mut m| m.get_mut(&id).and_then(|e| e.end.take()))
+            .is_some_and(|tx| tx.send(()).is_ok())
     }
 
     // ---- receiving -------------------------------------------------------
@@ -2514,36 +3067,58 @@ impl Client {
 
     /// Receive files into `out_dir`, and bridge members' other streams to
     /// `bridge_to` when set. Returns the data plane's UDP address.
-    pub fn up(&self, out_dir: PathBuf, bridge_to: Option<SocketAddr>) -> Result<SocketAddr, ClientError> {
+    pub fn up(
+        &self,
+        out_dir: PathBuf,
+        bridge_to: Option<SocketAddr>,
+    ) -> Result<SocketAddr, ClientError> {
         std::fs::create_dir_all(&out_dir)?;
         {
-            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut s = self
+                .inner
+                .serving
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             s.inbox = Some(out_dir);
             s.bridge = bridge_to;
         }
         self.inner.start_probing();
         self.inner.rt().block_on(self.inner.ensure_proxy());
         let addr = self.local_addr();
-        self.inner.emit(Event::Listening { npub: self.inner.npub.clone(), addr });
+        self.inner.emit(Event::Listening {
+            npub: self.inner.npub.clone(),
+            addr,
+        });
         Ok(addr)
     }
 
     /// Accept files into `out_dir` (without changing the bridge).
     pub fn receive_file(&self, out_dir: PathBuf) {
-        let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut s = self
+            .inner
+            .serving
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         s.inbox = Some(out_dir);
     }
 
     /// Bridge every member stream to the TCP service at `to`.
     pub fn expose(&self, to: SocketAddr) -> Result<SocketAddr, ClientError> {
         {
-            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut s = self
+                .inner
+                .serving
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             s.bridge = Some(to);
         }
         self.inner.start_probing();
         self.inner.rt().block_on(self.inner.ensure_proxy());
         let addr = self.local_addr();
-        self.inner.emit(Event::Listening { npub: self.inner.npub.clone(), addr });
+        self.inner.emit(Event::Listening {
+            npub: self.inner.npub.clone(),
+            addr,
+        });
         Ok(addr)
     }
 
@@ -2555,7 +3130,11 @@ impl Client {
     /// [`Client::add_service`].
     pub fn serve_port(&self, port: u16, enabled: bool) {
         {
-            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut s = self
+                .inner
+                .serving
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if enabled {
                 s.ports.insert(port);
             } else {
@@ -2568,7 +3147,12 @@ impl Client {
     /// The quick exposes running ([`Client::serve_port`]), by port.
     #[must_use]
     pub fn served_ports(&self) -> Vec<u16> {
-        let mut v: Vec<u16> = self.inner.serving.lock().map(|s| s.ports.iter().copied().collect()).unwrap_or_default();
+        let mut v: Vec<u16> = self
+            .inner
+            .serving
+            .lock()
+            .map(|s| s.ports.iter().copied().collect())
+            .unwrap_or_default();
         v.sort_unstable();
         v
     }
@@ -2584,7 +3168,11 @@ impl Client {
     #[must_use]
     pub fn suggest_services(&self, all: bool) -> Vec<Suggestion> {
         let saved = self.services();
-        let mut skip: Vec<u16> = saved.iter().filter(|s| s.host.is_none()).map(|s| s.port).collect();
+        let mut skip: Vec<u16> = saved
+            .iter()
+            .filter(|s| s.host.is_none())
+            .map(|s| s.port)
+            .collect();
         skip.extend(self.served_ports());
         skip.extend(self.proxy_port());
         let taken: Vec<String> = saved.into_iter().map(|s| s.name).collect();
@@ -2599,7 +3187,10 @@ impl Client {
     #[must_use]
     pub fn suggest_network_services(&self, wait: Duration) -> Vec<Suggestion> {
         let saved = self.services();
-        let skip: Vec<(std::net::IpAddr, u16)> = saved.iter().filter_map(|s| s.host.map(|h| (h, s.port))).collect();
+        let skip: Vec<(std::net::IpAddr, u16)> = saved
+            .iter()
+            .filter_map(|s| s.host.map(|h| (h, s.port)))
+            .collect();
         let taken: Vec<String> = saved.into_iter().map(|s| s.name).collect();
         suggest::network(wait, &skip, &taken)
     }
@@ -2607,7 +3198,11 @@ impl Client {
     /// This device's saved services, in the order added.
     #[must_use]
     pub fn services(&self) -> Vec<Service> {
-        self.inner.services.lock().map(|s| s.clone()).unwrap_or_default()
+        self.inner
+            .services
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
     }
 
     /// Save a service and announce it: members may then connect to
@@ -2629,14 +3224,20 @@ impl Client {
     ///
     /// # Errors
     /// As [`Client::add_service`], or a bad device in the rule.
-    pub fn add_service_with(&self, service: Service, access: Option<&ServiceAccess>) -> Result<(), ClientError> {
+    pub fn add_service_with(
+        &self,
+        service: Service,
+        access: Option<&ServiceAccess>,
+    ) -> Result<(), ClientError> {
         noscat_core::services::check_name(&service.name).map_err(ClientError::Invalid)?;
         let rule = access.map(ServiceAccess::to_core).transpose()?;
         let old = self.services().into_iter().find(|s| s.name == service.name);
         let existed = old.is_some();
         // A service that now leads somewhere else ends what was open on
         // the old target.
-        let moved = old.as_ref().is_some_and(|o| o.port != service.port || o.host != service.host);
+        let moved = old
+            .as_ref()
+            .is_some_and(|o| o.port != service.port || o.host != service.host);
         let was_lan = old.as_ref().is_some_and(|o| o.host.is_some());
         let name = service.name.clone();
         if service.port == 0 {
@@ -2648,12 +3249,17 @@ impl Client {
         let lan = service.host.is_some();
         {
             let mut v = locked(&self.inner.services, "services")?;
-            if let Some(other) = v.iter().find(|s| s.port == service.port && s.host == service.host && s.name != service.name) {
+            if let Some(other) = v.iter().find(|s| {
+                s.port == service.port && s.host == service.host && s.name != service.name
+            }) {
                 let what = match service.host {
                     Some(ip) => format!("{}", SocketAddr::new(ip, service.port)),
                     None => format!("port {}", service.port),
                 };
-                return Err(ClientError::Invalid(format!("{what} is already the service {}", other.name)));
+                return Err(ClientError::Invalid(format!(
+                    "{what} is already the service {}",
+                    other.name
+                )));
             }
             let mut next = v.clone();
             match next.iter_mut().find(|s| s.name == service.name) {
@@ -2661,7 +3267,10 @@ impl Client {
                 None => next.push(service),
             }
             if next.len() > noscat_core::services::MAX_SERVICES {
-                return Err(ClientError::Invalid(format!("at most {} services", noscat_core::services::MAX_SERVICES)));
+                return Err(ClientError::Invalid(format!(
+                    "at most {} services",
+                    noscat_core::services::MAX_SERVICES
+                )));
             }
             {
                 let mut a = locked(&self.inner.access, "access settings")?;
@@ -2672,7 +3281,12 @@ impl Client {
                     // a service on this device turned into one too, which
                     // must not keep a rule meant for a local port.
                     None if lan && !was_lan => {
-                        a.set_service_rule(&name, noscat_core::access::ServiceRule::Chosen { devices: std::collections::BTreeSet::default() })?;
+                        a.set_service_rule(
+                            &name,
+                            noscat_core::access::ServiceRule::Chosen {
+                                devices: std::collections::BTreeSet::default(),
+                            },
+                        )?;
                     }
                     // A new service never inherits a rule left by an old one.
                     None if !existed => a.forget_service(&name)?,
@@ -2706,9 +3320,10 @@ impl Client {
                 *v = next;
                 // A later service by this name starts without its rule.
                 if let Ok(mut a) = self.inner.access.lock()
-                    && let Err(e) = a.forget_service(name) {
-                        tracing::warn!("dropping the rule of removed service {name}: {e}");
-                    }
+                    && let Err(e) = a.forget_service(name)
+                {
+                    tracing::warn!("dropping the rule of removed service {name}: {e}");
+                }
                 true
             }
         };
@@ -2734,7 +3349,11 @@ impl Client {
     /// members' web services that answers. Kept on this device only.
     #[must_use]
     pub fn shared_services(&self) -> Vec<SharedService> {
-        self.inner.shared.lock().map(|s| s.list()).unwrap_or_default()
+        self.inner
+            .shared
+            .lock()
+            .map(|s| s.list())
+            .unwrap_or_default()
     }
 
     /// Save a shared name, replacing one by that name (0.10.0). Its hosts
@@ -2758,7 +3377,11 @@ impl Client {
     /// while the proxy runs and the name is saved.
     #[must_use]
     pub fn shared_url(&self, name: &str) -> Option<String> {
-        let saved = self.inner.shared.lock().is_ok_and(|s| s.get(name).is_some());
+        let saved = self
+            .inner
+            .shared
+            .lock()
+            .is_ok_and(|s| s.get(name).is_some());
         let port = self.proxy_port()?;
         saved.then(|| format!("http://{name}.{}.localhost:{port}", shared::SHARED_LABEL))
     }
@@ -2774,14 +3397,19 @@ impl Client {
     /// [`Client::expose`] started it.
     #[must_use]
     pub fn proxy_port(&self) -> Option<u16> {
-        self.inner.rt().block_on(async { self.inner.proxy.lock().await.as_ref().map(|p| p.port()) })
+        self.inner
+            .rt()
+            .block_on(async { self.inner.proxy.lock().await.as_ref().map(|p| p.port()) })
     }
 
     // ---- sending ---------------------------------------------------------
 
     /// A byte stream to the member's default service.
     pub fn connect(&self, target: &str) -> Result<MeshStream, ClientError> {
-        let (_, send, recv) = self.inner.rt().block_on(self.inner.open_forward(target, 0))?;
+        let (_, send, recv) = self
+            .inner
+            .rt()
+            .block_on(self.inner.open_forward(target, 0))?;
         Ok(MeshStream { send, recv })
     }
 
@@ -2793,7 +3421,10 @@ impl Client {
             let (peer, s, r) = inner.open_forward(target, 0).await?;
             let res = bridge_stdio(s, r).await;
             if let Err(e) = &res {
-                inner.emit(Event::Stopped { what: "stdio", error: Some(format!("{peer}: {e}")) });
+                inner.emit(Event::Stopped {
+                    what: "stdio",
+                    error: Some(format!("{peer}: {e}")),
+                });
             }
             res
         })?;
@@ -2805,12 +3436,21 @@ impl Client {
     pub fn serve_stdio(&self) -> Result<(), ClientError> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
-            let mut s = self.inner.serving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut s = self
+                .inner
+                .serving
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             s.stdio = Some(tx);
         }
-        self.inner.emit(Event::Listening { npub: self.inner.npub.clone(), addr: self.local_addr() });
+        self.inner.emit(Event::Listening {
+            npub: self.inner.npub.clone(),
+            addr: self.local_addr(),
+        });
         self.inner.rt().block_on(async {
-            let (_peer, s, r) = rx.await.map_err(|_| ClientError::Stream("stopped".into()))?;
+            let (_peer, s, r) = rx
+                .await
+                .map_err(|_| ClientError::Stream("stopped".into()))?;
             bridge_stdio(s, r).await
         })?;
         Ok(())
@@ -2820,13 +3460,21 @@ impl Client {
     /// `ChatFailed`.
     pub fn send_chat(&self, target: &str, text: &str) {
         let inner = self.inner.clone();
-        self.inner.rt().spawn(inner.send_text(target.to_string(), TextKind::Chat, text.to_string()));
+        self.inner.rt().spawn(inner.send_text(
+            target.to_string(),
+            TextKind::Chat,
+            text.to_string(),
+        ));
     }
 
     /// Share text for the member's clipboard; same delivery events as chat.
     pub fn send_clipboard(&self, target: &str, text: &str) {
         let inner = self.inner.clone();
-        self.inner.rt().spawn(inner.send_text(target.to_string(), TextKind::Clipboard, text.to_string()));
+        self.inner.rt().spawn(inner.send_text(
+            target.to_string(),
+            TextKind::Clipboard,
+            text.to_string(),
+        ));
     }
 
     /// Send a file. Returns the transfer id; `TransferStarted`, progress
@@ -2838,7 +3486,11 @@ impl Client {
         let id = self.inner.next_transfer_id.fetch_add(1, Ordering::Relaxed);
         // Held across the spawn: the task's own cleanup (it may fail at
         // once) waits for its entry to exist, so none is left behind.
-        let mut sends = self.inner.sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sends = self
+            .inner
+            .sends
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let task = self.inner.rt().spawn({
             let inner = inner.clone();
             let key = key.clone();
@@ -2847,15 +3499,31 @@ impl Client {
                     let pk = parse_target(&target)?;
                     let peer = noscat_core::npub(&pk);
                     let size = tokio::fs::metadata(&path).await?.len();
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    inner.emit(Event::TransferStarted { id, peer: peer.clone(), name, size, incoming: false, path: Some(path.clone()) });
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    inner.emit(Event::TransferStarted {
+                        id,
+                        peer: peer.clone(),
+                        name,
+                        size,
+                        incoming: false,
+                        path: Some(path.clone()),
+                    });
                     let c = inner.conn(pk).await?;
                     let mut last_pct = u64::MAX;
                     apps::send_file(&c, &path, |sent, total| {
                         let pct = (sent * 100).checked_div(total).unwrap_or(100);
                         if pct != last_pct {
                             last_pct = pct;
-                            inner.emit(Event::TransferProgress { id, peer: peer.clone(), path: path.clone(), sent, total });
+                            inner.emit(Event::TransferProgress {
+                                id,
+                                peer: peer.clone(),
+                                path: path.clone(),
+                                sent,
+                                total,
+                            });
                         }
                     })
                     .await?;
@@ -2863,13 +3531,25 @@ impl Client {
                 }
                 .await;
                 match res {
-                    Ok(peer) => inner.emit(Event::TransferDone { id, peer, path: path.clone() }),
-                    Err(e) => inner.emit(Event::TransferFailed { id, peer: target.clone(), path: Some(path.clone()), error: e.to_string() }),
+                    Ok(peer) => inner.emit(Event::TransferDone {
+                        id,
+                        peer,
+                        path: path.clone(),
+                    }),
+                    Err(e) => inner.emit(Event::TransferFailed {
+                        id,
+                        peer: target.clone(),
+                        path: Some(path.clone()),
+                        error: e.to_string(),
+                    }),
                 }
                 // Only this send's entry: others of the same path to the
                 // same member may still run.
                 {
-                    let mut m = inner.sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut m = inner
+                        .sends
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some(v) = m.get_mut(&key) {
                         v.retain(|(i, _)| *i != id);
                         if v.is_empty() {
@@ -2879,7 +3559,10 @@ impl Client {
                 }
             }
         });
-        sends.entry(key).or_default().push((id, task.abort_handle()));
+        sends
+            .entry(key)
+            .or_default()
+            .push((id, task.abort_handle()));
         id
     }
 
@@ -2896,7 +3579,11 @@ impl Client {
         let any = !handles.is_empty();
         for (id, h) in handles {
             h.abort();
-            self.inner.emit(Event::TransferCancelled { id, peer: target.to_string(), path: path.to_path_buf() });
+            self.inner.emit(Event::TransferCancelled {
+                id,
+                peer: target.to_string(),
+                path: path.to_path_buf(),
+            });
         }
         any
     }
@@ -2920,11 +3607,21 @@ impl Client {
         self.forward_to(target, local, service.port, Some(service.clone()))
     }
 
-    fn forward_to(&self, target: &str, local: SocketAddr, remote_port: u16, service: Option<Service>) -> u64 {
+    fn forward_to(
+        &self,
+        target: &str,
+        local: SocketAddr,
+        remote_port: u16,
+        service: Option<Service>,
+    ) -> u64 {
         let id = self.inner.next_forward_id.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(tokio::sync::Notify::new());
         {
-            let mut m = self.inner.forwards.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m = self
+                .inner
+                .forwards
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             m.insert(
                 id,
                 ForwardEntry {
@@ -2974,7 +3671,10 @@ impl Client {
             .err()
             .map(|e| e.to_string());
             {
-                let mut m = inner.forwards.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut m = inner
+                    .forwards
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 m.remove(&id);
             }
             inner.emit(Event::ForwardStopped { id, error });
@@ -2985,8 +3685,12 @@ impl Client {
     /// Running forwards.
     #[must_use]
     pub fn list_forwards(&self) -> Vec<ForwardInfo> {
-        let mut v: Vec<ForwardInfo> =
-            self.inner.forwards.lock().map(|m| m.values().map(|e| e.info.clone()).collect()).unwrap_or_default();
+        let mut v: Vec<ForwardInfo> = self
+            .inner
+            .forwards
+            .lock()
+            .map(|m| m.values().map(|e| e.info.clone()).collect())
+            .unwrap_or_default();
         v.sort_by_key(|f| f.id);
         v
     }
@@ -2994,7 +3698,12 @@ impl Client {
     /// Stop a forward and the connections running through it;
     /// `ForwardStopped` confirms it.
     pub fn cancel_forward(&self, id: u64) -> bool {
-        let entry = self.inner.forwards.lock().ok().and_then(|m| m.get(&id).map(|e| e.cancel.clone()));
+        let entry = self
+            .inner
+            .forwards
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&id).map(|e| e.cancel.clone()));
         match entry {
             Some(c) => {
                 c.notify_one();
@@ -3030,8 +3739,15 @@ async fn bridge_stdio(mut s: SendStream, mut r: RecvStream) -> Result<(), Client
 /// Roster order: this device, then named members by name, then the
 /// unnamed; ties by npub. [`Client::members`] and the proxy's directory
 /// (so `mesh_services`) both sort by it.
-pub(crate) fn roster_key(this_device: bool, name: Option<&str>, npub: &str) -> (bool, bool, Option<String>, String) {
-    let name = name.map(str::trim).filter(|n| !n.is_empty()).map(str::to_lowercase);
+pub(crate) fn roster_key(
+    this_device: bool,
+    name: Option<&str>,
+    npub: &str,
+) -> (bool, bool, Option<String>, String) {
+    let name = name
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_lowercase);
     (!this_device, name.is_none(), name, npub.to_string())
 }
 
@@ -3064,7 +3780,10 @@ mod tests {
     fn utc_now_is_a_plausible_timestamp() {
         let t = super::utc_now();
         assert_eq!(t.len(), 20, "{t}");
-        assert!(t.starts_with("20") && t.ends_with('Z') && &t[10..11] == "T", "{t}");
+        assert!(
+            t.starts_with("20") && t.ends_with('Z') && &t[10..11] == "T",
+            "{t}"
+        );
     }
 
     #[test]
@@ -3079,6 +3798,9 @@ mod tests {
         ];
         sort_members(&mut v);
         let order: Vec<&str> = v.iter().map(|m| m.npub.as_str()).collect();
-        assert_eq!(order, ["npub1z", "npub1e", "npub1b", "npub1c", "npub1a", "npub1d"]);
+        assert_eq!(
+            order,
+            ["npub1z", "npub1e", "npub1b", "npub1c", "npub1a", "npub1d"]
+        );
     }
 }

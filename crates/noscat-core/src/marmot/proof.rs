@@ -52,7 +52,13 @@ pub fn sign(
     mls_signature_key: &[u8],
 ) -> [u8; PROOF_LEN] {
     let signer = keys.public_key();
-    let id = proof_event_id(&signer, created_at.max(1), ciphersuite, signature_scheme, mls_signature_key);
+    let id = proof_event_id(
+        &signer,
+        created_at.max(1),
+        ciphersuite,
+        signature_scheme,
+        mls_signature_key,
+    );
     let sig = keys.sign_schnorr(id.to_bytes());
     let mut out = [0u8; PROOF_LEN];
     out[..32].copy_from_slice(&signer.to_bytes());
@@ -77,8 +83,10 @@ pub fn verify(
     if signer_bytes != credential_identity {
         return Err(ProofError("signer is not the credential identity"));
     }
-    let xonly = XOnlyPublicKey::from_slice(signer_bytes).map_err(|_| ProofError("signer is not an x-only key"))?;
-    let signer = PublicKey::from_slice(signer_bytes).map_err(|_| ProofError("signer is not an x-only key"))?;
+    let xonly = XOnlyPublicKey::from_slice(signer_bytes)
+        .map_err(|_| ProofError("signer is not an x-only key"))?;
+    let signer = PublicKey::from_slice(signer_bytes)
+        .map_err(|_| ProofError("signer is not an x-only key"))?;
     let mut ts = [0u8; 8];
     ts.copy_from_slice(&proof[32..40]);
     let created_at = u64::from_be_bytes(ts);
@@ -86,7 +94,13 @@ pub fn verify(
         return Err(ProofError("created_at out of range"));
     }
     let sig = Signature::from_slice(&proof[40..]).map_err(|_| ProofError("malformed signature"))?;
-    let id = proof_event_id(&signer, created_at, ciphersuite, signature_scheme, mls_signature_key);
+    let id = proof_event_id(
+        &signer,
+        created_at,
+        ciphersuite,
+        signature_scheme,
+        mls_signature_key,
+    );
     Secp256k1::verification_only()
         .verify_schnorr(&sig, &id.to_bytes(), &xonly)
         .map_err(|_| ProofError("signature does not verify"))
@@ -107,8 +121,17 @@ mod tests {
         .unwrap();
         let signer = &component[..32];
         let key: Vec<u8> = (0u8..32).collect();
-        let id = proof_event_id(&PublicKey::from_slice(signer).unwrap(), 1_700_000_000, 1, 0x0807, &key);
-        assert_eq!(id.to_hex(), "b7e9a15dd85990fb0f49c33db3cc9875f73986207b038404ceb6b7fec4e0af6b");
+        let id = proof_event_id(
+            &PublicKey::from_slice(signer).unwrap(),
+            1_700_000_000,
+            1,
+            0x0807,
+            &key,
+        );
+        assert_eq!(
+            id.to_hex(),
+            "b7e9a15dd85990fb0f49c33db3cc9875f73986207b038404ceb6b7fec4e0af6b"
+        );
         verify(&component, signer, 1, 0x0807, &key).unwrap();
         // Any change to the signed inputs breaks it.
         assert!(verify(&component, signer, 1, 0x0807, &[0u8; 32]).is_err());
@@ -121,6 +144,15 @@ mod tests {
         let proof = sign(&keys, 1_800_000_000, 1, 0x0807, b"leafkey");
         let me = keys.public_key().to_bytes();
         verify(&proof, &me, 1, 0x0807, b"leafkey").unwrap();
-        assert!(verify(&proof, &Keys::generate().public_key().to_bytes(), 1, 0x0807, b"leafkey").is_err());
+        assert!(
+            verify(
+                &proof,
+                &Keys::generate().public_key().to_bytes(),
+                1,
+                0x0807,
+                b"leafkey"
+            )
+            .is_err()
+        );
     }
 }

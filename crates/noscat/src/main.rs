@@ -166,7 +166,7 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1")]
         bind: IpAddr,
         /// A port the member serves (one of its services, `noscat expose list`)
-    /// [default: its default service].
+        /// [default: its default service].
         #[arg(long, default_value_t = 0, conflicts_with = "service")]
         remote_port: u16,
         /// One of the member's services, by name (`noscat expose list`):
@@ -368,7 +368,12 @@ enum ServiceCommand {
 /// options, then the global ones (`--reachable` last: with no address it
 /// would otherwise swallow the next word). Paths are absolute, since a
 /// service starts elsewhere.
-fn service_argv(cli_dir: Option<&Path>, verbose: bool, d: &DeviceArgs, up: &UpArgs) -> Result<Vec<String>> {
+fn service_argv(
+    cli_dir: Option<&Path>,
+    verbose: bool,
+    d: &DeviceArgs,
+    up: &UpArgs,
+) -> Result<Vec<String>> {
     let exe = std::env::current_exe().context("cannot find this executable")?;
     let exe = std::fs::canonicalize(&exe).unwrap_or(exe);
     let abs = |p: &Path| std::path::absolute(p).map(|p| p.to_string_lossy().into_owned());
@@ -389,9 +394,11 @@ fn service_argv(cli_dir: Option<&Path>, verbose: bool, d: &DeviceArgs, up: &UpAr
         a.push("--verbose".into());
     }
     // An explicit dir, or NOSCAT_DIR (the service has no such variable).
-    let dir = cli_dir
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("NOSCAT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from));
+    let dir = cli_dir.map(Path::to_path_buf).or_else(|| {
+        std::env::var_os("NOSCAT_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+    });
     if let Some(dir) = dir {
         a.extend(["--dir".into(), abs(&dir)?]);
     }
@@ -577,7 +584,9 @@ fn service_at(at: &str) -> Result<(Option<IpAddr>, u16), String> {
     }
     match at.parse::<SocketAddr>() {
         Ok(a) => Ok((Some(a.ip()), a.port())),
-        Err(_) => Err(format!("{at:?} is neither a port nor ADDRESS:PORT (an IP address: hostnames are not used)")),
+        Err(_) => Err(format!(
+            "{at:?} is neither a port nor ADDRESS:PORT (an IP address: hostnames are not used)"
+        )),
     }
 }
 
@@ -591,7 +600,10 @@ fn default_dir() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     if let Some(h) = std::env::var_os("HOME") {
-        return PathBuf::from(h).join("Library").join("Application Support").join("noscat");
+        return PathBuf::from(h)
+            .join("Library")
+            .join("Application Support")
+            .join("noscat");
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -629,12 +641,21 @@ fn config(dir: &Path, d: &DeviceArgs) -> Result<ClientConfig> {
     let reachable = match d.reachable.as_deref() {
         None => None,
         Some("") => Some(None),
-        Some(a) => Some(Some(a.parse().with_context(|| format!("bad --reachable address {a:?}"))?)),
+        Some(a) => Some(Some(
+            a.parse()
+                .with_context(|| format!("bad --reachable address {a:?}"))?,
+        )),
     };
     let mut static_peers = Vec::new();
     for p in &d.peers {
-        let (who, addr) = p.rsplit_once('@').with_context(|| format!("--peer wants <npub>@<ip:port>, got {p:?}"))?;
-        static_peers.push((who.to_string(), addr.parse().with_context(|| format!("bad address in --peer {p:?}"))?));
+        let (who, addr) = p
+            .rsplit_once('@')
+            .with_context(|| format!("--peer wants <npub>@<ip:port>, got {p:?}"))?;
+        static_peers.push((
+            who.to_string(),
+            addr.parse()
+                .with_context(|| format!("bad address in --peer {p:?}"))?,
+        ));
     }
     Ok(ClientConfig {
         identity: identity(dir),
@@ -674,7 +695,10 @@ fn start_service(dir: &Path, d: &DeviceArgs, rt: &tokio::runtime::Runtime) -> Re
             return Ok(ctx);
         }
         if rt.block_on(control::service_running(dir)) {
-            bail!("this device is already running (another noscat process uses {})", dir.display());
+            bail!(
+                "this device is already running (another noscat process uses {})",
+                dir.display()
+            );
         }
         if std::time::Instant::now() >= deadline {
             bail!(
@@ -684,7 +708,10 @@ fn start_service(dir: &Path, d: &DeviceArgs, rt: &tokio::runtime::Runtime) -> Re
             );
         }
         if !said {
-            eprintln!("# waiting for another noscat command to finish with {}", dir.display());
+            eprintln!(
+                "# waiting for another noscat command to finish with {}",
+                dir.display()
+            );
             said = true;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -693,7 +720,10 @@ fn start_service(dir: &Path, d: &DeviceArgs, rt: &tokio::runtime::Runtime) -> Re
 
 /// Wait up to [`HOLDER_WAIT`] for the process holding `dir` to answer on
 /// its control channel.
-fn wait_for_holder(dir: &Path, rt: &tokio::runtime::Runtime) -> Result<(tokio::net::TcpStream, String)> {
+fn wait_for_holder(
+    dir: &Path,
+    rt: &tokio::runtime::Runtime,
+) -> Result<(tokio::net::TcpStream, String)> {
     let deadline = std::time::Instant::now() + HOLDER_WAIT;
     while std::time::Instant::now() < deadline {
         if let Some(c) = rt.block_on(control::connect(dir)) {
@@ -701,7 +731,10 @@ fn wait_for_holder(dir: &Path, rt: &tokio::runtime::Runtime) -> Result<(tokio::n
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    bail!("another noscat process is using {} and does not answer", dir.display());
+    bail!(
+        "another noscat process is using {} and does not answer",
+        dir.display()
+    );
 }
 
 /// As [`start`]; `join_relays` (a pairing code's) are the only relays used
@@ -749,8 +782,17 @@ fn show(reply: Reply) {
 
 /// One join request: its name (the device's own claim), its npub and age.
 fn request_line(r: &control::RequestRow) -> String {
-    let name = r.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("(no name)");
-    let age = if r.age_secs < 60 { "just now".to_string() } else { format!("{} min ago", r.age_secs / 60) };
+    let name = r
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or("(no name)");
+    let age = if r.age_secs < 60 {
+        "just now".to_string()
+    } else {
+        format!("{} min ago", r.age_secs / 60)
+    };
     format!("{name}  {}  code {}  asked {age}", r.npub, r.code)
 }
 
@@ -781,9 +823,16 @@ fn requests(dir: &Path, d: &DeviceArgs) -> Result<()> {
             break;
         }
         if matches!(answer.trim(), "y" | "Y" | "yes")
-            && let Err(e) = dev.call(&rt, Op::Invite { target: r.npub.clone() }, show) {
-                eprintln!("# could not invite {}: {e}", r.npub);
-            }
+            && let Err(e) = dev.call(
+                &rt,
+                Op::Invite {
+                    target: r.npub.clone(),
+                },
+                show,
+            )
+        {
+            eprintln!("# could not invite {}: {e}", r.npub);
+        }
     }
     Ok(())
 }
@@ -808,7 +857,12 @@ impl<'a> Dev<'a> {
         Ok(Dev::Remote(dir))
     }
 
-    fn call(&self, rt: &tokio::runtime::Runtime, op: Op, mut show: impl FnMut(Reply)) -> Result<()> {
+    fn call(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        op: Op,
+        mut show: impl FnMut(Reply),
+    ) -> Result<()> {
         match self {
             Dev::Remote(dir) => {
                 let (conn, token) = rt
@@ -863,9 +917,17 @@ fn run_op(dir: &Path, d: &DeviceArgs, op: Op) -> Result<()> {
     };
     let res = if let Op::Pipe { target } = &op {
         ctx.client.pipe_stdio(target).map_err(anyhow::Error::from)
-    } else if let Op::Shell { target, cols, rows, term } = op {
+    } else if let Op::Shell {
+        target,
+        cols,
+        rows,
+        term,
+    } = op
+    {
         let code = rt.block_on(async {
-            let stream = control::open_shell(&ctx, target, cols, rows, term, show).await.map_err(|e| anyhow::anyhow!(e))?;
+            let stream = control::open_shell(&ctx, target, cols, rows, term, show)
+                .await
+                .map_err(|e| anyhow::anyhow!(e))?;
             shell::run(stream).await
         });
         control::remove(dir);
@@ -902,7 +964,10 @@ fn spawn_printer(ctx: &Ctx, accept_joins: bool) {
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => return,
             };
-            if matches!(ev, Event::Roster { .. } | Event::MemberSeen { .. } | Event::MeshJoined { .. }) {
+            if matches!(
+                ev,
+                Event::Roster { .. } | Event::MemberSeen { .. } | Event::MeshJoined { .. }
+            ) {
                 members = client.members();
             }
             ui::print_event(&ev, &members);
@@ -921,7 +986,10 @@ fn auto_invite(client: &Client, peer: String, name: Option<String>) {
         let who = name.unwrap_or_else(|| "the device".into());
         match client.invite(&peer) {
             Ok(i) if i.welcome_accepted => eprintln!("# ✅ invited {who} ({peer})"),
-            Ok(_) => eprintln!("# ⚠️  {}", ui::invited_line(&format!("{who} ({peer})"), false)),
+            Ok(_) => eprintln!(
+                "# ⚠️  {}",
+                ui::invited_line(&format!("{who} ({peer})"), false)
+            ),
             Err(e) => eprintln!("# ❌ could not invite {who} ({peer}): {e}"),
         }
     });
@@ -936,22 +1004,38 @@ fn print_qr(target: &str) {
 }
 
 /// Run a device in the foreground until Ctrl-C.
-fn run_device(dir: &Path, d: &DeviceArgs, accept_joins: bool, setup: impl FnOnce(&Client) -> Result<()>) -> Result<()> {
+fn run_device(
+    dir: &Path,
+    d: &DeviceArgs,
+    accept_joins: bool,
+    setup: impl FnOnce(&Client) -> Result<()>,
+) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let ctx = start_service(dir, d, &rt)?;
     spawn_printer(&ctx, accept_joins);
     setup(&ctx.client)?;
     if accept_joins {
-        eprintln!("# 🚪 accepting joins: any device that asks is added (anyone who knows this npub and address can ask)");
+        eprintln!(
+            "# 🚪 accepting joins: any device that asks is added (anyone who knows this npub and address can ask)"
+        );
     }
     if ctx.client.in_mesh() {
-        eprintln!("# 🐈 mesh {:?}; scan the QR on a new device to join it", ctx.client.mesh_name().unwrap_or_default());
+        eprintln!(
+            "# 🐈 mesh {:?}; scan the QR on a new device to join it",
+            ctx.client.mesh_name().unwrap_or_default()
+        );
     } else {
-        eprintln!("# not in a mesh yet: `noscat mesh create <name>` or `noscat mesh join '<code>'` (in another terminal)");
+        eprintln!(
+            "# not in a mesh yet: `noscat mesh create <name>` or `noscat mesh join '<code>'` (in another terminal)"
+        );
     }
     // A service's log is no screen: requests stay with the device that
     // last showed its code.
-    let code = if std::io::IsTerminal::is_terminal(&std::io::stderr()) { ctx.client.open_pairing() } else { ctx.client.pairing_uri() };
+    let code = if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        ctx.client.open_pairing()
+    } else {
+        ctx.client.pairing_uri()
+    };
     print_qr(&code);
     ui::spawn_chat_repl(ctx.client.clone(), name_file(dir));
     rt.block_on(asked_to_stop())?;
@@ -1017,7 +1101,10 @@ fn main() -> Result<()> {
     };
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(filter));
-    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
 
     let dir = cli.dir.clone().unwrap_or_else(default_dir);
     let d = &cli.device;
@@ -1043,14 +1130,18 @@ fn main() -> Result<()> {
         Command::Service(cmd) => match cmd {
             ServiceCommand::Install { up } => {
                 if std::env::var("NOSCAT_IDENTITY").is_ok_and(|s| !s.trim().is_empty()) {
-                    bail!("NOSCAT_IDENTITY is set, but a service uses the identity file in the device directory; unset it");
+                    bail!(
+                        "NOSCAT_IDENTITY is set, but a service uses the identity file in the device directory; unset it"
+                    );
                 }
                 // A device already running here that is not the service
                 // (a `noscat up` in a terminal) would make the service fail.
                 if !service::active() {
                     let rt = tokio::runtime::Runtime::new()?;
                     if rt.block_on(control::connect(&dir)).is_some() {
-                        bail!("this device is already running (a `noscat up`?); stop it, then install the service");
+                        bail!(
+                            "this device is already running (a `noscat up`?); stop it, then install the service"
+                        );
                     }
                 }
                 let argv = service_argv(cli.dir.as_deref(), cli.verbose, d, &up)?;
@@ -1060,7 +1151,12 @@ fn main() -> Result<()> {
             ServiceCommand::Uninstall => service::uninstall()?,
             ServiceCommand::Status => service::status()?,
         },
-        Command::Up(UpArgs { out, to, serve_ports, accept_joins }) => {
+        Command::Up(UpArgs {
+            out,
+            to,
+            serve_ports,
+            accept_joins,
+        }) => {
             let out = out.unwrap_or_else(|| {
                 noscat_core::home_dir().map_or_else(|| PathBuf::from("."), |h| h.join("Downloads"))
             });
@@ -1072,17 +1168,28 @@ fn main() -> Result<()> {
                 }
                 for p in &serve_ports {
                     c.serve_port(*p, true);
-                    eprintln!("# 🔓 exposing local port {p} to members (`--serve-port` is deprecated: `noscat expose {p}`)");
+                    eprintln!(
+                        "# 🔓 exposing local port {p} to members (`--serve-port` is deprecated: `noscat expose {p}`)"
+                    );
                 }
                 if let Some(port) = c.proxy_port() {
-                    eprintln!("# 🌐 members' web services open at http://<service>.<device>.localhost:{port} (`noscat expose list`)");
+                    eprintln!(
+                        "# 🌐 members' web services open at http://<service>.<device>.localhost:{port} (`noscat expose list`)"
+                    );
                 }
                 Ok(())
             })?;
         }
         Command::Expose { cmd: Some(cmd), .. } => {
             let op = match cmd {
-                ExposeCommand::Add { name, at, tcp, allow, everyone, nobody } => {
+                ExposeCommand::Add {
+                    name,
+                    at,
+                    tcp,
+                    allow,
+                    everyone,
+                    nobody,
+                } => {
                     let (host, port) = service_at(&at).map_err(anyhow::Error::msg)?;
                     let rule = if !allow.is_empty() {
                         Some(RuleKind::Chosen)
@@ -1093,21 +1200,42 @@ fn main() -> Result<()> {
                     } else {
                         None
                     };
-                    Op::ServiceAdd { name, port, host, tcp, rule, allow }
+                    Op::ServiceAdd {
+                        name,
+                        port,
+                        host,
+                        tcp,
+                        rule,
+                        allow,
+                    }
                 }
                 ExposeCommand::List => Op::Services,
                 ExposeCommand::Suggest { all, network } => Op::Suggest { all, network },
-                ExposeCommand::Allow { name, device } => Op::ServiceChoose { name, who: device, allow: true },
-                ExposeCommand::Deny { name, device } => Op::ServiceChoose { name, who: device, allow: false },
+                ExposeCommand::Allow { name, device } => Op::ServiceChoose {
+                    name,
+                    who: device,
+                    allow: true,
+                },
+                ExposeCommand::Deny { name, device } => Op::ServiceChoose {
+                    name,
+                    who: device,
+                    allow: false,
+                },
                 ExposeCommand::Rule { name, rule } => Op::ServiceRule { name, rule },
                 ExposeCommand::Remove { name } => Op::ServiceRemove { name },
             };
             run_op(&dir, d, op)?;
         }
-        Command::Expose { cmd: None, port: Some(port) } => {
+        Command::Expose {
+            cmd: None,
+            port: Some(port),
+        } => {
             run_op(&dir, d, Op::ExposePort { port })?;
         }
-        Command::Expose { cmd: None, port: None } => run_op(&dir, d, Op::Services)?,
+        Command::Expose {
+            cmd: None,
+            port: None,
+        } => run_op(&dir, d, Op::Services)?,
         Command::Shared { cmd } => {
             let op = match cmd {
                 SharedCommand::Add { name, hosts } => Op::SharedAdd { name, hosts },
@@ -1119,58 +1247,157 @@ fn main() -> Result<()> {
         Command::Serve => {
             let rt = tokio::runtime::Runtime::new()?;
             let ctx = start_service(&dir, d, &rt)?;
-            eprintln!("# 🐈 waiting for a member to `noscat pipe {}`", ctx.client.npub());
+            eprintln!(
+                "# 🐈 waiting for a member to `noscat pipe {}`",
+                ctx.client.npub()
+            );
             let res = ctx.client.serve_stdio();
             control::remove(&dir);
             res?;
         }
         Command::Pipe { target } => run_op(&dir, d, Op::Pipe { target })?,
         Command::Send { path, target } => {
-            let path = std::fs::canonicalize(&path).with_context(|| format!("cannot read {}", path.display()))?;
+            let path = std::fs::canonicalize(&path)
+                .with_context(|| format!("cannot read {}", path.display()))?;
             run_op(&dir, d, Op::Send { path, target })?;
         }
         Command::Chat { target, text } => {
-            run_op(&dir, d, Op::Text { target, text: text.join(" "), clipboard: false })?;
+            run_op(
+                &dir,
+                d,
+                Op::Text {
+                    target,
+                    text: text.join(" "),
+                    clipboard: false,
+                },
+            )?;
         }
         Command::Clip { target } => {
             let text = clipboard::get_system_clipboard()?;
             anyhow::ensure!(!text.is_empty(), "the clipboard is empty");
-            run_op(&dir, d, Op::Text { target, text, clipboard: true })?;
+            run_op(
+                &dir,
+                d,
+                Op::Text {
+                    target,
+                    text,
+                    clipboard: true,
+                },
+            )?;
         }
-        Command::Forward { target, port, bind, remote_port, service } => {
-            run_op(&dir, d, Op::Forward { target, local: SocketAddr::new(bind, port), remote_port, service })?;
+        Command::Forward {
+            target,
+            port,
+            bind,
+            remote_port,
+            service,
+        } => {
+            run_op(
+                &dir,
+                d,
+                Op::Forward {
+                    target,
+                    local: SocketAddr::new(bind, port),
+                    remote_port,
+                    service,
+                },
+            )?;
         }
         Command::Name { name } => {
             let name = name.join(" ");
             let name = name.trim();
             if name.is_empty() {
-                let n = d.name.clone().or_else(|| saved_name(&dir)).unwrap_or_else(noscat_core::default_device_name);
+                let n = d
+                    .name
+                    .clone()
+                    .or_else(|| saved_name(&dir))
+                    .unwrap_or_else(noscat_core::default_device_name);
                 println!("{n}");
             } else {
                 std::fs::create_dir_all(&dir)?;
-                noscat_core::fsutil::write_private_atomic(&name_file(&dir), format!("{name}\n").as_bytes())?;
-                run_op(&dir, d, Op::Rename { name: name.to_string() })?;
+                noscat_core::fsutil::write_private_atomic(
+                    &name_file(&dir),
+                    format!("{name}\n").as_bytes(),
+                )?;
+                run_op(
+                    &dir,
+                    d,
+                    Op::Rename {
+                        name: name.to_string(),
+                    },
+                )?;
             }
         }
         Command::Shell { target } => {
             let (cols, rows, term) = shell::local_terminal();
-            run_op(&dir, d, Op::Shell { target, cols, rows, term })?;
+            run_op(
+                &dir,
+                d,
+                Op::Shell {
+                    target,
+                    cols,
+                    rows,
+                    term,
+                },
+            )?;
         }
-        Command::Sessions { cmd } => run_op(&dir, d, Op::Sessions { end: cmd.map(|SessionsCommand::End { id }| id) })?,
+        Command::Sessions { cmd } => run_op(
+            &dir,
+            d,
+            Op::Sessions {
+                end: cmd.map(|SessionsCommand::End { id }| id),
+            },
+        )?,
         Command::Access { cmd } => match cmd {
             None => run_op(&dir, d, Op::Access)?,
             Some(AccessCommand::Reset { who }) => run_op(&dir, d, Op::ResetAccess { who })?,
-            Some(AccessCommand::Block { who }) => run_op(&dir, d, Op::Block { who, blocked: true })?,
-            Some(AccessCommand::Unblock { who }) => run_op(&dir, d, Op::Block { who, blocked: false })?,
+            Some(AccessCommand::Block { who }) => {
+                run_op(&dir, d, Op::Block { who, blocked: true })?
+            }
+            Some(AccessCommand::Unblock { who }) => run_op(
+                &dir,
+                d,
+                Op::Block {
+                    who,
+                    blocked: false,
+                },
+            )?,
         },
         Command::Allow { who, group, once } => {
-            run_op(&dir, d, Op::SetAccess { who, group: group.name(), rule: "allow".into(), once })?;
+            run_op(
+                &dir,
+                d,
+                Op::SetAccess {
+                    who,
+                    group: group.name(),
+                    rule: "allow".into(),
+                    once,
+                },
+            )?;
         }
         Command::Deny { who, group, once } => {
-            run_op(&dir, d, Op::SetAccess { who, group: group.name(), rule: "deny".into(), once })?;
+            run_op(
+                &dir,
+                d,
+                Op::SetAccess {
+                    who,
+                    group: group.name(),
+                    rule: "deny".into(),
+                    once,
+                },
+            )?;
         }
         Command::Ask { who, group } => {
-            run_op(&dir, d, Op::SetAccess { who, group: group.name(), rule: "ask".into(), once: false })?;
+            run_op(
+                &dir,
+                d,
+                Op::SetAccess {
+                    who,
+                    group: group.name(),
+                    rule: "ask".into(),
+                    once: false,
+                },
+            )?;
         }
         Command::Mesh(cmd) => {
             let op = match cmd {
@@ -1181,26 +1408,59 @@ fn main() -> Result<()> {
                     let npub = noscat_client::identity_npub(&identity(&dir))?;
                     let code = noscat_client::pairing_code(&npub, &inviter)?;
                     if noscat_client::parse_pairing_relays(&inviter).is_empty() {
-                        eprintln!("# ⚠️  an npub alone doesn't say where its mesh is: if this finds nothing, use the whole code `noscat mesh qr` prints there, in quotes");
+                        eprintln!(
+                            "# ⚠️  an npub alone doesn't say where its mesh is: if this finds nothing, use the whole code `noscat mesh qr` prints there, in quotes"
+                        );
                     }
-                    let _ = noscat_client::parse_pairing_target(&inviter).map(|pk| eprintln!("# asking {} to let this device ({npub}) in", noscat_core::npub(&pk)));
-                    eprintln!("# approve it there (in the app, or with `noscat mesh requests`) only if it shows this code: {code}");
-                    Op::Join { inviter, timeout_secs: timeout }
+                    let _ = noscat_client::parse_pairing_target(&inviter).map(|pk| {
+                        eprintln!(
+                            "# asking {} to let this device ({npub}) in",
+                            noscat_core::npub(&pk)
+                        )
+                    });
+                    eprintln!(
+                        "# approve it there (in the app, or with `noscat mesh requests`) only if it shows this code: {code}"
+                    );
+                    Op::Join {
+                        inviter,
+                        timeout_secs: timeout,
+                    }
                 }
                 MeshCommand::Remove { target } => Op::Remove { target },
-                MeshCommand::Leave { timeout, force } => Op::Leave { timeout_secs: timeout, force },
+                MeshCommand::Leave { timeout, force } => Op::Leave {
+                    timeout_secs: timeout,
+                    force,
+                },
                 MeshCommand::Members => Op::Members,
                 MeshCommand::Requests => return requests(&dir, d),
                 MeshCommand::Qr => Op::Qr,
                 MeshCommand::Relays { cmd } => match cmd {
-                    None => Op::Relays { add: Vec::new(), remove: Vec::new() },
-                    Some(RelaysCommand::Add { urls }) => Op::Relays { add: urls, remove: Vec::new() },
-                    Some(RelaysCommand::Remove { urls }) => Op::Relays { add: Vec::new(), remove: urls },
+                    None => Op::Relays {
+                        add: Vec::new(),
+                        remove: Vec::new(),
+                    },
+                    Some(RelaysCommand::Add { urls }) => Op::Relays {
+                        add: urls,
+                        remove: Vec::new(),
+                    },
+                    Some(RelaysCommand::Remove { urls }) => Op::Relays {
+                        add: Vec::new(),
+                        remove: urls,
+                    },
                 },
                 MeshCommand::Stun { cmd } => match cmd {
-                    None => Op::Stun { add: Vec::new(), remove: Vec::new() },
-                    Some(StunCommand::Add { servers }) => Op::Stun { add: servers, remove: Vec::new() },
-                    Some(StunCommand::Remove { servers }) => Op::Stun { add: Vec::new(), remove: servers },
+                    None => Op::Stun {
+                        add: Vec::new(),
+                        remove: Vec::new(),
+                    },
+                    Some(StunCommand::Add { servers }) => Op::Stun {
+                        add: servers,
+                        remove: Vec::new(),
+                    },
+                    Some(StunCommand::Remove { servers }) => Op::Stun {
+                        add: Vec::new(),
+                        remove: servers,
+                    },
                 },
                 MeshCommand::Private => Op::Private { private: true },
                 MeshCommand::Shared => Op::Private { private: false },
@@ -1220,16 +1480,34 @@ mod tests {
     #[test]
     fn service_argv_round_trips() {
         let cli = Cli::try_parse_from([
-            "noscat", "--reachable", "--name", "home box", "--relay", "wss://r.example", "service", "install",
-            "--to", "127.0.0.1:22", "--serve-port", "8080", "--out", "inbox",
+            "noscat",
+            "--reachable",
+            "--name",
+            "home box",
+            "--relay",
+            "wss://r.example",
+            "service",
+            "install",
+            "--to",
+            "127.0.0.1:22",
+            "--serve-port",
+            "8080",
+            "--out",
+            "inbox",
         ])
         .unwrap();
-        let Command::Service(ServiceCommand::Install { up }) = &cli.command else { panic!("not service install") };
+        let Command::Service(ServiceCommand::Install { up }) = &cli.command else {
+            panic!("not service install")
+        };
         let argv = service_argv(None, false, &cli.device, up).unwrap();
         assert_eq!(argv.last().map(String::as_str), Some("--reachable"));
-        assert!(Path::new(&argv[argv.iter().position(|a| a == "--out").unwrap() + 1]).is_absolute());
+        assert!(
+            Path::new(&argv[argv.iter().position(|a| a == "--out").unwrap() + 1]).is_absolute()
+        );
         let back = Cli::try_parse_from(&argv).unwrap();
-        let Command::Up(u) = back.command else { panic!("not up") };
+        let Command::Up(u) = back.command else {
+            panic!("not up")
+        };
         assert_eq!(u.to, Some("127.0.0.1:22".parse().unwrap()));
         assert_eq!(u.serve_ports, vec![8080]);
         assert_eq!(back.device.reachable.as_deref(), Some(""));
@@ -1241,10 +1519,21 @@ mod tests {
     /// would read as a subcommand).
     #[test]
     fn service_argv_keeps_a_reachable_address() {
-        let cli = Cli::try_parse_from(["noscat", "--reachable=203.0.113.7:4433", "service", "install"]).unwrap();
-        let Command::Service(ServiceCommand::Install { up }) = &cli.command else { panic!("not service install") };
+        let cli = Cli::try_parse_from([
+            "noscat",
+            "--reachable=203.0.113.7:4433",
+            "service",
+            "install",
+        ])
+        .unwrap();
+        let Command::Service(ServiceCommand::Install { up }) = &cli.command else {
+            panic!("not service install")
+        };
         let argv = service_argv(None, false, &cli.device, up).unwrap();
-        assert_eq!(argv.last().map(String::as_str), Some("--reachable=203.0.113.7:4433"));
+        assert_eq!(
+            argv.last().map(String::as_str),
+            Some("--reachable=203.0.113.7:4433")
+        );
         let back = Cli::try_parse_from(&argv).unwrap();
         assert!(matches!(back.command, Command::Up(_)));
         assert_eq!(back.device.reachable.as_deref(), Some("203.0.113.7:4433"));
@@ -1254,7 +1543,10 @@ mod tests {
     /// `--name` (once both had clap id "name", and `--name` was refused).
     #[test]
     fn a_name_argument_and_the_global_name_coexist() {
-        let parse = |args: &[&str]| Cli::try_parse_from(std::iter::once("noscat").chain(args.iter().copied())).map_err(|e| e.to_string());
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("noscat").chain(args.iter().copied()))
+                .map_err(|e| e.to_string())
+        };
         for args in [
             &["mesh", "create", "home", "--name", "Laptop"][..],
             &["expose", "add", "web", "8080", "--name", "Laptop"],
@@ -1267,12 +1559,19 @@ mod tests {
             assert_eq!(cli.device.name.as_deref(), Some("Laptop"), "{args:?}");
         }
         let cli = parse(&["mesh", "create", "home", "--name", "Laptop"]).unwrap();
-        let Command::Mesh(MeshCommand::Create { name, .. }) = cli.command else { panic!("not mesh create") };
+        let Command::Mesh(MeshCommand::Create { name, .. }) = cli.command else {
+            panic!("not mesh create")
+        };
         assert_eq!(name, "home");
         // Without --name, a command's own name never becomes the device's.
         let cli = parse(&["shared", "add", "photos", "immich@pi"]).unwrap();
         assert_eq!(cli.device.name, None);
-        let Command::Shared { cmd: SharedCommand::Add { name, .. } } = cli.command else { panic!("not shared add") };
+        let Command::Shared {
+            cmd: SharedCommand::Add { name, .. },
+        } = cli.command
+        else {
+            panic!("not shared add")
+        };
         assert_eq!(name, "photos");
     }
 
@@ -1280,10 +1579,23 @@ mod tests {
     /// a `noscat up` started before the CLI was updated still reads it.
     #[test]
     fn rules_cross_the_control_channel_as_words() {
-        for (rule, word) in [(RuleKind::Everyone, "everyone"), (RuleKind::Chosen, "chosen"), (RuleKind::Nobody, "nobody")] {
+        for (rule, word) in [
+            (RuleKind::Everyone, "everyone"),
+            (RuleKind::Chosen, "chosen"),
+            (RuleKind::Nobody, "nobody"),
+        ] {
             assert_eq!(serde_json::to_string(&rule).unwrap(), format!("\"{word}\""));
         }
         let cli = Cli::try_parse_from(["noscat", "expose", "rule", "web", "nobody"]).unwrap();
-        assert!(matches!(cli.command, Command::Expose { cmd: Some(ExposeCommand::Rule { rule: RuleKind::Nobody, .. }), .. }));
+        assert!(matches!(
+            cli.command,
+            Command::Expose {
+                cmd: Some(ExposeCommand::Rule {
+                    rule: RuleKind::Nobody,
+                    ..
+                }),
+                ..
+            }
+        ));
     }
 }

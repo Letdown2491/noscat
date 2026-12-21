@@ -85,7 +85,12 @@ impl Service {
     /// A service on this device's loopback.
     #[must_use]
     pub fn local(name: impl Into<String>, port: u16, kind: ServiceKind) -> Self {
-        Self { name: name.into(), port, kind, host: None }
+        Self {
+            name: name.into(),
+            port,
+            kind,
+            host: None,
+        }
     }
 
     /// A service another member offers from its LAN: no port, opened by
@@ -102,8 +107,17 @@ impl Service {
     #[must_use]
     pub fn tag(&self) -> Vec<String> {
         match self.host {
-            Some(_) => vec!["lan-service".into(), self.name.clone(), self.kind.as_str().into()],
-            None => vec!["service".into(), self.name.clone(), self.port.to_string(), self.kind.as_str().into()],
+            Some(_) => vec![
+                "lan-service".into(),
+                self.name.clone(),
+                self.kind.as_str().into(),
+            ],
+            None => vec![
+                "service".into(),
+                self.name.clone(),
+                self.port.to_string(),
+                self.kind.as_str().into(),
+            ],
         }
     }
 
@@ -112,7 +126,11 @@ impl Service {
     /// LAN service comes with port 0 and no host.
     #[must_use]
     pub fn from_tag(tag: &[String]) -> Option<Self> {
-        let kind_of = |k: Option<&String>| k.map_or(ServiceKind::Web, |k| ServiceKind::parse(k).unwrap_or(ServiceKind::Tcp));
+        let kind_of = |k: Option<&String>| {
+            k.map_or(ServiceKind::Web, |k| {
+                ServiceKind::parse(k).unwrap_or(ServiceKind::Tcp)
+            })
+        };
         match tag {
             [t, name, port, rest @ ..] if t == "service" && valid_label(name) => {
                 let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
@@ -149,9 +167,12 @@ pub fn check_lan_host(ip: IpAddr) -> Result<(), String> {
         // interface, which one address cannot say.
         IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
     };
-    let metadata = ip == IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)) || ip == IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254));
+    let metadata = ip == IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))
+        || ip == IpAddr::V6(Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254));
     if metadata {
-        return Err(format!("{ip} is the cloud's metadata service, never a LAN service"));
+        return Err(format!(
+            "{ip} is the cloud's metadata service, never a LAN service"
+        ));
     }
     if !lan || ip == IpAddr::V4(Ipv4Addr::UNSPECIFIED) || ip == IpAddr::V6(Ipv6Addr::UNSPECIFIED) {
         return Err(format!(
@@ -168,9 +189,11 @@ pub fn from_tags<'a>(tags: impl IntoIterator<Item = &'a Vec<String>>) -> Vec<Ser
     let mut out: Vec<Service> = Vec::new();
     for t in tags {
         if let Some(s) = Service::from_tag(t)
-            && out.len() < MAX_SERVICES && !out.iter().any(|o| o.name == s.name) {
-                out.push(s);
-            }
+            && out.len() < MAX_SERVICES
+            && !out.iter().any(|o| o.name == s.name)
+        {
+            out.push(s);
+        }
     }
     out
 }
@@ -181,7 +204,8 @@ pub fn from_tags<'a>(tags: impl IntoIterator<Item = &'a Vec<String>>) -> Vec<Ser
 pub fn valid_label(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_LABEL
-        && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !s.starts_with('-')
         && !s.ends_with('-')
 }
@@ -198,7 +222,9 @@ pub fn check_name(name: &str) -> Result<(), String> {
         ));
     }
     if name.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("bad service name {name:?}: needs a letter (a number names a quick expose of that port)"));
+        return Err(format!(
+            "bad service name {name:?}: needs a letter (a number names a quick expose of that port)"
+        ));
     }
     Ok(())
 }
@@ -243,7 +269,9 @@ pub fn load(dir: &Path) -> Vec<Service> {
         Ok(Some(v)) => v
             .into_iter()
             .filter(|s: &Service| {
-                check_name(&s.name).is_ok() && s.port != 0 && s.host.is_none_or(|h| check_lan_host(h).is_ok())
+                check_name(&s.name).is_ok()
+                    && s.port != 0
+                    && s.host.is_none_or(|h| check_lan_host(h).is_ok())
             })
             .collect(),
         Err(e) => {
@@ -272,20 +300,54 @@ mod tests {
 
     #[test]
     fn a_lan_service_is_advertised_without_its_address_or_port() {
-        let printer = Service { host: Some("192.168.1.50".parse().unwrap()), ..s("printer", 80, ServiceKind::Web) };
+        let printer = Service {
+            host: Some("192.168.1.50".parse().unwrap()),
+            ..s("printer", 80, ServiceKind::Web)
+        };
         assert_eq!(printer.tag(), vec!["lan-service", "printer", "web"]);
-        let seen = from_tags(&[printer.tag(), vec!["lan-service".into(), "nas".into(), "tcp".into()]]);
-        assert_eq!(seen, vec![s("printer", 0, ServiceKind::Web), s("nas", 0, ServiceKind::Tcp)]);
+        let seen = from_tags(&[
+            printer.tag(),
+            vec!["lan-service".into(), "nas".into(), "tcp".into()],
+        ]);
+        assert_eq!(
+            seen,
+            vec![
+                s("printer", 0, ServiceKind::Web),
+                s("nas", 0, ServiceKind::Tcp)
+            ]
+        );
         assert!(seen.iter().all(Service::on_lan));
         assert!(!s("grafana", 3000, ServiceKind::Web).on_lan());
     }
 
     #[test]
     fn only_private_addresses_can_be_lan_services() {
-        for ok in ["192.168.1.50", "10.0.0.2", "172.16.4.4", "172.31.255.1", "169.254.1.1", "fd12:3456::1", "::ffff:192.168.0.9"] {
+        for ok in [
+            "192.168.1.50",
+            "10.0.0.2",
+            "172.16.4.4",
+            "172.31.255.1",
+            "169.254.1.1",
+            "fd12:3456::1",
+            "::ffff:192.168.0.9",
+        ] {
             assert!(check_lan_host(ok.parse().unwrap()).is_ok(), "{ok}");
         }
-        for bad in ["127.0.0.1", "::1", "8.8.8.8", "172.32.0.1", "0.0.0.0", "::", "2001:db8::1", "fe80::1", "100.64.0.1", "::ffff:8.8.8.8", "169.254.169.254", "::ffff:169.254.169.254", "fd00:ec2::254"] {
+        for bad in [
+            "127.0.0.1",
+            "::1",
+            "8.8.8.8",
+            "172.32.0.1",
+            "0.0.0.0",
+            "::",
+            "2001:db8::1",
+            "fe80::1",
+            "100.64.0.1",
+            "::ffff:8.8.8.8",
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "fd00:ec2::254",
+        ] {
             assert!(check_lan_host(bad.parse().unwrap()).is_err(), "{bad}");
         }
     }
@@ -303,7 +365,10 @@ mod tests {
             vec!["service".into(), "later".into(), "81".into(), "quic".into()],
             vec!["name".into(), "x".into()],
         ];
-        assert_eq!(from_tags(&tags), vec![a, b, s("later", 81, ServiceKind::Tcp)]);
+        assert_eq!(
+            from_tags(&tags),
+            vec![a, b, s("later", 81, ServiceKind::Tcp)]
+        );
     }
 
     #[test]
@@ -316,16 +381,25 @@ mod tests {
         assert!(check_name(&"a".repeat(64)).is_err());
         assert_eq!(url_label("Pixel 9a").as_deref(), Some("pixel-9a"));
         assert_eq!(url_label("Noscat VPS").as_deref(), Some("noscat-vps"));
-        assert_eq!(url_label("  Martin's   Laptop!! ").as_deref(), Some("martin-s-laptop"));
+        assert_eq!(
+            url_label("  Martin's   Laptop!! ").as_deref(),
+            Some("martin-s-laptop")
+        );
         assert_eq!(url_label("ラップトップ"), None);
-        assert_eq!(url_label(&format!("{}-x", "a".repeat(62))).as_deref(), Some("a".repeat(62).as_str()));
+        assert_eq!(
+            url_label(&format!("{}-x", "a".repeat(62))).as_deref(),
+            Some("a".repeat(62).as_str())
+        );
     }
 
     #[test]
     fn saved_services_survive_a_reload() {
         let dir = std::env::temp_dir().join(format!("noscat-services-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let v = vec![s("grafana", 3000, ServiceKind::Web), s("db", 5432, ServiceKind::Tcp)];
+        let v = vec![
+            s("grafana", 3000, ServiceKind::Web),
+            s("db", 5432, ServiceKind::Tcp),
+        ];
         save(&dir, &v).unwrap();
         assert_eq!(load(&dir), v);
         let _ = std::fs::remove_dir_all(&dir);
@@ -344,7 +418,10 @@ mod tests {
                  {"name":"lan","port":80,"kind":"web","host":"192.168.1.5"},{"name":"out","port":80,"kind":"web","host":"8.8.8.8"}]"#,
         )
         .unwrap();
-        let lan = Service { host: Some("192.168.1.5".parse().unwrap()), ..s("lan", 80, ServiceKind::Web) };
+        let lan = Service {
+            host: Some("192.168.1.5".parse().unwrap()),
+            ..s("lan", 80, ServiceKind::Web)
+        };
         assert_eq!(load(&dir), vec![s("ok", 80, ServiceKind::Web), lan]);
         let _ = std::fs::remove_dir_all(&dir);
     }

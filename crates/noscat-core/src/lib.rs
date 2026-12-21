@@ -35,14 +35,20 @@ pub use identity::Identity;
 #[must_use]
 pub fn home_dir() -> Option<std::path::PathBuf> {
     let get = |v: &str| std::env::var_os(v).filter(|h| !h.is_empty());
-    let home = if cfg!(windows) { get("USERPROFILE").or_else(|| get("HOME")) } else { get("HOME") };
+    let home = if cfg!(windows) {
+        get("USERPROFILE").or_else(|| get("HOME"))
+    } else {
+        get("HOME")
+    };
     home.map(Into::into)
 }
 
 /// Seconds since the Unix epoch (0 if the clock is before it).
 #[must_use]
 pub fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// A device name another device chose, made safe to show: no control
@@ -52,7 +58,11 @@ pub fn unix_now() -> u64 {
 #[must_use]
 pub fn clean_name(name: &str) -> Option<String> {
     let bidi = |c: char| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-    let out: String = name.chars().filter(|c| !c.is_control() && !bidi(*c)).take(64).collect();
+    let out: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !bidi(*c))
+        .take(64)
+        .collect();
     let out = out.trim();
     (!out.is_empty()).then(|| out.to_string())
 }
@@ -114,7 +124,11 @@ pub fn pairing_uri(npub: &str, relays: &[String]) -> String {
                 uri.push(b as char);
             } else {
                 const HEX: &[u8; 16] = b"0123456789ABCDEF";
-                uri.extend(['%', HEX[usize::from(b >> 4)] as char, HEX[usize::from(b & 15)] as char]);
+                uri.extend([
+                    '%',
+                    HEX[usize::from(b >> 4)] as char,
+                    HEX[usize::from(b & 15)] as char,
+                ]);
             }
         }
     }
@@ -146,7 +160,9 @@ pub fn default_device_name() -> String {
     #[cfg(target_os = "android")]
     {
         let mut buf = [0u8; 92]; // PROP_VALUE_MAX
-        let len = unsafe { libc::__system_property_get(c"ro.product.model".as_ptr(), buf.as_mut_ptr().cast()) };
+        let len = unsafe {
+            libc::__system_property_get(c"ro.product.model".as_ptr(), buf.as_mut_ptr().cast())
+        };
         if len > 0 {
             let end = (len as usize).min(buf.len());
             let m = String::from_utf8_lossy(&buf[..end]).trim().to_string();
@@ -181,13 +197,17 @@ pub fn default_device_name() -> String {
 /// 64 MB): over a thousand years of one processor core. Takes a moment
 /// here too: not for a UI thread.
 #[must_use]
-pub fn pairing_code(joiner: &nostr::prelude::PublicKey, inviter: &nostr::prelude::PublicKey) -> String {
+pub fn pairing_code(
+    joiner: &nostr::prelude::PublicKey,
+    inviter: &nostr::prelude::PublicKey,
+) -> String {
     // No I, L, O or U: nothing to confuse, and no words.
     const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     let keys = [joiner.to_bytes(), inviter.to_bytes()].concat();
     let mut out = [0u8; 10];
     let cost = scrypt::Params::new(16, 8, 1, out.len()).expect("valid scrypt parameters");
-    scrypt::scrypt(&keys, b"noscat-pairing-code-v1", &cost, &mut out).expect("a valid output length");
+    scrypt::scrypt(&keys, b"noscat-pairing-code-v1", &cost, &mut out)
+        .expect("a valid output length");
     let bits = out[..5].iter().fold(0u64, |n, b| n << 8 | u64::from(*b));
     let letter = |i: u64| char::from(LETTERS[(bits >> (35 - 5 * i) & 31) as usize]);
     let half = |from: u64| (from..from + 4).map(letter).collect::<String>();
@@ -200,7 +220,10 @@ mod pairing_target_tests {
 
     #[test]
     fn a_pairing_code_stands_for_both_keys() {
-        let key = |b: u8| nostr::prelude::Keys::new(nostr::prelude::SecretKey::from_slice(&[b; 32]).unwrap()).public_key();
+        let key = |b: u8| {
+            nostr::prelude::Keys::new(nostr::prelude::SecretKey::from_slice(&[b; 32]).unwrap())
+                .public_key()
+        };
         let (a, b, c) = (key(1), key(2), key(3));
         let code = pairing_code(&a, &b);
         // Part of the protocol: both sides may run different versions.
@@ -224,18 +247,32 @@ mod pairing_target_tests {
         let base = ok(hex_key);
         assert_eq!(ok(&format!("noscat:{hex_key}")), base);
         assert_eq!(ok(&format!("NOSCAT:{hex_key}")), base);
-        assert_eq!(ok(&format!("noscat:{hex_key}?relay=wss%3A%2F%2Frelay.example")), base);
+        assert_eq!(
+            ok(&format!("noscat:{hex_key}?relay=wss%3A%2F%2Frelay.example")),
+            base
+        );
         assert_eq!(ok(&format!("noscat:{hex_key}/")), base);
         assert_eq!(ok(&format!("  {hex_key}  ")), base);
 
         assert!(parse_pairing_target("noscat:").is_err());
-        let relays = vec!["wss://relay.example/mesh".to_string(), "wss://b.example".to_string()];
+        let relays = vec![
+            "wss://relay.example/mesh".to_string(),
+            "wss://b.example".to_string(),
+        ];
         let uri = pairing_uri(hex_key, &relays);
-        assert_eq!(uri, format!("noscat:{hex_key}?relay=wss%3A%2F%2Frelay.example%2Fmesh&relay=wss%3A%2F%2Fb.example"));
+        assert_eq!(
+            uri,
+            format!(
+                "noscat:{hex_key}?relay=wss%3A%2F%2Frelay.example%2Fmesh&relay=wss%3A%2F%2Fb.example"
+            )
+        );
         assert_eq!(ok(&uri), base);
         assert_eq!(parse_pairing_relays(&uri), relays);
         assert!(parse_pairing_relays(&format!("noscat:{hex_key}")).is_empty());
-        assert!(parse_pairing_relays(&format!("noscat:{hex_key}?relay=https%3A%2F%2Fx&relay=%zz")).is_empty());
+        assert!(
+            parse_pairing_relays(&format!("noscat:{hex_key}?relay=https%3A%2F%2Fx&relay=%zz"))
+                .is_empty()
+        );
         assert_eq!(pairing_uri("npub1x", &[]), "noscat:npub1x");
         assert!(parse_pairing_target("not-a-key").is_err());
         assert!(parse_pairing_target("noscat:not-a-key").is_err());

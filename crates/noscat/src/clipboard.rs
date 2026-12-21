@@ -18,11 +18,7 @@ pub fn set_system_clipboard(text: &str) -> anyhow::Result<()> {
     // route through PowerShell, forcing UTF-8 on both ends of the pipe.
     let script = "$OutputEncoding = [Console]::InputEncoding = \
                   [System.Text.Encoding]::UTF8; $input | Set-Clipboard";
-    pipe_to_clipboard_tool(
-        "powershell",
-        &["-NoProfile", "-Command", script],
-        text,
-    )
+    pipe_to_clipboard_tool("powershell", &["-NoProfile", "-Command", script], text)
 }
 
 // Linux, the BSDs, and the other unixes: Wayland first, then X11 tools.
@@ -65,7 +61,10 @@ fn pipe_to_clipboard_tool(tool: &str, args: &[&str], text: &str) -> anyhow::Resu
         .expect("piped")
         .write_all(text.as_bytes())?;
     let status = child.wait()?;
-    let code = status.code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
+    let code = status
+        .code()
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "signal".into());
     anyhow::ensure!(status.success(), "{tool} exited {code}");
     Ok(())
 }
@@ -122,6 +121,10 @@ fn read_from_clipboard_tool(tool: &str, args: &[&str]) -> anyhow::Result<String>
         .stderr(Stdio::null())
         .output()
         .map_err(|e| anyhow::anyhow!("{tool}: {e}"))?;
-    anyhow::ensure!(out.status.success(), "{tool} exited {:?}", out.status.code());
+    anyhow::ensure!(
+        out.status.success(),
+        "{tool} exited {:?}",
+        out.status.code()
+    );
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

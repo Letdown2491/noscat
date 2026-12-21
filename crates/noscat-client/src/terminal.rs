@@ -31,9 +31,16 @@ const SCRUB: [&str; 3] = ["NOSCAT_IDENTITY", "NOSCAT_DIR", "RUST_LOG"];
 pub async fn host(t: IncomingTerminal, end: oneshot::Receiver<()>) -> Result<i32, String> {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
-    let size = |cols: u16, rows: u16| PtySize { rows: rows.max(1), cols: cols.max(1), pixel_width: 0, pixel_height: 0 };
+    let size = |cols: u16, rows: u16| PtySize {
+        rows: rows.max(1),
+        cols: cols.max(1),
+        pixel_width: 0,
+        pixel_height: 0,
+    };
     let spawned = (|| {
-        let pair = native_pty_system().openpty(size(t.cols, t.rows)).map_err(|e| format!("pty: {e}"))?;
+        let pair = native_pty_system()
+            .openpty(size(t.cols, t.rows))
+            .map_err(|e| format!("pty: {e}"))?;
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.env("TERM", &t.term);
         for k in SCRUB {
@@ -42,7 +49,10 @@ pub async fn host(t: IncomingTerminal, end: oneshot::Receiver<()>) -> Result<i32
         if let Some(home) = home_dir() {
             cmd.cwd(home);
         }
-        let child = pair.slave.spawn_command(cmd).map_err(|e| format!("shell: {e}"))?;
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| format!("shell: {e}"))?;
         Ok::<_, String>((pair.master, child))
     })();
     let (master, mut child) = match spawned {
@@ -112,7 +122,9 @@ pub async fn host(t: IncomingTerminal, end: oneshot::Receiver<()>) -> Result<i32
     // The exit status.
     let (exit_tx, mut exit_rx) = oneshot::channel::<i32>();
     std::thread::spawn(move || {
-        let code = child.wait().map_or(-1, |st| i32::try_from(st.exit_code()).unwrap_or(-1));
+        let code = child
+            .wait()
+            .map_or(-1, |st| i32::try_from(st.exit_code()).unwrap_or(-1));
         let _ = exit_tx.send(code);
     });
     // Viewer frames.
@@ -187,9 +199,15 @@ const CURSOR_QUERY: &[u8] = b"\x1b[6n";
 /// Only the first output chunk is looked at, where ConPTY puts it; later
 /// queries come from programs and go to the viewer.
 #[cfg(windows)]
-fn answer_cursor_query(b: Vec<u8>, pending: &mut Option<std::sync::mpsc::Sender<TermFrame>>) -> Vec<u8> {
+fn answer_cursor_query(
+    b: Vec<u8>,
+    pending: &mut Option<std::sync::mpsc::Sender<TermFrame>>,
+) -> Vec<u8> {
     let Some(tx) = pending.take() else { return b };
-    let Some(at) = b.windows(CURSOR_QUERY.len()).position(|w| w == CURSOR_QUERY) else {
+    let Some(at) = b
+        .windows(CURSOR_QUERY.len())
+        .position(|w| w == CURSOR_QUERY)
+    else {
         return b;
     };
     let _ = tx.send(TermFrame::Input(b"\x1b[1;1R".to_vec()));

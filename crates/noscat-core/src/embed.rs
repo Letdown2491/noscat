@@ -14,7 +14,9 @@ use async_wsocket::Message;
 use futures_util::{Sink, SinkExt as _, StreamExt as _};
 use nostr::prelude::*;
 use nostr_sdk::prelude::Error;
-use nostr_sdk::transport::websocket::{DefaultWebsocketTransport, WebSocketSink, WebSocketStream, WebSocketTransport};
+use nostr_sdk::transport::websocket::{
+    DefaultWebsocketTransport, WebSocketSink, WebSocketStream, WebSocketTransport,
+};
 use quinn::{RecvStream, SendStream};
 use tokio_tungstenite::tungstenite::Message as Ws;
 
@@ -67,7 +69,11 @@ pub fn url_of(device: &PublicKey) -> String {
 
 #[must_use]
 pub fn device_of(url: &str) -> Option<PublicKey> {
-    let host = url.strip_prefix("ws://")?.split(['/', '#']).next()?.strip_suffix(".noscat")?;
+    let host = url
+        .strip_prefix("ws://")?
+        .split(['/', '#'])
+        .next()?
+        .strip_suffix(".noscat")?;
     PublicKey::parse(host).ok()
 }
 
@@ -104,7 +110,11 @@ struct Kept {
 
 impl Kept {
     fn new() -> Self {
-        Self { since: Instant::now(), messages: 0, opaque: 0 }
+        Self {
+            since: Instant::now(),
+            messages: 0,
+            opaque: 0,
+        }
     }
 
     fn take(&mut self, worth: Worth, size: usize) -> bool {
@@ -151,13 +161,22 @@ impl Host {
             open()
         })?;
         relay.set_members([*me].into());
-        Ok(Self { serve: noscat_relay::Embedded::new(relay.clone()), relay, kept: Mutex::new(Kept::new()) })
+        Ok(Self {
+            serve: noscat_relay::Embedded::new(relay.clone()),
+            relay,
+            kept: Mutex::new(Kept::new()),
+        })
     }
 
     /// Keep a group event for the members that cannot get it elsewhere.
     pub async fn keep(&self, e: &Event, worth: Worth) {
         let size = noscat_relay::stored_size(e);
-        if !self.kept.lock().unwrap_or_else(|p| p.into_inner()).take(worth, size) {
+        if !self
+            .kept
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take(worth, size)
+        {
             return;
         }
         if let Err(err) = self.relay.keep(e).await {
@@ -203,7 +222,16 @@ impl std::fmt::Debug for MeshTransport {
 impl MeshTransport {
     pub fn new(me: PublicKey, host: Arc<Host>, streams: Arc<Streams>) -> Self {
         let (dialed, rx) = tokio::sync::mpsc::unbounded_channel();
-        Self { me, host, streams, conns: Mutex::default(), opened: tokio::sync::watch::Sender::default(), arrived: tokio::sync::watch::channel(0).0, dialed, to_serve: Mutex::new(Some(rx)) }
+        Self {
+            me,
+            host,
+            streams,
+            conns: Mutex::default(),
+            opened: tokio::sync::watch::Sender::default(),
+            arrived: tokio::sync::watch::channel(0).0,
+            dialed,
+            to_serve: Mutex::new(Some(rx)),
+        }
     }
 
     /// Use this connection for its member's relay from now on.
@@ -211,7 +239,9 @@ impl MeshTransport {
         {
             let mut all = self.conns.lock().unwrap_or_else(|p| p.into_inner());
             let of = all.entry(c.peer).or_default();
-            of.retain(|(o, _)| o.inner.close_reason().is_none() && o.inner.stable_id() != c.inner.stable_id());
+            of.retain(|(o, _)| {
+                o.inner.close_reason().is_none() && o.inner.stable_id() != c.inner.stable_id()
+            });
             of.push((c, Instant::now()));
         }
         self.arrived.send_modify(|n| *n += 1);
@@ -219,12 +249,19 @@ impl MeshTransport {
 
     fn live(&self, to: &PublicKey) -> Option<Connection> {
         let all = self.conns.lock().unwrap_or_else(|p| p.into_inner());
-        all.get(to)?.iter().rev().find(|(c, _)| c.inner.close_reason().is_none()).map(|(c, _)| c.clone())
+        all.get(to)?
+            .iter()
+            .rev()
+            .find(|(c, _)| c.inner.close_reason().is_none())
+            .map(|(c, _)| c.clone())
     }
 
     /// Forget connections of devices no longer linked.
     pub fn retain(&self, linked: &[PublicKey]) {
-        self.conns.lock().unwrap_or_else(|p| p.into_inner()).retain(|d, _| linked.contains(d));
+        self.conns
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| linked.contains(d));
         self.opened.send_if_modified(|m| {
             m.retain(|d, _| *d == self.me || linked.contains(d));
             false
@@ -279,7 +316,9 @@ impl MeshTransport {
             return Ok(ws);
         }
         let c = self.conn(to).await;
-        let (s, r) = crate::apps::open_relay(&c).await.map_err(Error::transport)?;
+        let (s, r) = crate::apps::open_relay(&c)
+            .await
+            .map_err(Error::transport)?;
         let ws = websocket(tokio::io::join(r, s)).await?;
         self.opened.send_modify(|m| *m.entry(to).or_default() += 1);
         Ok(ws)
@@ -295,7 +334,8 @@ impl WebSocketTransport for MeshTransport {
         &'a self,
         url: &'a Url,
         proxy: Option<SocketAddr>,
-    ) -> Pin<Box<dyn Future<Output = Result<(WebSocketSink, WebSocketStream), Error>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(WebSocketSink, WebSocketStream), Error>> + Send + 'a>>
+    {
         if device_of(url.as_str().trim_end_matches('/')).is_none() {
             return DefaultWebsocketTransport.connect(url, proxy);
         }
@@ -307,7 +347,9 @@ async fn websocket<S>(io: S) -> Result<(WebSocketSink, WebSocketStream), Error>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    let (ws, _) = tokio_tungstenite::client_async("ws://relay.noscat/", io).await.map_err(Error::transport)?;
+    let (ws, _) = tokio_tungstenite::client_async("ws://relay.noscat/", io)
+        .await
+        .map_err(Error::transport)?;
     let (tx, rx) = ws.split();
     let rx = rx.filter_map(|m| async move {
         Some(match m {
@@ -320,7 +362,14 @@ where
             Err(e) => Err(Error::transport(e)),
         })
     });
-    Ok((Box::pin(Out { to: Box::pin(tx.sink_map_err(Error::transport)), broken: false, closing: None }), Box::pin(rx)))
+    Ok((
+        Box::pin(Out {
+            to: Box::pin(tx.sink_map_err(Error::transport)),
+            broken: false,
+            closing: None,
+        }),
+        Box::pin(rx),
+    ))
 }
 
 /// How long closing waits for a connection that may be dead.
@@ -374,7 +423,9 @@ impl Sink<Message> for Out {
         if let Poll::Ready(r) = self.to.as_mut().poll_close(cx) {
             return Poll::Ready(r);
         }
-        let wait = self.closing.get_or_insert_with(|| Box::pin(tokio::time::sleep(CLOSE_WAIT)));
+        let wait = self
+            .closing
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(CLOSE_WAIT)));
         wait.as_mut().poll(cx).map(Ok)
     }
 }
@@ -387,10 +438,17 @@ pub const ADDRESSES: &str = "addresses.json";
 pub const NEARBY: &str = "nearby.json";
 
 pub fn load_addresses(dir: &Path, file: &str) -> HashMap<PublicKey, Vec<SocketAddr>> {
-    crate::fsutil::read_json(&dir.join(file)).ok().flatten().unwrap_or_default()
+    crate::fsutil::read_json(&dir.join(file))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
 }
 
-pub fn save_addresses<S: std::hash::BuildHasher>(dir: &Path, file: &str, a: &HashMap<PublicKey, Vec<SocketAddr>, S>) {
+pub fn save_addresses<S: std::hash::BuildHasher>(
+    dir: &Path,
+    file: &str,
+    a: &HashMap<PublicKey, Vec<SocketAddr>, S>,
+) {
     if let Ok(b) = serde_json::to_vec(a) {
         let _ = crate::fsutil::write_secret(&dir.join(file), &b);
     }
@@ -398,10 +456,19 @@ pub fn save_addresses<S: std::hash::BuildHasher>(dir: &Path, file: &str, a: &Has
 
 /// The public addresses in `device`'s advert (event JSON), which it signed.
 pub fn advertised(json: &str, device: &PublicKey) -> Vec<SocketAddr> {
-    let signed = Event::from_json(json).ok().filter(|e| e.pubkey == *device && e.verify().is_ok());
+    let signed = Event::from_json(json)
+        .ok()
+        .filter(|e| e.pubkey == *device && e.verify().is_ok());
     let content = signed.and_then(|e| serde_json::from_str::<serde_json::Value>(&e.content).ok());
-    let ends = content.as_ref().and_then(|c| c["endpoints"].as_array()).into_iter().flatten();
-    ends.filter(|e| e["transport"] == "udp").filter_map(|e| e["addr"].as_str()?.parse().ok()).take(4).collect()
+    let ends = content
+        .as_ref()
+        .and_then(|c| c["endpoints"].as_array())
+        .into_iter()
+        .flatten();
+    ends.filter(|e| e["transport"] == "udp")
+        .filter_map(|e| e["addr"].as_str()?.parse().ok())
+        .take(4)
+        .collect()
 }
 
 /// An address on a home network, which means nothing elsewhere.
@@ -409,7 +476,12 @@ pub fn advertised(json: &str, device: &PublicKey) -> Vec<SocketAddr> {
 pub fn at_home(a: &SocketAddr) -> bool {
     match a.ip().to_canonical() {
         // 100.64.0.0/10 is for providers, but some Wi-Fi networks hand it out.
-        IpAddr::V4(v) => v.is_private() || v.is_link_local() || v.is_loopback() || (v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64),
+        IpAddr::V4(v) => {
+            v.is_private()
+                || v.is_link_local()
+                || v.is_loopback()
+                || (v.octets()[0] == 100 && v.octets()[1] & 0xc0 == 64)
+        }
         IpAddr::V6(v) => v.is_loopback() || v.is_unique_local() || v.is_unicast_link_local(),
     }
 }
@@ -454,7 +526,11 @@ pub async fn reach(to: SocketAddr) -> Reach {
 /// Ask `to` for this device's address ([STUN](https://www.rfc-editor.org/rfc/rfc8489)),
 /// from a port nothing was sent to before: an answer means strangers get in.
 pub async fn seen_by(to: SocketAddr) -> Option<SocketAddr> {
-    let any: SocketAddr = if to.is_ipv4() { (std::net::Ipv4Addr::UNSPECIFIED, 0).into() } else { (std::net::Ipv6Addr::UNSPECIFIED, 0).into() };
+    let any: SocketAddr = if to.is_ipv4() {
+        (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
+    } else {
+        (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+    };
     let socket = tokio::net::UdpSocket::bind(any).await.ok()?;
     socket.connect(to).await.ok()?;
     let mut ask = [0u8; 20];
@@ -519,7 +595,20 @@ mod tests {
         a.extend(&ask[4..]);
         assert_eq!(seen_at(&a, &ask), None, "no attributes");
         a.extend([0x80, 0x22, 0, 5, b'h', b'e', b'l', b'l', b'o', 0, 0, 0]);
-        a.extend([0, 0x20, 0, 8, 0, 1, 0x13 ^ 0x21, 0x88 ^ 0x12, 0xcb ^ 0x21, 0x12, 0x71 ^ 0xa4, 0x09 ^ 0x42]);
+        a.extend([
+            0,
+            0x20,
+            0,
+            8,
+            0,
+            1,
+            0x13 ^ 0x21,
+            0x88 ^ 0x12,
+            0xcb ^ 0x21,
+            0x12,
+            0x71 ^ 0xa4,
+            0x09 ^ 0x42,
+        ]);
         assert_eq!(seen_at(&a, &ask), Some("203.0.113.9:5000".parse().unwrap()));
         assert_eq!(seen_at(&a[..a.len() - 1], &ask), None, "cut short");
         assert_eq!(seen_at(&a, &[8u8; 20]), None, "someone else's answer");
@@ -542,10 +631,17 @@ mod tests {
     /// The store is a copy of what the other members have.
     #[tokio::test]
     async fn a_damaged_store_does_not_stop_the_device() {
-        let d = std::env::temp_dir().join(format!("noscat-store-{}-{}", std::process::id(), rand::random::<u32>()));
+        let d = std::env::temp_dir().join(format!(
+            "noscat-store-{}-{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
         let me = nostr::prelude::Keys::generate().public_key();
         drop(Host::open(&d, &me).unwrap());
-        let files: Vec<_> = std::fs::read_dir(d.join("relay")).unwrap().map(|f| f.unwrap().path()).collect();
+        let files: Vec<_> = std::fs::read_dir(d.join("relay"))
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
         assert!(!files.is_empty());
         for f in files {
             std::fs::write(f, vec![7u8; 8192]).unwrap();
@@ -560,7 +656,10 @@ mod tests {
         let a = |s: &str| s.parse::<SocketAddr>().unwrap();
         let server = a("203.0.113.60:41641");
         assert!(proves(&server, &a("84.1.2.3:5000")));
-        assert!(!proves(&server, &a("203.0.113.60:5000")), "through its own router");
+        assert!(
+            !proves(&server, &a("203.0.113.60:5000")),
+            "through its own router"
+        );
         assert!(!proves(&server, &a("10.0.0.4:5000")) && !proves(&server, &a("100.80.0.4:5000")));
         assert!(!proves(&a("192.168.1.4:41641"), &a("84.1.2.3:5000")));
         let six = a("[2001:db8:1:2::1]:41641");
@@ -572,11 +671,20 @@ mod tests {
     async fn closing_a_dead_connection_ends() {
         // The other end answers the handshake, then nothing.
         let (near, far) = tokio::io::duplex(1 << 10);
-        let server = tokio::spawn(async move { tokio_tungstenite::accept_async(far).await.unwrap() });
+        let server =
+            tokio::spawn(async move { tokio_tungstenite::accept_async(far).await.unwrap() });
         let (mut tx, _rx) = websocket(near).await.unwrap();
         let _silent = server.await.unwrap();
         let full = async { while tx.send(Message::Text("x".repeat(4096))).await.is_ok() {} };
-        assert!(tokio::time::timeout(Duration::from_secs(1), full).await.is_err(), "the link took it all");
-        tokio::time::timeout(CLOSE_WAIT * 2, tx.close()).await.expect("closing hangs").unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), full)
+                .await
+                .is_err(),
+            "the link took it all"
+        );
+        tokio::time::timeout(CLOSE_WAIT * 2, tx.close())
+            .await
+            .expect("closing hangs")
+            .unwrap();
     }
 }

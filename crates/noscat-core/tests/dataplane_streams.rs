@@ -11,7 +11,6 @@ use noscat_core::dataplane::{Dataplane, DataplaneConfig, Member, Reachability};
 use noscat_core::streams::{Streams, StreamsError};
 use sha2::{Digest, Sha256};
 
-
 /// Ends the test process if `name` runs longer than `secs`. A stalled QUIC
 /// transfer otherwise waits forever (keep-alives hold the connection open),
 /// which on CI is a job stuck for hours instead of a failure.
@@ -19,7 +18,10 @@ fn watchdog(name: &'static str, secs: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(secs));
         use std::io::Write as _;
-        let _ = writeln!(std::io::stderr(), "\n{name} still running after {secs} s: giving up");
+        let _ = writeln!(
+            std::io::stderr(),
+            "\n{name} still running after {secs} s: giving up"
+        );
         std::process::exit(101);
     });
 }
@@ -153,7 +155,10 @@ async fn non_members_cannot_reach_each_other() {
 /// answer and no QUIC connection, relayed or not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_non_member_gets_nothing_through_a_member_that_still_lists_it() {
-    watchdog("a_non_member_gets_nothing_through_a_member_that_still_lists_it", 120);
+    watchdog(
+        "a_non_member_gets_nothing_through_a_member_that_still_lists_it",
+        120,
+    );
     let (a, b, c) = (device().await, device().await, device().await);
     a.dp.set_members(&[member(&b)]).await.unwrap();
     b.dp.set_members(&[member(&a), member(&c)]).await.unwrap();
@@ -189,25 +194,43 @@ async fn a_non_member_gets_nothing_through_a_member_that_still_lists_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_relays_only_between_its_members() {
     watchdog("a_member_relays_only_between_its_members", 120);
-    let (a, b, c, d) = (device().await, device().await, device().await, device().await);
+    let (a, b, c, d) = (
+        device().await,
+        device().await,
+        device().await,
+        device().await,
+    );
     let bare = |x: &Device| Member::new(x.id.public_key());
     a.dp.set_members(&[member(&b), bare(&c)]).await.unwrap();
     b.dp.set_members(&[member(&a), member(&d)]).await.unwrap();
     d.dp.set_members(&[member(&b), member(&c)]).await.unwrap();
     c.dp.set_members(&[member(&d), bare(&a)]).await.unwrap();
     for (x, y) in [(&a, &b), (&d, &b), (&c, &d)] {
-        x.streams.probe(y.id.public_key(), Duration::from_secs(10)).await.unwrap();
+        x.streams
+            .probe(y.id.public_key(), Duration::from_secs(10))
+            .await
+            .unwrap();
     }
     // D, a member of both B and A's side, is relayed: B lists D and A.
-    d.dp.set_members(&[member(&b), member(&c), bare(&a)]).await.unwrap();
-    a.dp.set_members(&[member(&b), bare(&c), bare(&d)]).await.unwrap();
-    d.streams.probe(a.id.public_key(), Duration::from_secs(15)).await.expect("B relays between two of its members");
+    d.dp.set_members(&[member(&b), member(&c), bare(&a)])
+        .await
+        .unwrap();
+    a.dp.set_members(&[member(&b), bare(&c), bare(&d)])
+        .await
+        .unwrap();
+    d.streams
+        .probe(a.id.public_key(), Duration::from_secs(15))
+        .await
+        .expect("B relays between two of its members");
     let err = c
         .streams
         .probe(a.id.public_key(), Duration::from_secs(5))
         .await
         .unwrap_err();
-    assert!(matches!(err, StreamsError::Unreachable(_)), "B relayed for a device it removed: {err}");
+    assert!(
+        matches!(err, StreamsError::Unreachable(_)),
+        "B relayed for a device it removed: {err}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

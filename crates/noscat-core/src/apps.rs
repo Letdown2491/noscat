@@ -222,7 +222,10 @@ pub async fn send_file(
 
 /// Open a forwarded TCP connection to `port` on the member (0 = its
 /// default bridge). Returns the raw stream pair once the member accepted.
-pub async fn open_forward(conn: &Connection, port: u16) -> Result<(SendStream, RecvStream), AppError> {
+pub async fn open_forward(
+    conn: &Connection,
+    port: u16,
+) -> Result<(SendStream, RecvStream), AppError> {
     let (mut s, mut r) = conn.inner.open_bi().await.map_err(stream_err)?;
     let mut head = vec![TAG_FORWARD];
     head.extend_from_slice(&port.to_be_bytes());
@@ -247,7 +250,10 @@ pub async fn open_relay(conn: &Connection) -> Result<(SendStream, RecvStream), A
 /// Open the member's service called `name` (a forward by name, Open, tag
 /// 5): the member applies that service's rule. Only for members that
 /// advertise it; others take [`open_forward`] by port.
-pub async fn open_service(conn: &Connection, name: &str) -> Result<(SendStream, RecvStream), AppError> {
+pub async fn open_service(
+    conn: &Connection,
+    name: &str,
+) -> Result<(SendStream, RecvStream), AppError> {
     if !crate::services::valid_label(name) {
         return Err(AppError::Protocol("service name"));
     }
@@ -325,7 +331,9 @@ impl TermFrame {
     pub fn encode(&self) -> Vec<u8> {
         let (ty, body): (u8, Vec<u8>) = match self {
             TermFrame::Input(b) => (0, b.clone()),
-            TermFrame::Resize { cols, rows } => (1, [cols.to_be_bytes(), rows.to_be_bytes()].concat()),
+            TermFrame::Resize { cols, rows } => {
+                (1, [cols.to_be_bytes(), rows.to_be_bytes()].concat())
+            }
             TermFrame::Output(b) => (2, b.clone()),
             TermFrame::Exit(code) => (3, code.to_be_bytes().to_vec()),
         };
@@ -338,7 +346,9 @@ impl TermFrame {
 
     /// Read one frame; `Ok(None)` at a clean end between frames. Unknown
     /// types are skipped, so a later version can add some.
-    pub async fn read<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Result<Option<TermFrame>, AppError> {
+    pub async fn read<R: tokio::io::AsyncRead + Unpin>(
+        r: &mut R,
+    ) -> Result<Option<TermFrame>, AppError> {
         loop {
             let mut head = [0u8; 5];
             match r.read_exact(&mut head[..1]).await {
@@ -360,7 +370,9 @@ impl TermFrame {
                     rows: u16::from_be_bytes([body[2], body[3]]),
                 },
                 2 => TermFrame::Output(body),
-                3 if len == 4 => TermFrame::Exit(i32::from_be_bytes([body[0], body[1], body[2], body[3]])),
+                3 if len == 4 => {
+                    TermFrame::Exit(i32::from_be_bytes([body[0], body[1], body[2], body[3]]))
+                }
                 0..=3 => return Err(AppError::Protocol("terminal frame length")),
                 _ => continue,
             }));
@@ -370,7 +382,11 @@ impl TermFrame {
 
 /// Copy between a TCP connection and a forwarded stream until both sides
 /// close.
-pub async fn bridge(tcp: tokio::net::TcpStream, mut s: SendStream, mut r: RecvStream) -> Result<(), AppError> {
+pub async fn bridge(
+    tcp: tokio::net::TcpStream,
+    mut s: SendStream,
+    mut r: RecvStream,
+) -> Result<(), AppError> {
     let (mut tr, mut tw) = tcp.into_split();
     let up = async {
         let res = tokio::io::copy(&mut tr, &mut s).await;
@@ -524,7 +540,9 @@ pub enum Received {
 /// whole). Nothing is answered yet: the caller checks access first.
 /// `Ok(None)` when the connection closed.
 pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
-    let Some(stream) = accept_stream(conn).await else { return Ok(None) };
+    let Some(stream) = accept_stream(conn).await else {
+        return Ok(None);
+    };
     stream.header().await.map(Some)
 }
 
@@ -533,7 +551,11 @@ pub async fn accept(conn: &Connection) -> Result<Option<Incoming>, AppError> {
 /// [`IncomingStream::header`] off the accepting loop, under a timeout: a
 /// member that opens a stream and stalls must not hold up its others.
 pub async fn accept_stream(conn: &Connection) -> Option<IncomingStream> {
-    conn.inner.accept_bi().await.ok().map(|(s, r)| IncomingStream { s, r })
+    conn.inner
+        .accept_bi()
+        .await
+        .ok()
+        .map(|(s, r)| IncomingStream { s, r })
 }
 
 /// A stream whose header is still to read (see [`accept_stream`]).
@@ -553,7 +575,8 @@ impl IncomingStream {
 async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppError> {
     match read_u8(&mut r).await? {
         TAG_TEXT => {
-            let kind = TextKind::from_byte(read_u8(&mut r).await?).ok_or(AppError::Protocol("text kind"))?;
+            let kind = TextKind::from_byte(read_u8(&mut r).await?)
+                .ok_or(AppError::Protocol("text kind"))?;
             let len = read_u32(&mut r).await? as usize;
             if len > MAX_TEXT {
                 return Err(AppError::Protocol("text too long"));
@@ -570,23 +593,42 @@ async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppEr
             }
             let mut b = vec![0u8; len];
             r.read_exact(&mut b).await.map_err(stream_err)?;
-            let name = String::from_utf8(b).map_err(|_| AppError::Protocol("file name is not UTF-8"))?;
+            let name =
+                String::from_utf8(b).map_err(|_| AppError::Protocol("file name is not UTF-8"))?;
             let size = read_u64(&mut r).await?;
             let mut sha256 = [0u8; 32];
             r.read_exact(&mut sha256).await.map_err(stream_err)?;
-            Ok(Incoming::File(IncomingFile { name, size, sha256, s, r }))
+            Ok(Incoming::File(IncomingFile {
+                name,
+                size,
+                sha256,
+                s,
+                r,
+            }))
         }
         TAG_FORWARD => {
             let port = read_u16(&mut r).await?;
-            Ok(Incoming::Forward(IncomingForward { port, name: None, s, r }))
+            Ok(Incoming::Forward(IncomingForward {
+                port,
+                name: None,
+                s,
+                r,
+            }))
         }
         TAG_RELAY => Ok(Incoming::Relay(IncomingRelay { s, r })),
         TAG_OPEN => {
             let mut b = vec![0u8; usize::from(read_u8(&mut r).await?)];
             r.read_exact(&mut b).await.map_err(stream_err)?;
-            let name = String::from_utf8(b).ok().filter(|n| crate::services::valid_label(n));
+            let name = String::from_utf8(b)
+                .ok()
+                .filter(|n| crate::services::valid_label(n));
             let name = name.ok_or(AppError::Protocol("service name"))?;
-            Ok(Incoming::Forward(IncomingForward { port: 0, name: Some(name), s, r }))
+            Ok(Incoming::Forward(IncomingForward {
+                port: 0,
+                name: Some(name),
+                s,
+                r,
+            }))
         }
         TAG_TERMINAL => {
             let cols = read_u16(&mut r).await?;
@@ -594,7 +636,13 @@ async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppEr
             let mut term = vec![0u8; usize::from(read_u8(&mut r).await?)];
             r.read_exact(&mut term).await.map_err(stream_err)?;
             let term = safe_term(&String::from_utf8_lossy(&term));
-            Ok(Incoming::Terminal(IncomingTerminal { cols, rows, term, s, r }))
+            Ok(Incoming::Terminal(IncomingTerminal {
+                cols,
+                rows,
+                term,
+                s,
+                r,
+            }))
         }
         _ => Err(AppError::Protocol("unknown service")),
     }
@@ -614,17 +662,34 @@ pub fn safe_name(name: &str) -> Option<String> {
     if base.contains('\0') || base.len() > MAX_NAME {
         return None;
     }
-    let mut out: String =
-        base.chars().map(|c| if c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') { '_' } else { c }).collect();
+    let mut out: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
     out.truncate(out.trim_end_matches(['.', ' ']).len());
     if out.is_empty() {
         return None;
     }
-    let stem = out.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.chars().count() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem[3..].chars().all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')));
+    let stem = out
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.chars().count() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem[3..]
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³')));
     if reserved {
         out.insert(0, '_');
     }
@@ -659,20 +724,30 @@ async fn sweep_stale_partials(dir: &Path) {
     // not on every receive.
     static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     {
-        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) {
             return;
         }
         *last = Some(std::time::Instant::now());
     }
-    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return };
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
     while let Ok(Some(e)) = rd.next_entry().await {
         let name = e.file_name();
         let name = name.to_string_lossy();
         if !(name.ends_with(PART_SUFFIX) || name.ends_with(SHA_SUFFIX)) {
             continue;
         }
-        let old = e.metadata().await.ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > PARTIAL_TTL);
+        let old = e
+            .metadata()
+            .await
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > PARTIAL_TTL);
         if old {
             let _ = tokio::fs::remove_file(e.path()).await;
         }
@@ -692,7 +767,10 @@ fn partial_paths(dir: &Path, name: &str, sha256: &[u8; 32]) -> (PathBuf, PathBuf
         cut -= 1;
     }
     let name = &name[..cut];
-    (dir.join(format!("{name}.{tag}{PART_SUFFIX}")), dir.join(format!("{name}.{tag}{SHA_SUFFIX}")))
+    (
+        dir.join(format!("{name}.{tag}{PART_SUFFIX}")),
+        dir.join(format!("{name}.{tag}{SHA_SUFFIX}")),
+    )
 }
 
 impl IncomingFile {
@@ -711,7 +789,11 @@ impl IncomingFile {
 
     /// Receive into `dir`, resuming a matching partial. `progress(got,
     /// total)` is called as bytes arrive.
-    pub async fn receive(mut self, dir: &Path, mut progress: impl FnMut(u64, u64) + Send) -> Result<Received, AppError> {
+    pub async fn receive(
+        mut self,
+        dir: &Path,
+        mut progress: impl FnMut(u64, u64) + Send,
+    ) -> Result<Received, AppError> {
         let name = safe_name(&self.name).ok_or(AppError::Protocol("unsafe file name"))?;
         tokio::fs::create_dir_all(dir).await?;
         sweep_stale_partials(dir).await;
@@ -720,16 +802,26 @@ impl IncomingFile {
         if part.parent() != Some(dir) {
             return Err(AppError::Protocol("unsafe file name"));
         }
-        let resumable = tokio::fs::read_to_string(&sidecar).await.is_ok_and(|s| s.trim() == want);
+        let resumable = tokio::fs::read_to_string(&sidecar)
+            .await
+            .is_ok_and(|s| s.trim() == want);
         let mut offset = if resumable {
-            tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0)
+            tokio::fs::metadata(&part)
+                .await
+                .map(|m| m.len())
+                .unwrap_or(0)
         } else {
             0
         };
         if offset > self.size {
             offset = 0;
         }
-        let mut f = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&part).await?;
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&part)
+            .await?;
         f.set_len(offset).await?;
         f.seek(std::io::SeekFrom::Start(offset)).await?;
         tokio::fs::write(&sidecar, &want).await?;
@@ -796,7 +888,12 @@ pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 pub async fn connect_to(to: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
     tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(to))
         .await
-        .unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{to} did not answer"))))
+        .unwrap_or_else(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{to} did not answer"),
+            ))
+        })
 }
 
 pub async fn connect_loopback(port: u16) -> std::io::Result<tokio::net::TcpStream> {
@@ -851,7 +948,10 @@ impl IncomingForward {
         self.accept_connected(tcp).await
     }
 
-    async fn accept_connected(mut self, tcp: std::io::Result<tokio::net::TcpStream>) -> Result<(), AppError> {
+    async fn accept_connected(
+        mut self,
+        tcp: std::io::Result<tokio::net::TcpStream>,
+    ) -> Result<(), AppError> {
         let tcp = match tcp {
             Ok(t) => t,
             Err(e) => {
@@ -876,18 +976,41 @@ mod tests {
 
         let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = v4.local_addr().unwrap().port();
-        assert!(connect_loopback(port).await.unwrap().peer_addr().unwrap().is_ipv4());
+        assert!(
+            connect_loopback(port)
+                .await
+                .unwrap()
+                .peer_addr()
+                .unwrap()
+                .is_ipv4()
+        );
         // On both, 127.0.0.1 wins. (Skipped where there is no IPv6
         // loopback, or something else has the port there.)
         if let Ok(_both) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
-            assert!(connect_loopback(port).await.unwrap().peer_addr().unwrap().is_ipv4());
+            assert!(
+                connect_loopback(port)
+                    .await
+                    .unwrap()
+                    .peer_addr()
+                    .unwrap()
+                    .is_ipv4()
+            );
         }
 
-        let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else { return };
+        let Ok(v6) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await else {
+            return;
+        };
         let port = v6.local_addr().unwrap().port();
         // Only a port free on 127.0.0.1 shows the fallback.
         if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_ok() {
-            assert!(connect_loopback(port).await.unwrap().peer_addr().unwrap().is_ipv6());
+            assert!(
+                connect_loopback(port)
+                    .await
+                    .unwrap()
+                    .peer_addr()
+                    .unwrap()
+                    .is_ipv6()
+            );
         }
     }
 
