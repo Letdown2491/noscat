@@ -24,20 +24,39 @@ struct Dev {
     dir: PathBuf,
 }
 
+/// With `NOSCAT_TEST_LOG` set (a `RUST_LOG` filter), devices log into the
+/// test's captured output, which the harness prints when the test fails.
+fn logs() {
+    if let Ok(filter) = std::env::var("NOSCAT_TEST_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_test_writer()
+            .try_init();
+    }
+}
+
+/// A port no other program is given while a device that uses it is off: from
+/// below the ones systems hand out by themselves.
+fn free_port() -> SocketAddr {
+    loop {
+        let port = 10_000 + rand::random::<u16>() % 20_000;
+        if let Ok(s) = std::net::UdpSocket::bind(("127.0.0.1", port)) {
+            return s.local_addr().unwrap();
+        }
+    }
+}
+
 fn dev(tag: &str) -> Dev {
+    logs();
     let dir = std::env::temp_dir().join(format!(
         "noscat-embedded-{}-{}-{tag}",
         std::process::id(),
         rand::random::<u32>()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    let addr = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
     Dev {
         id: Identity::generate(),
-        addr,
+        addr: free_port(),
         dir,
     }
 }

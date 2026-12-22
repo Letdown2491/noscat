@@ -1731,3 +1731,39 @@ fn a_devices_adverts_are_in_order() {
         last = at;
     }
 }
+
+/// The change that added a device loses, and it is added again with the key
+/// package it already used, still on a relay: it cannot open that Welcome,
+/// but knows whom to ask, once it is not the one it joined with.
+#[test]
+fn a_device_added_again_with_a_used_package_asks_back() {
+    let (mut a, mut b) = mesh_of_two();
+    let mut d = Dev::new("d");
+    let kp = d.g.key_package_event().unwrap();
+    let first = a.g.add(std::slice::from_ref(&kp)).unwrap();
+    a.g.confirm().unwrap();
+    let wrap = |by: &Dev, out: &Outgoing| by.g.wrap_welcome(&out.welcomes[0]).unwrap();
+    d.g.join(&wrap(&a, &first), &[a.pk()]).unwrap().unwrap();
+    for ev in own_commits(&mut b, 3) {
+        a.g.process(&ev).unwrap();
+    }
+    assert!(!a.roster().contains(&d.pk()), "its branch lost");
+
+    let again = a.g.add(&[kp]).unwrap();
+    a.g.confirm().unwrap();
+    let dead = wrap(&a, &again);
+    assert!(d.g.accept_readmission(&dead).unwrap().is_none());
+    assert_eq!(d.g.added_elsewhere(&wrap(&a, &first)), None, "a resend");
+    assert_eq!(d.g.added_elsewhere(&dead), Some(a.pk()));
+    assert_eq!(
+        d.g.added_elsewhere(&dead),
+        None,
+        "again, from another relay"
+    );
+
+    let back = a.g.readmit(&d.g.key_package_event().unwrap()).unwrap();
+    a.g.confirm().unwrap();
+    d.g.accept_readmission(&wrap(&a, &back)).unwrap().unwrap();
+    assert_eq!(d.g.epoch(), a.g.epoch());
+    assert_eq!(d.g.added_elsewhere(&dead), None, "settled");
+}

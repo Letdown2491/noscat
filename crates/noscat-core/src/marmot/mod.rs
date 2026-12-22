@@ -362,6 +362,24 @@ struct OwedWelcome {
     accepted: bool,
 }
 
+/// The key packages a device had when it took the Welcome its group state
+/// began with. Their private keys are gone.
+#[derive(Serialize, Deserialize, Default)]
+struct Spent {
+    /// Their events' ids.
+    events: Vec<String>,
+    /// SHA-256 of that Welcome (hex).
+    welcome: String,
+    /// Other Welcomes for them (hex SHA-256): how often this device asked to
+    /// be readmitted because of each, and when last.
+    asked: BTreeMap<String, (u8, u64)>,
+}
+
+/// How often one Welcome that cannot be opened makes a device ask.
+const SPENT_ASKS: u8 = 5;
+/// Least time between two of those: it comes from several relays.
+const SPENT_ASK_GAP_SECS: u64 = 20;
+
 #[derive(Serialize, Deserialize, Default)]
 struct Meta {
     /// The device's key package publication slot, random, kept for life.
@@ -431,6 +449,9 @@ struct Meta {
     /// When this device's current group state began (0: before this field).
     #[serde(default)]
     joined_at: u64,
+    /// See [`MeshGroup::added_elsewhere`].
+    #[serde(default)]
+    spent: Spent,
 }
 
 /// A removal this device applied. A split can bring the removed device back:
@@ -2110,7 +2131,7 @@ impl MeshGroup {
         if self.group.is_some() {
             return Err(MeshError::AlreadyInMesh);
         }
-        let Some((trial, group)) = self.open_welcome(gift_wrap, inviters, None)? else {
+        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, inviters, None)? else {
             return Ok(None);
         };
         let scanned = inviters.first().map(xonly);
@@ -2123,7 +2144,7 @@ impl MeshGroup {
                 "the device whose code was scanned is not in that mesh".into(),
             ));
         }
-        self.adopt(trial, group)?;
+        self.adopt(trial, group, welcome)?;
         Ok(Some(vec![Change::Roster(self.roster())]))
     }
 
@@ -2137,7 +2158,7 @@ impl MeshGroup {
         gift_wrap: &Event,
         inviters: &[PublicKey],
         group_id: Option<&str>,
-    ) -> Result<Option<(Provider, MlsGroup)>, MeshError> {
+    ) -> Result<Option<(Provider, MlsGroup, String)>, MeshError> {
         let Some(env) = transport::unwrap_welcome(&self.keys, gift_wrap)? else {
             return Ok(None);
         };
@@ -2154,6 +2175,7 @@ impl MeshGroup {
                 "the invitation is not from the expected device".into(),
             ));
         }
+        let digest = hex::encode(sha256(&env.mls_bytes));
         let msg = MlsMessageIn::tls_deserialize_exact(&env.mls_bytes)
             .map_err(|_| MeshError::Welcome("not an MLSMessage".into()))?;
         let MlsMessageBodyIn::Welcome(welcome) = msg.extract() else {
@@ -2203,12 +2225,27 @@ impl MeshGroup {
                 "the inviter is not an admin of the mesh".into(),
             ));
         }
-        Ok(Some((trial, group)))
+        Ok(Some((trial, group, digest)))
     }
 
     /// Make a group opened by [`Self::open_welcome`] this device's mesh.
-    fn adopt(&mut self, trial: Provider, group: MlsGroup) -> Result<(), MeshError> {
+    fn adopt(
+        &mut self,
+        trial: Provider,
+        group: MlsGroup,
+        welcome: String,
+    ) -> Result<(), MeshError> {
         self.provider = trial;
+        self.meta.spent = Spent {
+            events: self
+                .meta
+                .key_packages
+                .iter()
+                .flat_map(|k| k.earlier_events.iter().chain([&k.event_id]).cloned())
+                .collect(),
+            welcome,
+            asked: BTreeMap::new(),
+        };
         // In a mesh this device takes no Welcome, so its key packages have
         // no use left: drop their private keys now (Marmot requires it
         // within a day of a replacement), so a later copy of this state
@@ -2436,7 +2473,7 @@ impl MeshGroup {
         if self.meta.key_packages.is_empty() {
             return Ok(None);
         }
-        let Some((trial, group)) = self.open_welcome(gift_wrap, &[], Some(&gid))? else {
+        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, &[], Some(&gid))? else {
             return Ok(None);
         };
         let owed = std::mem::take(&mut self.meta.owed_welcomes);
@@ -2451,7 +2488,7 @@ impl MeshGroup {
         };
         self.meta = keep;
         self.pending = None;
-        self.adopt(trial, group)?;
+        self.adopt(trial, group, welcome)?;
         self.check_removals(Undone::Maybe);
         // Devices this one added and still owes their invitation: some are
         // in the mesh it came back to, the others were added on a branch
@@ -2479,6 +2516,33 @@ impl MeshGroup {
             });
         }
         Ok(Some(changes))
+    }
+
+    /// The member that added this device again with a key package it has used
+    /// up, if `gift_wrap` is the Welcome of that: the change that added it
+    /// first lost to another, and the package was still on a relay. It cannot
+    /// open that Welcome, and the members take it for one of them, so it has
+    /// to ask that member for readmission. Counted: each Welcome says so a
+    /// few times at most, since relays bring old ones again.
+    pub fn added_elsewhere(&mut self, gift_wrap: &Event) -> Option<PublicKey> {
+        self.group.as_ref()?;
+        let env = transport::unwrap_welcome(&self.keys, gift_wrap).ok()??;
+        let welcome = hex::encode(sha256(&env.mls_bytes));
+        let event = env.key_package_event_id.to_hex();
+        if self.meta.spent.welcome == welcome
+            || !self.meta.spent.events.contains(&event)
+            || env.sender == self.device()
+            || !self.roster().contains(&env.sender)
+        {
+            return None;
+        }
+        let (asked, last) = self.meta.spent.asked.entry(welcome).or_default();
+        if *asked >= SPENT_ASKS || now_secs().abs_diff(*last) < SPENT_ASK_GAP_SECS {
+            return None;
+        }
+        (*asked, *last) = (*asked + 1, now_secs());
+        self.unsaved.set(true);
+        Some(env.sender)
     }
 
     // ---- inbound group traffic -----------------------------------------

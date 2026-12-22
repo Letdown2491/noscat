@@ -2380,11 +2380,14 @@ impl Device {
             let mut last = now();
             let mut next = tokio::time::Instant::now() + Duration::from_secs(1);
             // Each on its own: one that is slow to answer holds up no other.
-            let mut asking = futures_util::stream::FuturesUnordered::new();
+            // Tasks, not futures polled here: one of those waiting for the
+            // group's lock while this loop waits for it too would never be
+            // polled again, and nobody would get the lock.
+            let (asked, mut answers) = mpsc::unbounded_channel();
             let mut busy: BTreeSet<PublicKey> = BTreeSet::new();
             loop {
                 tokio::select! {
-                    Some((d, n, ids, whole)) = asking.next(), if !asking.is_empty() => {
+                    Some((d, n, ids, whole)) = answers.recv() => {
                         busy.remove(&d);
                         if whole {
                             done.insert(d, (n, ids));
@@ -2429,11 +2432,11 @@ impl Device {
                         continue;
                     }
                     busy.insert(d);
-                    let (dev, ids) = (dev.clone(), ids.clone());
-                    asking.push(async move {
-                        let whole = dev.catch_up_late(&relay).await;
-                        (d, n, ids, whole)
-                    });
+                    let (dev2, ids, asked) = (dev.clone(), ids.clone(), asked.clone());
+                    dev.keep(tokio::spawn(async move {
+                        let whole = dev2.catch_up_late(&relay).await;
+                        let _ = asked.send((d, n, ids, whole));
+                    }));
                 }
                 // A device that was not added in time is let go.
                 let over = dev
@@ -3146,7 +3149,14 @@ impl Device {
             }
             match g.accept_readmission(event) {
                 Ok(Some(c)) => c,
-                Ok(None) => return false,
+                Ok(None) => {
+                    let Some(by) = g.added_elsewhere(event) else {
+                        return false;
+                    };
+                    let dev = self.clone();
+                    self.keep(tokio::spawn(async move { dev.ask_back(&by).await }));
+                    return true;
+                }
                 Err(e) => {
                     tracing::info!("readmission ignored: {e}");
                     return false;
@@ -3158,6 +3168,20 @@ impl Device {
         tokio::spawn(async move { dev.delete_key_package().await });
         self.handle(changes).await;
         true
+    }
+
+    /// Ask `by`, which added this device again with a used up key package, to
+    /// readmit it with a fresh one.
+    async fn ask_back(&self, by: &PublicKey) {
+        tracing::info!(
+            by = %by.to_hex(),
+            "added again with a used key package; asking for readmission with a fresh one"
+        );
+        if let Err(e) = self.publish_key_package().await {
+            tracing::warn!("fresh key package: {e}");
+            return;
+        }
+        self.ask_to_join(by).await;
     }
 
     /// A member asks to join: it lost its group state, never opened its
@@ -3177,7 +3201,11 @@ impl Device {
             g.place()
         };
         let Some(place) = place else { return };
-        let rank = self.rank(&device).await;
+        // Without a branch it went to this device alone: no turns to take.
+        let rank = match req.branch {
+            Some(_) => self.rank(&device).await,
+            None => 0,
+        };
         {
             let mut busy = self
                 .inner
@@ -3213,7 +3241,15 @@ impl Device {
                     .remove(&device);
                 return;
             }
-            dev.readmit(device).await;
+            if !dev.readmit(device).await {
+                // Nothing came of it: its next request, perhaps with a fresh
+                // key package, need not wait.
+                dev.inner
+                    .readmitting
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&device);
+            }
         });
         self.keep(h);
     }
@@ -3221,8 +3257,8 @@ impl Device {
     /// Readmit `device` with its newest key package, unless that package is
     /// used up: then another member readmitted it meanwhile, or it waits
     /// for a Welcome already made for it (resent now if this device owes
-    /// it).
-    async fn readmit(&self, device: PublicKey) {
+    /// it). Whether it committed.
+    async fn readmit(&self, device: PublicKey) -> bool {
         if !self
             .inner
             .group
@@ -3233,7 +3269,7 @@ impl Device {
             .iter()
             .any(|m| m.device == device)
         {
-            return;
+            return false;
         }
         // The newest packages only (an older one may be one it lost the
         // keys for with its state). Several from the newest second are
@@ -3254,26 +3290,30 @@ impl Device {
             };
             match staged {
                 Ok(out) => {
-                    match self.commit(out).await {
-                        Ok(_) => tracing::debug!(device = %device.to_hex(), "readmitted a member"),
+                    return match self.commit(out).await {
+                        Ok(_) => {
+                            tracing::debug!(device = %device.to_hex(), "readmitted a member");
+                            true
+                        }
                         Err(e) => {
                             tracing::warn!(device = %device.to_hex(), "readmission not published: {e}");
+                            false
                         }
-                    }
-                    return;
+                    };
                 }
                 Err(MeshError::KeyPackage(e)) => {
                     tracing::debug!(device = %device.to_hex(), "no readmission with {}: {e}", kp.id);
                 }
                 Err(e) => {
                     tracing::warn!(device = %device.to_hex(), "readmission: {e}");
-                    return;
+                    return false;
                 }
             }
         }
         if self.inner.group.lock().await.welcome_wanted(&device) {
             self.resend_welcomes().await;
         }
+        false
     }
 
     /// Ask again for readmission while this device stays behind (checked
@@ -3804,6 +3844,11 @@ impl Device {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|d| others.contains(d));
         }
+        self.inner
+            .advert_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| *d == me || others.contains(d));
         let members: Vec<Member> = others
             .into_iter()
             .map(|device| Member {
@@ -4468,6 +4513,12 @@ impl Device {
     /// This device added these, and another change made at the same moment
     /// won. They may think they are in, and nobody else knows them.
     fn add_again(&self, devices: Vec<PublicKey>) {
+        // It may ask right away (see `ask_back`): that is a new matter.
+        self.inner
+            .readmitting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|d, _| !devices.contains(d));
         let dev = self.clone();
         let h = tokio::spawn(async move {
             for d in devices {
