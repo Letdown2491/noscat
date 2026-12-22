@@ -202,8 +202,8 @@ pub struct Dataplane {
     relay_policy: Arc<MembersOnly>,
     live_stun: fips_core::config::LiveStunServers,
     strangers: std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Stranger>>>,
-    /// Last advert content seen per member.
-    advertised: std::sync::Mutex<std::collections::HashMap<PublicKey, String>>,
+    /// What each member's last advert said.
+    advertised: std::sync::Mutex<std::collections::HashMap<PublicKey, Advertised>>,
 }
 
 impl std::fmt::Debug for Dataplane {
@@ -267,6 +267,26 @@ impl fips_core::node::ForwardingPolicy for MembersOnly {
 fn to_peer(device: &PublicKey) -> Option<PeerIdentity> {
     let x = secp256k1::XOnlyPublicKey::from_slice(&device.to_bytes()).ok()?;
     Some(PeerIdentity::from_pubkey(x))
+}
+
+/// The parts of an advert's content that decide whether to dial its author.
+#[derive(Clone, Default, PartialEq, Eq, serde::Deserialize)]
+struct Advertised {
+    #[serde(default)]
+    endpoints: serde_json::Value,
+    #[serde(default, rename = "stunServers")]
+    stun: serde_json::Value,
+}
+
+impl Advertised {
+    /// Whether to dial the author now, `before` being its last advert. New
+    /// endpoints always say so. New STUN servers do only while there is no
+    /// direct link (they may be what was missing): they belong to the whole
+    /// mesh, so every member's advert changes with them, and dialing members
+    /// already linked would disturb every link in the mesh at once.
+    fn dial(&self, before: Option<&Self>, linked: bool) -> bool {
+        before.is_none_or(|b| b.endpoints != self.endpoints || (b.stun != self.stun && !linked))
+    }
 }
 
 fn npub(device: &PublicKey) -> String {
@@ -494,25 +514,34 @@ impl Dataplane {
         if !self.is_member(&author) {
             return Err(DataplaneError::Advert("author is not a member".into()));
         }
-        let content = event.content.clone();
+        let said: Advertised = serde_json::from_str(&event.content).unwrap_or_default();
         let accepted = self.ep.ingest_nostr_event(event).await.map_err(fips_err)?;
+        if !accepted {
+            return Ok(false);
+        }
+        let linked = self
+            .peers()
+            .await?
+            .iter()
+            .any(|p| p.device == author && p.direct);
         // Members are usually configured before their first advert arrives,
         // so FIPS's first dial found no address and waits on its retry timer
         // (about 10 s). Dial now when a member's advertised endpoints are new
         // or changed. Not on every accepted advert: adverts are re-signed on
         // each export, and a path refresh restarts handshakes and rekeys
         // live sessions, which stalls traffic if done every few seconds.
-        let changed = accepted
-            && self.advertised.lock().is_ok_and(|mut seen| {
-                seen.insert(author, content.clone()).as_ref() != Some(&content)
-            });
-        if changed && let Some(peer) = to_peer(&author) {
+        let dial = self.advertised.lock().is_ok_and(|mut seen| {
+            let dial = said.dial(seen.get(&author), linked);
+            seen.insert(author, said);
+            dial
+        });
+        if dial && let Some(peer) = to_peer(&author) {
             self.ep
                 .refresh_peer_paths(vec![peer])
                 .await
                 .map_err(fips_err)?;
         }
-        Ok(accepted)
+        Ok(true)
     }
 
     /// Direct-link state for every member FIPS knows about.
@@ -579,5 +608,32 @@ impl Dataplane {
             self.ep.send_datagram(peer, port, port, data).now_or_never(),
             Some(Ok(()))
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(endpoint: &str, stun: &str) -> Advertised {
+        serde_json::from_str(&format!(
+            r#"{{"identifier":"x","version":1,"endpoints":[{{"transport":"udp","addr":"{endpoint}"}}],"stunServers":["{stun}"]}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_linked_member_is_dialed_again_only_for_new_endpoints() {
+        let old = said("nat", "stun:192.0.2.1:3478");
+        assert!(old.dial(None, true), "its first advert");
+        assert!(
+            !old.dial(Some(&old), false),
+            "the same advert, signed again"
+        );
+        let stun = said("nat", "stun:192.0.2.2:3478");
+        assert!(!stun.dial(Some(&old), true), "other STUN servers, linked");
+        assert!(stun.dial(Some(&old), false), "other STUN servers, no link");
+        let moved = said("192.0.2.7:41641", "stun:192.0.2.1:3478");
+        assert!(moved.dial(Some(&old), true), "another address");
     }
 }
