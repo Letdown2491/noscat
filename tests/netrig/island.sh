@@ -263,8 +263,9 @@ services)
   cli c expose add site 8000 > /dev/null || fail "expose add on C"
   cli b shared add photos "site@$(npub a)" "site@$(npub c)" > /logs/b-shared.log 2>&1 || fail "shared add: $(cat /logs/b-shared.log)"
   until_ok 60 "b's shared name opens a's site" svc_says b "200 site /x host=photos.shared.localhost:7080" get 7080 photos.shared.localhost:7080
-  isolate a "$(ip_of b)"
-  isolate b "$(ip_of a)"
+  # A is cut off from every member: cut off from B alone, it still answers
+  # through C or O, and a name rightly stays with a host that answers.
+  isolate a "$(ip_of b)" "$(ip_of c)" "$(ip_of o)"
   until_ok 90 "b's shared name moves to c" svc_says b "200 backup /x" get 7080 photos.shared.localhost:7080
   cli b shared list 2>&1 | grep -q "2. site on c (serving)" || fail "shared list does not show c serving: $(cli b shared list 2>&1)"
   heal
