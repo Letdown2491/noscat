@@ -241,7 +241,7 @@ pub fn print_event(ev: &Event, members: &[Member]) {
             }
         }
         Event::ChatFailed { peer, error } => {
-            eprintln!("# ⚠️  message to {} not delivered: {error}", short(peer))
+            eprintln!("# ⚠️  message to {} not delivered: {error}", short(peer));
         }
         Event::ChatDelivered { peer } => eprintln!("# ✓ delivered to {}", label(members, peer)),
         Event::Stopped { what, error } => match error {
@@ -297,7 +297,7 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         | Event::TerminalOutput { .. }
         | Event::TerminalExited { .. } => {}
         Event::TerminalWaiting { peer } => {
-            eprintln!("# ⏳ waiting for {} to approve", label(members, peer))
+            eprintln!("# ⏳ waiting for {} to approve", label(members, peer));
         }
         Event::TerminalOpened { id, peer } => {
             eprintln!(

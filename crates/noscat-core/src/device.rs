@@ -869,7 +869,7 @@ impl Device {
             tracing::debug!(
                 ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "device start: {what}"
-            )
+            );
         };
         let join_relays = union(&cfg.join_relays, &[]);
         std::fs::create_dir_all(&cfg.dir).map_err(|e| DeviceError::Other(e.to_string()))?;
@@ -2783,7 +2783,7 @@ impl Device {
         };
         match done {
             Ok(()) => {
-                tracing::info!(device = %device.to_hex(), "removed again: a split had undone its removal")
+                tracing::info!(device = %device.to_hex(), "removed again: a split had undone its removal");
             }
             Err(e) => tracing::warn!(device = %device.to_hex(), "removing again: {e}"),
         }
@@ -3246,13 +3246,13 @@ impl Device {
                     match self.commit(out).await {
                         Ok(_) => tracing::debug!(device = %device.to_hex(), "readmitted a member"),
                         Err(e) => {
-                            tracing::warn!(device = %device.to_hex(), "readmission not published: {e}")
+                            tracing::warn!(device = %device.to_hex(), "readmission not published: {e}");
                         }
                     }
                     return;
                 }
                 Err(MeshError::KeyPackage(e)) => {
-                    tracing::debug!(device = %device.to_hex(), "no readmission with {}: {e}", kp.id)
+                    tracing::debug!(device = %device.to_hex(), "no readmission with {}: {e}", kp.id);
                 }
                 Err(e) => {
                     tracing::warn!(device = %device.to_hex(), "readmission: {e}");
@@ -3455,7 +3455,7 @@ impl Device {
                     self.on_joining_news(&ev).await;
                 }
                 Change::App(ev) if ev.kind == crate::embed::REMOVAL_KIND && self.built_in() => {
-                    self.on_removal_question(&ev).await
+                    self.on_removal_question(&ev).await;
                 }
                 Change::App(ev) => {
                     let _ = self.inner.events.send(DeviceEvent::App(ev));

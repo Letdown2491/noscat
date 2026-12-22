@@ -85,7 +85,7 @@ impl Saving {
         match crate::fsutil::write_secret(&self.path, &self.json) {
             Ok(()) => *written = self.generation,
             Err(e) => {
-                tracing::warn!(path = %self.path.display(), "cannot save the activity log: {e}")
+                tracing::warn!(path = %self.path.display(), "cannot save the activity log: {e}");
             }
         }
     }

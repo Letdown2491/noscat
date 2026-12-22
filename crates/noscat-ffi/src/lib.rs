@@ -1072,7 +1072,7 @@ impl NoscatClient {
                 let ev = event(ev);
                 // A throwing callback must not end event delivery.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    listener.on_event(ev)
+                    listener.on_event(ev);
                 }));
             }
         });

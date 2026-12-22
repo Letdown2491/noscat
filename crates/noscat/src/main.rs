@@ -1352,7 +1352,7 @@ fn main() -> Result<()> {
             None => run_op(&dir, d, Op::Access)?,
             Some(AccessCommand::Reset { who }) => run_op(&dir, d, Op::ResetAccess { who })?,
             Some(AccessCommand::Block { who }) => {
-                run_op(&dir, d, Op::Block { who, blocked: true })?
+                run_op(&dir, d, Op::Block { who, blocked: true })?;
             }
             Some(AccessCommand::Unblock { who }) => run_op(
                 &dir,
@@ -1416,7 +1416,7 @@ fn main() -> Result<()> {
                         eprintln!(
                             "# asking {} to let this device ({npub}) in",
                             noscat_core::npub(&pk)
-                        )
+                        );
                     });
                     eprintln!(
                         "# approve it there (in the app, or with `noscat mesh requests`) only if it shows this code: {code}"

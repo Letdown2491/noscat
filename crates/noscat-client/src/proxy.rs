@@ -484,7 +484,7 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
                 connection_upgrade |= value
                     .to_ascii_lowercase()
                     .split(',')
-                    .any(|t| t.trim() == "upgrade")
+                    .any(|t| t.trim() == "upgrade");
             }
             "upgrade" => has_upgrade = true,
             _ => {}
@@ -783,7 +783,7 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
                     .to_ascii_lowercase()
                     .split(',')
                     .next_back()
-                    .is_some_and(|e| e.trim() == "chunked")
+                    .is_some_and(|e| e.trim() == "chunked");
             }
             "content-length" => {
                 length = Some(
@@ -791,7 +791,7 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
                         .trim()
                         .parse::<u64>()
                         .map_err(|_| "bad Content-Length")?,
-                )
+                );
             }
             _ => {}
         }

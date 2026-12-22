@@ -1337,7 +1337,7 @@ async fn handle(ctx: Ctx, conn: TcpStream, token: &str) -> Result<()> {
                         error: e.to_string(),
                     },
                 )
-                .await?
+                .await?;
             }
         }
         return Ok(());

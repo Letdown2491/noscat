@@ -1479,7 +1479,7 @@ impl Inner {
                 match received {
                     Ok(Received::Done(path)) => self.emit(Event::TransferDone { id, peer, path }),
                     Ok(Received::Partial(path)) => {
-                        self.emit(Event::TransferPartial { id, peer, path })
+                        self.emit(Event::TransferPartial { id, peer, path });
                     }
                     Err(e) => self.emit(Event::TransferFailed {
                         id,
@@ -2994,7 +2994,7 @@ impl Client {
                 loop {
                     match TermFrame::read(&mut recv).await {
                         Ok(Some(TermFrame::Output(data))) => {
-                            inner.emit(Event::TerminalOutput { session: id, data })
+                            inner.emit(Event::TerminalOutput { session: id, data });
                         }
                         Ok(Some(TermFrame::Exit(code))) => return (Some(code), None),
                         Ok(Some(_)) => {}
