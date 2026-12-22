@@ -536,6 +536,8 @@ impl Snapshot {
 
 /// One device's view of its mesh. See the module docs.
 pub struct MeshGroup {
+    /// When this device's last advert says it was made.
+    last_advert_at: u64,
     path: PathBuf,
     keys: Keys,
     signer: SignatureKeyPair,
@@ -928,6 +930,7 @@ impl MeshGroup {
             dirty: false,
             missed: false,
             event_time: None,
+            last_advert_at: 0,
             trial: false,
             expire_news: false,
             unsaved: std::cell::Cell::new(false),
@@ -2880,7 +2883,15 @@ impl MeshGroup {
     ) -> Result<Event, MeshError> {
         let key = self.current_key()?;
         let rid = self.current_routing_id()?;
-        let ev = AppEvent::new(self.device(), kind, tags, content)?;
+        let mut at = now_secs();
+        if kind == MEMBER_ADVERT_KIND {
+            // Two in the same second could not be put in order.
+            if (at..at + 60).contains(&self.last_advert_at) {
+                at = self.last_advert_at + 1;
+            }
+            self.last_advert_at = at;
+        }
+        let ev = AppEvent::at(at, self.device(), kind, tags, content)?;
         let g = self.group.as_mut().ok_or(MeshError::NoMesh)?;
         let msg = g
             .create_message(&self.provider, &self.signer, &ev.to_json())

@@ -461,6 +461,8 @@ struct Inner {
     /// When this device last answered each returning member with its
     /// advert.
     last_reply: StdMutex<HashMap<PublicKey, std::time::Instant>>,
+    /// When each member's latest advert was made, and when it came.
+    advert_at: StdMutex<HashMap<PublicKey, (u64, std::time::Instant)>>,
     /// A reply advert is about to go (see [`ADVERT_REPLY_GATHER`]).
     reply_pending: std::sync::atomic::AtomicBool,
     /// An advert of this run has reached a relay: later ones no longer
@@ -554,6 +556,13 @@ fn save_sync(dir: &std::path::Path, s: &SyncState) {
         // and when this device last heard each event.
         let _ = crate::fsutil::write_private_atomic(&dir.join(SYNC_FILE), &b);
     }
+}
+
+/// Whether an advert made at `made` came after one made later, at `last`,
+/// which came `ago`. Only for a little longer than a member goes without
+/// sending one: a member whose clock was set back is heard again after that.
+fn advert_late(made: u64, last: u64, ago: Duration) -> bool {
+    made < last && ago < ADVERT_INTERVAL + Duration::from_secs(30)
 }
 
 /// Whether a device whose group traffic looks behind ([`MeshGroup::behind`])
@@ -957,6 +966,7 @@ impl Device {
             subscribed: StdMutex::new(Vec::new()),
             sync: StdMutex::new(sync),
             last_reply: StdMutex::new(HashMap::new()),
+            advert_at: StdMutex::new(HashMap::new()),
             reply_pending: std::sync::atomic::AtomicBool::new(false),
             greeted: std::sync::atomic::AtomicBool::new(false),
             started: now(),
@@ -1102,6 +1112,13 @@ impl Device {
     /// The members with presence.
     pub async fn members(&self) -> Vec<MemberStatus> {
         let infos = self.inner.group.lock().await.members().unwrap_or_default();
+        // Before the names: see `on_advert`.
+        let services = self
+            .inner
+            .services
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
         let names = self
             .inner
             .names
@@ -1125,12 +1142,6 @@ impl Device {
             .opens
             .lock()
             .map(|r| r.clone())
-            .unwrap_or_default();
-        let services = self
-            .inner
-            .services
-            .lock()
-            .map(|s| s.clone())
             .unwrap_or_default();
         let offered = self.offered_services();
         infos
@@ -3510,10 +3521,10 @@ impl Device {
         }
     }
 
-    async fn on_advert(&self, ev: AppEvent) {
+    /// What a member's advert says about it. Returns whether it became
+    /// reachable or stopped being so.
+    fn take_advert(&self, ev: &AppEvent, name: Option<&String>) -> bool {
         let device = ev.pubkey;
-        // Shown in terminals and apps: no escapes, no overrides.
-        let name = ev.tag("name").and_then(crate::clean_name);
         let now_says = {
             let mut r = self
                 .inner
@@ -3555,8 +3566,18 @@ impl Device {
                 r.remove(&device);
             }
         }
+        // The name before the services, which [`Self::members`] reads the other
+        // way around: whoever sees the services sees the name in their URLs.
+        let renamed = name.is_some_and(|n| {
+            let mut names = self
+                .inner
+                .names
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            names.insert(device, n.clone()).as_ref() != Some(n)
+        });
         let offered = crate::services::from_tags(ev.tags.iter());
-        let mut services_changed = {
+        let services_changed = {
             let mut s = self
                 .inner
                 .services
@@ -3568,21 +3589,34 @@ impl Device {
             } else {
                 s.insert(device, offered.clone());
             }
-            changed
+            changed || (renamed && !offered.is_empty())
         };
-        if let Some(n) = &name {
-            let mut names = self
-                .inner
-                .names
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if names.insert(device, n.clone()).as_ref() != Some(n) && !offered.is_empty() {
-                services_changed = true;
-            }
-        }
         if services_changed {
             let _ = self.inner.events.send(DeviceEvent::Services { device });
         }
+        now_says
+    }
+
+    async fn on_advert(&self, ev: AppEvent) {
+        let device = ev.pubkey;
+        // Shown in terminals and apps: no escapes, no overrides.
+        let name = ev.tag("name").and_then(crate::clean_name);
+        // Relays bring adverts in any order: an older one changes nothing.
+        let late = {
+            let mut all = self
+                .inner
+                .advert_at
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let late = all
+                .get(&device)
+                .is_some_and(|(at, came)| advert_late(ev.created_at, *at, came.elapsed()));
+            if !late {
+                all.insert(device, (ev.created_at, std::time::Instant::now()));
+            }
+            late
+        };
+        let now_says = !late && self.take_advert(&ev, name.as_ref());
         // A member that just started (its first advert says `hello`), or
         // that we have not heard from lately (back from offline), needs our
         // endpoints too: answer with our advert instead of making it wait
@@ -3593,6 +3627,9 @@ impl Device {
         // A `hello` is always answered (replies never carry it, so it
         // cannot echo); the age-based case is debounced.
         let hello = ev.tag("hello") == Some("1");
+        if late && !hello {
+            return;
+        }
         let ago = now().saturating_sub(ev.created_at);
         if hello {
             // Connections from before it started are dead. Counted by how
@@ -3652,6 +3689,9 @@ impl Device {
                     dev.send_advert().await;
                 });
             }
+        }
+        if late {
+            return;
         }
         if device != self.device() {
             self.on_relay_tags(&device, &ev).await;
@@ -4930,6 +4970,19 @@ impl Device {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_older_advert_changes_nothing_until_the_member_goes_quiet() {
+        use super::{Duration, advert_late};
+        let soon = Duration::from_secs(5);
+        assert!(advert_late(99, 100, soon));
+        assert!(!advert_late(100, 100, soon), "older versions: same second");
+        assert!(!advert_late(101, 100, soon));
+        assert!(
+            !advert_late(99, 100, Duration::from_secs(151)),
+            "a clock set back"
+        );
+    }
+
     /// Too many events to remember: the oldest are not asked for again.
     #[test]
     fn what_was_forgotten_is_not_fetched_again() {

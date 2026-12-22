@@ -510,7 +510,17 @@ impl AppEvent {
         tags: Vec<Vec<String>>,
         content: String,
     ) -> Result<Self, TransportError> {
-        let created_at = Timestamp::now().as_secs();
+        Self::at(Timestamp::now().as_secs(), author, kind, tags, content)
+    }
+
+    /// [`Self::new`], created at `created_at`.
+    pub fn at(
+        created_at: u64,
+        author: PublicKey,
+        kind: u16,
+        tags: Vec<Vec<String>>,
+        content: String,
+    ) -> Result<Self, TransportError> {
         let id = EventId::compute(
             &author,
             &Timestamp::from_secs(created_at),

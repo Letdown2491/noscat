@@ -370,6 +370,8 @@ application message whose inner event is:
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
 | tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1", "<seconds>"]` on the first advert a device publishes after it starts, and on the first it gives each member's relay (the seconds since it started, since Noscat 0.11.0: a member closes the connections to it that are older); `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["relay", "1"]` when the device runs a relay of its own (since Noscat 0.11.0); `["reaches", "<npub>", ...]`, the reachable members this device got through to from another network (at most 16, see below); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
 
+Relays can deliver adverts in any order. Each advert's `created_at` SHOULD be later than that of the device's previous one, even within the same second, and members SHOULD NOT let an older advert replace what a newer one said (since Noscat 0.11.0).
+
 A member is online while its latest advert is under 10 minutes old.
 Members feed the FIPS advert to their data plane; it is how they learn
 each other's endpoints. Adverts never go to public relays.

@@ -101,6 +101,7 @@ impl MeshGroup {
             dirty: false,
             missed: false,
             event_time: self.event_time,
+            last_advert_at: self.last_advert_at,
             trial: true,
             expire_news: false,
             unsaved: std::cell::Cell::new(false),

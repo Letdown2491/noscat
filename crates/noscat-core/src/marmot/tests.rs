@@ -1715,3 +1715,19 @@ fn a_readmitted_device_remembers_whom_it_added() {
         "{got:?}"
     );
 }
+
+/// Adverts sent in the same second still say which came later.
+#[test]
+fn a_devices_adverts_are_in_order() {
+    let (mut a, mut b) = mesh_of_two();
+    let mut last = 0;
+    for _ in 0..5 {
+        let ev =
+            a.g.send_advert(None, "a", false, false, None, &[], Vec::new(), None)
+                .unwrap();
+        let got = b.g.process(&ev).unwrap();
+        let at = apps(&got)[0].created_at;
+        assert!(at > last);
+        last = at;
+    }
+}
