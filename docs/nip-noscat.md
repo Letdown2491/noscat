@@ -310,6 +310,8 @@ A request can be settled before it is answered: the two found the same branch wh
 
 A device that can read a commit that removes its leaf and adds its own pubkey again in one step was readmitted without being behind. It MUST NOT treat that as its removal: it keeps its group state and its key package until the Welcome arrives.
 
+A device that joined destroys the keys of the key packages it had. If the change that added it then loses to another one, a member can add it again with a package it finds on a relay that has not deleted it yet, and the device cannot open that Welcome while every member lists it. So a device that gets a Welcome for a package it had before it joined, other than the one it joined with, publishes a fresh key package and sends that Welcome's author the plain join request, without branch tags. A request without them went to one member only, which SHOULD answer without waiting for a turn (since Noscat 0.11.0).
+
 A requester that holds group state accepts a Welcome, while in the mesh,
 for one of its key packages into the same MLS group (the group id is known
 only to members), from an admin of the resulting group, and replaces its
