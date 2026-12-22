@@ -51,7 +51,8 @@ struct Cli {
 /// How the device runs; used by whichever command starts it.
 #[derive(Args, Clone)]
 struct DeviceArgs {
-    /// Relay URL (repeatable) [default: the public set].
+    /// A relay outside the mesh (repeatable), for a mesh that has not switched
+    /// to built-in relays [default: three public ones].
     #[arg(long = "relay", global = true)]
     relays: Vec<String>,
     /// UDP address of the data plane [default: any free port, 41641 with --reachable].
