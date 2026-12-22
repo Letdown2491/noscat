@@ -8,7 +8,7 @@ Published to crates.io as `noscat-fips-core` since 0.11.0, so `cargo install nos
 
 The published crate (MIT licensed, by the FIPS authors:
 <https://git.iris.to/#/npub1xdhnr9mrv47kkrn95k6cwecearydeh8e895990n3acntwvmgk2dsdeeycm/fips>)
-with eleven patches:
+with twelve patches:
 
 | Patch | Files | Why |
 |---|---|---|
@@ -23,6 +23,7 @@ with eleven patches:
 | Attempts at a direct path back off from 1 to 2 s to 60 s while they fail | `src/node/`: `retry.rs`, `retry_jitter.rs`, `retry_tests.rs`, `core_impl.rs`, `mod.rs`, `tests/unit/retry_basics.rs` | A pair that can only talk through a third device tried every second or two for good: for some of ten idle devices, over half of their traffic |
 | With UDP GRO on, a UDP transport receives into 16 slots instead of 128 (`UDP_GRO_RECV_SLOTS`) | `src/transport/udp/mod.rs`, `src/transport/udp/transport_impl.rs` | Each GRO slot is 64 KB, so every transport took 8 MB, including each socket a NAT traversal adopts. Repeated traversals allocated and freed those 8 MB again and again, and a device's memory grew from 53 to 118 MB in the three-hour soak (`tests/netrig/run.sh soak`). A GRO slot holds many datagrams, so 16 receive as much |
 | After a network change, peers are dialed at once at the last address they had on a local network | `src/node/lifecycle/lan_discovery.rs`, `src/node/lifecycle/network.rs` | Devices listen for each other on the LAN in a window a minute apart, so one that came home could take a minute to be linked directly |
+| NAT traversal punches to one peer go at once three times, then wait 5 s, doubling to 2 minutes; ten minutes without one, or a network change, starts over. Redials to known addresses are not paced | `src/node/`: `punch_pace.rs` (new), `mod.rs`, `core_impl.rs`, `lifecycle/nostr.rs`, `retry.rs` | Two devices in different homes whose punched path FIPS keeps judging degraded punched a new socket every second or two for as long as it lasted (about 1,150 in 17 minutes in `tests/netrig`). A punch that succeeds clears the traversal failure streak, so nothing paced it. An earlier try paced every direct refresh instead, which kept devices on one network relayed for up to a minute after a hiccup |
 
 The clock difference is measured when the whole offer and answer exchange
 takes under 1 s (before FIPS resends an offer), and remembered per peer

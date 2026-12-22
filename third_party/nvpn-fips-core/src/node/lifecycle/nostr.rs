@@ -149,10 +149,22 @@ impl Node {
             self.maybe_initiate_lookup(peer_identity.node_addr()).await;
             return false;
         }
+        // noscat: a peer punched again and again waits between punches.
+        // Handled, as when a punch is already in progress: not a failure
+        // with its warning and advert check. The retry loop asks again.
+        if let Some(at_ms) = self.punch_pace.wait_until(peer_identity.node_addr(), now_ms) {
+            debug!(
+                npub = %peer_config.npub,
+                wait_ms = at_ms.saturating_sub(now_ms),
+                "Pacing NAT traversal: this peer was punched repeatedly"
+            );
+            return true;
+        }
         let started = bootstrap
             .request_connect_with_mesh_signaling(peer_config.clone(), true)
             .await;
         if started {
+            self.punch_pace.started(*peer_identity.node_addr(), now_ms);
             info!(
                 npub = %peer_config.npub,
                 "Started background UDP NAT traversal attempt"

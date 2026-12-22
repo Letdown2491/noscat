@@ -611,6 +611,8 @@ impl Node {
     /// Explicit carrier replacement already proves that the old socket cannot
     /// recover. Reuse the link-dead state without its failure-detection delay.
     pub(super) fn schedule_network_rebind_reprobe(&mut self, node_addr: NodeAddr, now_ms: u64) {
+        // noscat: a new network may punch at once again.
+        self.punch_pace.forget(&node_addr);
         if self.schedule_link_dead_reprobe(node_addr, now_ms)
             && let Some(state) = self.retry_pending.get_mut(&node_addr)
         {

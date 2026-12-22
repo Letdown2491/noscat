@@ -29,6 +29,8 @@ mod peer_activity;
 mod peer_error_budget;
 mod peer_lifecycle;
 mod peer_runtime;
+// noscat: pacing of NAT traversal punches.
+mod punch_pace;
 mod rate_limit;
 #[cfg(test)]
 mod recent_requests;
@@ -417,6 +419,8 @@ pub struct Node {
     /// or fails, and removed on successful promotion or when max retries
     /// are exhausted.
     retry_pending: retry::PendingRouteRetries,
+    /// noscat: NAT traversal punches started per peer (punch_pace.rs).
+    punch_pace: punch_pace::PunchPace,
 
     /// Optional Nostr/STUN overlay discovery coordinator for `udp:nat` peers.
     nostr_discovery: Option<Arc<crate::discovery::nostr::NostrDiscovery>>,
