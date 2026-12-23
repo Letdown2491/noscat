@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Use a small server, Noscat</title>
+<meta name="description" content="Reach your Noscat devices from anywhere through a small server: three steps, for a few dollars a month.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="canonical" href="https://nos.cat/server.html">
+<meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Noscat">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://nos.cat/server.html">
+<meta property="og:title" content="Use a small server, Noscat">
+<meta property="og:description" content="Reach your Noscat devices from anywhere through a small server: three steps, for a few dollars a month.">
+<meta property="og:image" content="https://nos.cat/og.png">
+<meta property="og:image:secure_url" content="https://nos.cat/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Noscat logo, a cat's face inside a ring of connected devices, beside the words: Noscat. Your devices in one private mesh. End-to-end encrypted, no accounts, no root.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Use a small server, Noscat">
+<meta name="twitter:description" content="Reach your Noscat devices from anywhere through a small server: three steps, for a few dollars a month.">
+<meta name="twitter:image" content="https://nos.cat/og.png">
+<meta name="twitter:image:alt" content="The Noscat logo, a cat's face inside a ring of connected devices, beside the words: Noscat. Your devices in one private mesh. End-to-end encrypted, no accounts, no root.">
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Noscat home"><img src="logo.svg" alt="" width="34" height="34">Noscat</a>
+    <div class="navlinks">
+      <a href="./#how">How it works</a>
+      <a href="./#install">Install</a>
+      <a href="./#apps">Apps</a>
+      <a href="guide.html" aria-current="page">Guide</a>
+      <a href="https://github.com/Letdown2491/noscat">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="guide-hero">
+  <div class="wrap">
+    <div class="hero-copy">
+      <h1>Use a small server</h1>
+      <p class="lede">For step 4 of the <a href="guide.html#away">guide</a>, when no computer at home can stay on or your provider blocks it. The server joins your mesh like any other device, and your other devices find each other through it.</p>
+      <p class="lede">You need a mesh, a server you can log in to over SSH, and a few dollars a month.</p>
+    </div>
+    <div class="scene card"><svg viewBox="0 0 440 260" role="img" aria-label="The phone outside and the devices in the house all connect to a small server on the internet."><path fill="none" stroke="var(--muted)" stroke-width="2" stroke-linejoin="round" d="M255 140 L342 90 L430 140 V248 H255 Z"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M48 175 L170 60"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M170 60 L300 185"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M300 185 L385 185"/><circle cx="48" cy="175" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="48" y="204" text-anchor="middle">phone</text><text x="48" y="221" text-anchor="middle" class="sub">out</text><circle cx="170" cy="60" r="14" fill="var(--accent)"/><text x="170" y="89" text-anchor="middle"></text><text x="170" y="17" text-anchor="middle">small server</text><text x="170" y="34" text-anchor="middle" class="sub">always on</text><circle cx="300" cy="185" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="300" y="214" text-anchor="middle" class=sub>laptop</text><circle cx="385" cy="185" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="385" y="214" text-anchor="middle" class=sub>NAS</text></svg></div>
+  </div>
+</header>
+
+<section class="band raised">
+  <div class="wrap">
+    <div class="steps">
+      <div class="step" id="s-need">
+        <h2>What you need</h2>
+        <div class="prose">
+          <ul>
+            <li>A server with a public IPv4 address. The smallest you can rent (1 CPU, 1 GB of RAM) is plenty. These commands are for Debian 12 or 13 and Ubuntu 24.04.</li>
+            <li>A mesh. If you don't have one yet, <a href="#new" style="color: var(--accent)">create it on the server</a> instead of step 2.</li>
+          </ul>
+        </div>
+        <form class="yours" id="yours" autocomplete="off" onsubmit="return false">
+          <p>Enter your server's address and the commands below will use it, in place of the example. What you type stays in your browser.</p>
+          <div class="field">
+            <label for="in-ip">Server's public IPv4 address</label>
+            <input id="in-ip" type="text" inputmode="decimal" placeholder="203.0.113.10" spellcheck="false">
+          </div>
+        </form>
+      </div>
+
+      <div class="step" id="s1">
+        <div class="step-head"><span class="step-num">1</span><h2>Open one port and install Noscat</h2></div>
+        <div class="prose"><p>With <code>ufw</code> (on Debian, <code>sudo apt install ufw</code> first):</p></div>
+        <div class="snippet"><pre>sudo ufw allow OpenSSH
+sudo ufw allow 41641/udp
+sudo ufw enable</pre><button type="button">copy</button></div>
+        <div class="prose"><p>If your provider has a firewall in its web dashboard, open UDP 41641 there too. Then install Noscat:</p></div>
+        <div class="snippet"><pre>curl -fsSL https://raw.githubusercontent.com/Letdown2491/noscat/main/packaging/install.sh | sh
+noscat name server      # optional: the name your devices show</pre><button type="button">copy</button></div>
+        <div class="callout"><strong>Check:</strong> <code>noscat --version</code> prints 0.11.0 or newer. If <code>noscat</code> is not found, log out and back in.</div>
+      </div>
+
+      <div class="step" id="s2">
+        <div class="step-head"><span class="step-num">2</span><h2>Add it to your mesh</h2></div>
+        <div class="prose"><p>Get a pairing code from a device that is already in: <strong>Invite a device</strong> in the apps, or <code>noscat mesh qr</code>. Copy the whole line that starts with <code>noscat:npub1</code>, and keep the single quotes:</p></div>
+        <div class="snippet"><pre>noscat --reachable 203.0.113.10:41641 service install
+noscat mesh join 'noscat:npub1...'</pre><button type="button">copy</button></div>
+        <div class="prose"><p>The new device and your app both show a short code, such as <code>QQG6-HG29</code>. <strong>Approve it only if the two codes are the same</strong>, on the app's <strong>Devices</strong> tab, or with <code>noscat mesh requests</code> on a member with the command line.</p></div>
+      </div>
+
+      <div class="step" id="s3">
+        <div class="step-head"><span class="step-num">3</span><h2>Check it from outside</h2></div>
+        <div class="prose"><p>Turn off Wi-Fi on your phone and open Noscat. Its ring turns green once it is connected. Then, on the server:</p></div>
+        <div class="snippet"><pre>noscat mesh members</pre><button type="button">copy</button></div>
+        <div class="callout"><strong>Check:</strong> your devices are <strong>online</strong> and <strong>connected</strong>, and the server is <code>reachable</code>, without <code>(not confirmed yet)</code>.</div>
+      </div>
+
+      <div class="step" id="lockdown">
+        <h2>Lock it down</h2>
+        <div class="prose"><p>The server is a full member of your mesh, so look after it like your laptop. Log in with SSH keys only (<code>PasswordAuthentication no</code> in <code>/etc/ssh/sshd_config</code>, once your key works), and let it install security updates by itself (<code>sudo apt install unattended-upgrades</code>).</p></div>
+        <div class="prose"><p>Nobody can open a terminal on it until you allow a device, for example with <code>noscat allow laptop control</code>. If it is only there to keep the mesh connected, refuse files, messages and services too:</p></div>
+        <div class="snippet"><pre>noscat deny everyone send
+noscat deny everyone services</pre><button type="button">copy</button></div>
+      </div>
+
+      <div class="step" id="s-update">
+        <h2>Update or replace it</h2>
+        <div class="prose"><p><strong>To update,</strong> run the install line from step 1 again, then <code>noscat --reachable 203.0.113.10:41641 service install</code>.</p></div>
+        <div class="prose"><p><strong>If you lose the server,</strong> set up a new one with the steps above, then remove the old one with <code>noscat mesh remove &lt;its npub&gt;</code>. Don't copy the old server's files over: the new one joins as a new device. A device that is far away may have to come back to your home network once to learn the new address.</p></div>
+      </div>
+
+      
+    <div class="step" id="new">
+<h2>If the server is your first device</h2>
+        <div class="prose"><p>Create the mesh on it instead of joining one:</p></div>
+        <div class="snippet"><pre>noscat --reachable 203.0.113.10:41641 service install
+noscat mesh create Home
+noscat mesh qr</pre><button type="button">copy</button></div>
+        <div class="prose"><p>Then add your other devices as in <a href="guide.html#add">the guide</a>, with the code it prints, and approve each one with <code>noscat mesh requests</code>. Any device that is in can approve the next.</p></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Noscat 0.11.0, MIT licensed</span>
+    <span class="footlinks"><a href="https://github.com/Letdown2491/noscat">Source</a><a href="https://github.com/Letdown2491/noscat/blob/main/docs/server.md">This guide on GitHub</a></span>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
