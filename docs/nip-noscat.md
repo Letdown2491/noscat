@@ -64,7 +64,7 @@ between devices. Noscat is the profile that combines them, so that:
 | Presence and endpoints | advert, an app message inside the group | relays (encrypted) |
 | Transport | FIPS sessions between members | direct UDP, or relayed by a member |
 | Streams | QUIC over FIPS service datagrams | inside FIPS |
-| Apps | file, text, forward, terminal | QUIC streams |
+| Apps | file, text, forward, terminal, screen | QUIC streams |
 
 ## Meshes
 
@@ -370,7 +370,7 @@ application message whose inner event is:
 |---|---|
 | kind | `21195` |
 | content | the device's FIPS overlay advert (a signed kind 37195 event, JSON), or empty while it has none |
-| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1", "<seconds>"]` on the first advert a device publishes after it starts, and on the first it gives each member's relay (the seconds since it started, since Noscat 0.11.0: a member closes the connections to it that are older); `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["relay", "1"]` when the device runs a relay of its own (since Noscat 0.11.0); `["reaches", "<npub>", ...]`, the reachable members this device got through to from another network (at most 16, see below); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
+| tags | `["name", "<device name>"]`, optional; `["reachable", "1"]` when the device is reachable from the internet (a fixed public UDP endpoint), so members can tell whether the mesh has one; `["control", "1"]` when the device offers control protocols (a terminal); it says nothing about who may use them; `["hello", "1", "<seconds>"]` on the first advert a device publishes after it starts, and on the first it gives each member's relay (the seconds since it started, since Noscat 0.11.0: a member closes the connections to it that are older); `["open", "1"]` when the device accepts Open (tag 5), services by name (since Noscat 0.10.0); `["screen", "view"]` when the device shares its screen, or `["screen", "control"]` when it also takes input, which like `control` says nothing about who may (since Noscat 0.12.0); `["relay", "1"]` when the device runs a relay of its own (since Noscat 0.11.0); `["reaches", "<npub>", ...]`, the reachable members this device got through to from another network (at most 16, see below); `["service", "<name>", "<port>", "<kind>"]` for each service it offers (see below); `["lan-service", "<name>", "<kind>"]` for each service it offers from another device on its network (since Noscat 0.10.0) |
 
 Relays can deliver adverts in any order. Each advert's `created_at` SHOULD be later than that of the device's previous one, even within the same second, and members SHOULD NOT let an older advert replace what a newer one said (since Noscat 0.11.0).
 
@@ -495,6 +495,8 @@ answers "not permitted" when its rules say no:
 | send | file (tag 1), text (tag 2) |
 | services | forward (tag 3), open (tag 5) |
 | control | protocols that act on the device as its user (terminal, from 0.6) |
+| screen | seeing the device's screen (screen, tag 7, from 0.12) |
+| screen control | acting on the screen being viewed (screen input, tag 8, from 0.12) |
 
 Relay streams (tag 6) are in no group: membership alone opens them, also for a blocked member, since a mesh with built-in relays cannot work without them. They give access to the relay's events and nothing else.
 
@@ -512,6 +514,8 @@ everyone, chosen members or nobody, from 0.10.0). A stream to a service
 is permitted only when the group and the service's rule both allow it,
 whether it names the service (Open) or its port (Forward). A service
 without a rule of its own follows the group alone.
+
+The two screen groups are apart from control and from each other: a member allowed a terminal is not thereby allowed the screen, and no rule from before 0.12.0 grants either. Screen input needs both, since it only works on a session the same member is viewing. A device shares its screen only once its user has turned that on; until then it answers `1` (unavailable) and its adverts do not mention it. A rule changed to refuse a member, or blocking it, ends what it has open at once.
 
 ### File (tag 1)
 
@@ -610,6 +614,66 @@ then a WebSocket handshake by the opener (RFC 6455, path "/"), and the Nostr rel
 
 Since Noscat 0.11.0 (see Built-in relays). Devices open it only to members whose adverts carry `["relay", "1"]`, to any member once the mesh has built-in relays, and to the devices a pairing code names.
 
+### Screen (tag 7)
+
+Since Noscat 0.12.0. The opener (the viewer) sees the accepter's screen. Viewers send it only to members whose adverts carry `screen`.
+
+```
+opener:   [7][u16 len][header]
+            header: [u16 max_width][u16 max_height][u8 max_fps][u8 n][n codec bytes]
+accepter: [3]* then [u8 status]   3 = waiting for approval, 0 = started, 1 = unavailable,
+                                  2 = not permitted, 4 = busy, 5 = no codec in common
+after 0:  [16-byte session][u8 codec]
+then frames both ways: [u8 type][u32 len][payload]
+  accepter: 0 = format (u16 width, u16 height)
+            1 = video (u32 number, u8 flags, u64 time, then one encoded picture)
+            2 = end (u8 reason), last
+  opener:   0 = shown (u32 number)
+            1 = keyframe wanted (empty)
+            2 = limits (u16 max_width, u16 max_height, u8 max_fps)
+```
+
+- **Header.** Readers ignore bytes after the fields they know, so later versions can add some. Codecs are in the viewer's order of preference, and the accepter picks one it can encode. Codec `1` is VP8 (RFC 6386), which every viewer and every device that shares its screen MUST support. A maximum of `0` for the width or height means no limit.
+- **Session.** 16 random bytes, new for each session. They tie other streams (Screen input, and sound later) to this one. They are not a permission: the accepter also checks that such a stream comes from the same member.
+- **Format** comes before the first picture and whenever the size changes; the next picture is then a keyframe. It is the size of the encoded pictures, which can be smaller than the screen.
+- **Video.** Pictures come in order, numbered from 1, one for each frame. Flag bit 0 marks a keyframe; the other bits are 0 and ignored. `time` is when the picture was captured, in microseconds since the session started. The first picture is a keyframe. A picture may depend on any before it back to the last keyframe, so the accepter never leaves out one it has encoded: it falls behind by encoding fewer. While nothing on the screen changes it sends nothing.
+- **Shown** names the newest picture the viewer has decoded, and covers all before it. The accepter SHOULD skip captures while the oldest picture not yet shown is older than the round trip plus 100 ms, and lower its bitrate when that keeps happening.
+- **Keyframe wanted** is for a viewer whose decoder lost its state. The accepter SHOULD send at most one keyframe a second for it.
+- **Limits** replace those in the header. `max_fps` 0 pauses the video, for a viewer in the background; the picture after a pause is a keyframe.
+- **End** reasons: `0` = stopped on the device, `1` = the screen can no longer be captured, `2` = no longer permitted. The accepter then finishes the stream. The viewer finishing its side ends the session.
+
+Payloads are at most 8 MiB from the accepter and 1024 bytes from the opener; a longer one ends the session. Receivers skip frame types they do not know.
+
+The device being viewed MUST show its user that its screen is being viewed, and by whom, for as long as it is, with a way to stop it. It MAY serve one viewer at a time and answer `4` to others.
+
+### Screen input (tag 8)
+
+Since Noscat 0.12.0. Lets the viewer of a running Screen session act on it, on a stream of its own so that video never holds it up.
+
+```
+opener:   [8][16-byte session]
+accepter: [3]* then [u8 status]   3 = waiting for approval, 0 = accepted,
+                                  1 = no such session or no input here, 2 = not permitted
+then events from the opener: [u8 type][u8 len][payload]
+  0 = move to (u16 x, u16 y)
+  1 = move by (i16 dx, i16 dy)
+  2 = button (u8 button, u8 down)
+  3 = scroll (i16 dx, i16 dy)
+  4 = key (u16 usage, u8 down)
+  5 = text (UTF-8)
+  6 = still here (empty)
+```
+
+- **Positions** in `move to` run from 0 to 65535 across the picture, left to right and top to bottom, whatever its size. `move by` is in pixels of the screen being viewed.
+- **Buttons:** 0 = left, 1 = right, 2 = middle, 3 = back, 4 = forward. `down` is 1 when pressed and 0 when released. Scrolling is in 1/120 of a wheel step, positive to the right and down.
+- **Keys** are physical keys, as USB HID usages of the keyboard page (`0x04` is the A key of a US layout). The layout of the device being viewed decides what they type. `text` is for on-screen keyboards, and is typed as it is whatever the layout. An accepter ignores the characters it cannot type.
+- **Held keys.** The accepter MUST release every key and button the viewer holds when either stream ends. While it holds any, the viewer sends an event at least every second (`still here` when it has no other), and the accepter releases them after 3 seconds without one. A connection that goes silent takes over a minute to time out, far too long for a key to stay down.
+- Receivers skip event types they do not know. A session has at most one input stream; a new one replaces the last. Either side finishing it ends control, and viewing goes on.
+
+### Transfers during a Screen session
+
+A file sent at full speed fills the link and delays the video by a second or more. While a Screen session runs between two devices, each SHOULD slow the files it sends the other when the round trip on the session's connection rises above the lowest seen.
+
 ## Pairing QR codes
 
 A QR code (or text) carries one device's address:
@@ -674,6 +738,7 @@ noscat:<npub>?relay=<url>&relay=<url>
   owner-only permissions. Anyone who reads it can act as that device.
 - A member can do to a device only what that device's access rules
   allow it (see Access). Control is never on by default.
+- Seeing a screen shows whatever is on it, notifications and passwords being typed included, and screen control can do anything the device's user can, as a terminal can. On some Wayland compositors nothing but these rules guards input: the compositor asks the user nothing. Both are therefore off until turned on, asked about by default, and shown on the device while in use.
 - File receivers bound what they accept (size limit, name rules) and
   never write outside their receive directory.
 
