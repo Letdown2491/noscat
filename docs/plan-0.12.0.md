@@ -28,6 +28,8 @@ Decided 2026-11-25:
   opens a small viewer noscat serves on localhost.
 - **Sound later** (decided 2026-12-02): the device's audio alongside its screen is wanted, but not in 0.12.0. Keep room for it in the protocol (another stream beside video and input) so it can come in a later release without a new session format.
 - **remote-phone as a reference** (decided 2026-12-02): [remote-phone](https://github.com/dpk404/remote-phone) (MIT) shares an Android screen without ADB using the same pieces as our Android column, and its browser viewer decodes with WebCodecs. It is not a basis for the feature (Android only, Python viewer, LAN-only WebSocket), but phase 3 and the CLI's browser viewer borrow from it where it helps, with attribution.
+- **Order** (decided 2026-12-23): sharing a Linux Wayland desktop and viewing it on Android comes first, as the most useful pair. Then sharing Android and the desktop viewer, then X11, headless and the browser viewer.
+- **VP8 first** (decided 2026-12-23): the first version encodes VP8 in software with libvpx, and Android decodes it with MediaCodec. Hardware H.264 stays undecided and is not needed to start.
 
 ## Components
 
@@ -42,7 +44,7 @@ Decided 2026-11-25:
 |---|---|---|---|---|---|
 | Capture | XShm + XDamage | portal ScreenCast + PipeWire | ScreenCaptureKit | DXGI duplication | MediaProjection |
 | Encode | VA-API, else libvpx | VA-API, else libvpx | VideoToolbox | Media Foundation, else libvpx | MediaCodec |
-| Input | XTest | portal RemoteDesktop (libei) | CGEvent | SendInput | accessibility service |
+| Input | XTest | portal RemoteDesktop (libei), else the virtual pointer and keyboard protocols (niri, wlroots) | CGEvent | SendInput | accessibility service |
 | Unattended | yes | when the portal restores the grant (GNOME, KDE), else a prompt | after granting permissions once | yes | **no**: Android 14+ needs a tap per session |
 
 The macOS column is 0.15.0, and Windows comes with this release if it fits, otherwise then too.
@@ -54,7 +56,7 @@ directly; the Android app has its own. Viewers need nothing extra.
 
 ## Open questions
 
-Phase 1 answers these before the protocol is final:
+The codec questions wait, since the first version uses VP8 only:
 
 - **Which codec a session uses.** "Hardware first" does not settle it:
   graphics hardware often encodes H.264 but not VP8 or VP9, and the
@@ -66,66 +68,55 @@ Phase 1 answers these before the protocol is final:
   but using hardware does not by itself settle the patent question, and
   the viewer needs an H.264 decoder too. Until this is decided, test
   only with royalty-free codecs.
-- **How video is sent.** On one reliable stream, a lost packet holds up
-  every newer frame. The spike compares one long stream, a stream per
-  frame (so old frames can be cancelled) and QUIC datagrams. Skipping a
-  frame can break the ones that depend on it, so the last two also need
-  a way to recover, such as asking for a new keyframe. Noscat does not
-  use datagrams yet; each one must fit the fixed QUIC packet size, so a
-  frame would be split across several.
-- **How to keep input quick.** Clicks and key presses stay reliable and
-  in order, on their own stream. They travel the opposite way to video,
-  so giving them priority over video would not help. Other data from the
-  viewer, such as a file transfer, or a busy link can still delay them.
-  The spike measures this and checks whether stream priority helps; it
-  only works between streams on the same QUIC connection.
+- **How video is sent** (decided 2026-12-23): one reliable stream, with file transfers that yield to it. See the spike's results in phase 1. Datagrams with error correction stay possible later, since the session negotiates how video is sent.
+- **How to keep input quick** (measured 2026-12-23): input on its own stream arrives in one trip across the link, unless a file is sent from the viewer at full speed. The same yielding fixes that.
 
-## Phase 1: core and spike (Linux)
+## Phase 1: spike (Wayland to Android)
 
-The spike comes first and decides how big the rest is: the desktop viewer
-at 60 fps, a first try at Wayland capture and input, the open questions
-above, and the measurements below. The spike's code is throwaway; the
-protocol and host below are built after it.
+The spike decides how big the rest is. Its code is throwaway; the protocol and host are built after it.
 
-- [ ] Spike, codecs: list what VA-API can encode on our test machines
-      and what each viewer (GPUI, browser, Android) can decode. Check
-      that VP8 in software is fast enough as the fallback, and how much
-      processor time it takes. Then decide on hardware H.264.
-- [ ] Spike, sending video: compare one stream, a stream per frame and
-      datagrams, with and without packet loss and during a large file
-      transfer in each direction. Measure video delay, input delay and
-      recovery after loss, then choose one.
-- [ ] Protocol (`docs/nip-noscat.md`), after the spike: a screen service:
-      session setup (codec negotiation, size, view only or control),
-      video frames sent the way the spike chose, input events on their
-      own stream, clipboard later. Advertised in the member's advert so
-      apps know who offers a screen.
-- [ ] Host: X11 capture with damage tracking, encode (VA-API or libvpx),
-      XTest input. Works on Xvfb, so a VPS can serve a virtual desktop.
-- [ ] Viewer spike in the desktop app: decode in Rust and draw frames in
-      GPUI at 60 fps on Linux. If GPUI cannot keep up, fall back to a
-      native child window for the video.
+- [x] VP8 in software is fast enough. Measured 2026-12-23 on a Ryzen 5 7535HS at 1920x1200, with scrolling text and a moving test pattern, libvpx in realtime mode at `cpu-used` 12: about 7 ms a frame with four threads and 13 ms with one, which is 75 to 95% of one core at 60 fps. Text stays readable while scrolling at 12 to 14 Mbit/s, with some blocking. A keyframe took about 16 to 20 ms and 130 to 170 KB. This leaves out capture and colour conversion.
+- [x] Capture through the ScreenCast portal and PipeWire on niri. Measured 2026-12-23 on the same laptop (integrated Radeon, 1920x1200). niri offers frames only as GPU buffers (dmabuf), never plain memory, and accepts a linear one that can be mapped. An ordinary copy out of it takes 53 ms a frame, far too slow; a copy with streaming loads (SSE4.1 `movntdqa`) takes about 3 ms. Conversion to I420 takes about 1 ms and encoding 8 ms with the whole screen moving, so about 12 ms a frame in all, against 16.7 ms at 60 fps.
+- [ ] Still to measure for capture: a sustained rate with only the fast copy (the test alternated both, which held it to 26 fps), a truly still screen (something on screen kept changing during the idle part, 12 frames a second), and a computer with a separate graphics card. Compare with converting on the GPU and reading back the smaller I420 frame, which would also cover ARM and cards without linear buffers.
+- [x] Input on niri: its portal offers no input devices (`AvailableDeviceTypes` is 0), but `zwlr_virtual_pointer_manager_v1` and `zwp_virtual_keyboard_manager_v1` work from an ordinary program. Absolute and relative motion, both buttons, scrolling and typing all arrived in a test window, motion in under 0.2 ms. Nothing asks the user, so Noscat's own control permission is the only gate there.
+- [x] Android: decode VP8 at desktop size with MediaCodec. Measured 2026-12-23 on a Pixel 9a (Android 17) with 6 s clips at 1920x1200, scrolling text beside a moving pattern. Its hardware decoder keeps 30 and 60 fps with every frame decoded, about 10 ms a frame (p95 13 ms, worst 31 ms), and reaches 199 fps flat out. Android's software decoder is the fallback on phones without one: 30 fps works (26 ms, p95 44 ms), 60 fps does not keep up live. The phone also has hardware VP8 and VP9 encoders that take this size, for phase 3. Time from decoding to light on the screen was not measured.
+- [x] Sending video: measured 2026-12-23 with noscat's own data plane and streams between network namespaces, with simulated 30 fps video at 10 Mbit/s whose frames depend on the one before, one run of 12 to 18 s for each case. Delay is from capture to a frame that can be decoded.
+
+  | Link | One stream | A stream per frame | Datagrams | Datagrams, 20% error correction |
+  |---|---|---|---|---|
+  | 20 ms each way, 30 Mbit/s, no loss (p95) | 37 ms | 37 ms | 37 ms | 37 ms |
+  | The same, 1% loss (p95) | 74 ms | 75 ms | unusable (4 fps) | 42 ms |
+  | The same, 3% loss (p95) | 100 ms | 105 ms | no video | 44 ms |
+  | Wi-Fi with bursts of loss (p95) | 14 ms | 13 ms | 17 fps | 9 ms |
+  | File sent by the device being viewed | 4 to 10 fps, 0.3 to 1 s behind | unusable | no video | no video |
+  | The same, file transfer yields (p95) | 76 to 83 ms | not run | not run | 50 ms |
+
+  A stream per frame gains nothing, since a late frame holds up the ones that depend on it anyway. Error correction halves the delay under loss, for about 20% more data and much more code.
+- [x] File transfers during a session: at full speed they fill the link and ruin the video, whichever way it is sent, and stream priority does not help. Sending a file from the viewer delays input to 0.2 to 0.5 s (p95). A transfer that paces itself and slows when the screen connection's round trip rises 15 ms above its lowest keeps 30 fps and input under 50 ms (p95), and still gets 16 Mbit/s beside the video or 22 to 24 Mbit/s the other way, on a 30 Mbit/s link.
+- [ ] Still to measure for sending: links slower than the video (the encoder has to lower its bitrate), a session relayed through a member, and a real phone on Wi-Fi and mobile data.
+
+## Phase 2: share a Wayland desktop, view it on Android
+
+- [ ] Protocol (`docs/nip-noscat.md`), after the spike: a screen service: session setup (codec negotiation, size, view only or control), video frames sent the way the spike chose, input events on their own stream, clipboard later. Advertised in the member's advert so apps know who offers a screen.
+- [ ] File transfers yield to a screen session between the same two devices, in both directions (see the spike). Transfers with other members share the same link, so decide whether they yield too.
+- [ ] The sender skips frames when the viewer falls behind, and lowers the bitrate on slow links.
+- [ ] Permissions: viewing and controlling, each its own rule in the Access section, with the ask on first use.
+- [ ] Host in the desktop app: portal capture, libvpx, input through the RemoteDesktop portal where it offers devices (GNOME, KDE) and the virtual pointer and keyboard protocols elsewhere. Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
+- [ ] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom.
+- [ ] Android viewer, control: tap and drag as mouse, long press as right click, on-screen keyboard with a key bar (Esc, Ctrl, Alt).
+- [ ] Measure latency and bandwidth over a direct link and through the reachable member, and how much of that member's data an hour of use takes. Decide whether a relayed session needs a limit or a warning.
+
+## Phase 3: share Android, view on the desktop
+
+- [ ] Viewer spike in the desktop app: decode in Rust and draw frames in GPUI at 60 fps on Linux. GPUI's video surfaces are macOS only, so each frame is uploaded as an image. If that cannot keep up, fall back to a native child window for the video. This viewer also gives desktop to desktop.
+- [ ] Before starting the Android host, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
+- [ ] Host: MediaProjection capture, MediaCodec encode, input through an accessibility service (the user enables it once); a notification to approve each session.
+
+## Phase 3b: X11, headless and the browser viewer
+
+- [ ] Host: X11 capture with damage tracking, libvpx, XTest input. Works on Xvfb, so a VPS can serve a virtual desktop.
 - [ ] Browser viewer for the CLI (WebCodecs), served on localhost.
-- [ ] Measure latency and bandwidth over a direct link and through the
-      reachable member, and how much of that member's data an hour of
-      use takes. Decide whether a relayed session needs a limit or a
-      warning.
-
-## Phase 2: Linux Wayland
-
-- [ ] Capture through the ScreenCast portal and PipeWire; input through
-      the RemoteDesktop portal; keep the restore token so unattended
-      access survives restarts where the desktop allows it.
-
-## Phase 3: Android
-
-- [ ] Host: MediaProjection capture, MediaCodec encode, input through an
-      accessibility service (the user enables it once); a notification
-      to approve each session.
-- [ ] Before starting, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
-- [ ] Viewer: native MediaCodec decode on a surface; tap and drag as
-      mouse, long press as right click, pinch to zoom, on-screen keyboard
-      with a key bar (Esc, Ctrl, Alt).
+- [ ] Hardware encoding (VA-API): list what the test machines can encode, then decide on hardware H.264.
 
 ## Carried over from the 0.10.0 audit
 
