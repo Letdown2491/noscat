@@ -37,7 +37,7 @@
       <a href="#how">How it works</a>
       <a href="#install">Install</a>
       <a href="#apps">Apps</a>
-      <a href="private-mesh.html">Private mesh</a>
+      <a href="stay-connected.html">Stay connected</a>
       <a href="https://github.com/Letdown2491/noscat">GitHub</a>
     </div>
   </div>
@@ -50,7 +50,7 @@
       <p class="lede">Noscat joins any computer you own into one private mesh: a laptop, a Raspberry Pi in a closet, a VPS, a desktop at work, an Android phone. Each device is addressed by its own Nostr key, every byte is end-to-end encrypted, and nothing needs root, an account or a company in the middle.</p>
       <div class="cta">
         <a class="btn primary" href="#install">Install Noscat</a>
-        <a class="btn ghost" href="private-mesh.html">Set up a private mesh</a>
+        <a class="btn ghost" href="stay-connected.html">Stay connected away from home</a>
       </div>
       <div class="facts">
         <span>Linux</span><span>macOS</span><span>Windows</span><span>FreeBSD</span><span>Android</span><span>x86_64</span><span>ARM64</span>
@@ -103,51 +103,36 @@ invite npub1f3a…2vd
       <h2>Your devices are the whole network.</h2>
     </div>
     <div class="planes">
-      <div class="diagram"><svg viewBox="0 0 720 400" role="img" aria-label="One reachable device at the top, such as a small server, runs Noscat. Four devices below talk to it and to each other. Public relays and public STUN servers off to the sides are never contacted.">
-            <g>
-              <rect x="20" y="30" width="170" height="60" rx="10" fill="none" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 5"/>
-              <text x="105" y="57" text-anchor="middle" class="ghost">public relays</text>
-              <text x="105" y="76" text-anchor="middle" class="sub">never contacted</text>
-              <rect x="530" y="30" width="170" height="60" rx="10" fill="none" stroke="var(--line)" stroke-width="1.5" stroke-dasharray="5 5"/>
-              <text x="615" y="57" text-anchor="middle" class="ghost">public STUN</text>
-              <text x="615" y="76" text-anchor="middle" class="sub">never contacted</text>
-            </g>
-            <rect x="225" y="10" width="270" height="122" rx="12" fill="var(--bg-2)" stroke="var(--accent-2)" stroke-width="1.5"/>
-            <text x="360" y="34" text-anchor="middle">your server (a small VPS)</text>
-            <text x="360" y="56" text-anchor="middle" class="sub">Noscat, --reachable</text>
-            <text x="360" y="75" text-anchor="middle" class="sub">one open port: UDP 41641</text>
-            <g stroke="var(--accent-2)" stroke-width="1.5" stroke-dasharray="4 6" fill="none" stroke-opacity="0.85">
-              <path d="M110 250 L250 132"/><path d="M280 320 L300 132"/><path d="M460 320 L420 132"/><path d="M630 250 L470 132"/>
-            </g>
-            <g stroke="var(--accent)" stroke-width="3" fill="none">
-              <path class="data-line" d="M110 250 L360 132"/><path class="data-line" d="M630 250 L360 132"/>
-              <path class="data-line" d="M110 250 L280 320"/><path class="data-line" d="M280 320 L460 320"/><path class="data-line" d="M460 320 L630 250"/>
-            </g>
-            <circle cx="360" cy="132" r="17" fill="var(--accent)"/>
-            <g>
-              <circle cx="110" cy="250" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="110" y="288" text-anchor="middle">laptop</text><text x="110" y="306" text-anchor="middle" class="sub">café Wi-Fi</text>
-              <circle cx="280" cy="320" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="280" y="358" text-anchor="middle">raspberry pi</text><text x="280" y="376" text-anchor="middle" class="sub">at home</text>
-              <circle cx="460" cy="320" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="460" y="358" text-anchor="middle">desktop</text><text x="460" y="376" text-anchor="middle" class="sub">at home</text>
-              <circle cx="630" cy="250" r="14" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
-              <text x="630" y="288" text-anchor="middle">phone</text><text x="630" y="306" text-anchor="middle" class="sub">mobile data</text>
-            </g>
-          </svg>
-</div>
-      <div class="legend">
+      <div class="diagram scene"><svg viewBox="0 0 420 230" role="img" aria-label="A phone on mobile data connects to a computer that is always on inside the house, and through it reaches the laptop and the NAS there.">
+              <path fill="none" stroke="var(--muted)" stroke-width="2" stroke-linejoin="round" d="M205 96 L305 28 L405 96 V215 H205 Z"/>
+              <path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M55 140 H262"/>
+              <path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M262 140 L355 110"/>
+              <path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M262 140 L355 170"/>
+              <circle cx="55" cy="140" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
+              <text x="55" y="172" text-anchor="middle">phone</text>
+              <text x="55" y="190" text-anchor="middle" class="sub">out and about</text>
+              <circle cx="262" cy="140" r="15" fill="var(--accent)"/>
+              <text x="262" y="175" text-anchor="middle">computer</text>
+              <text x="262" y="193" text-anchor="middle" class="sub">always on</text>
+              <circle cx="355" cy="110" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
+              <text x="355" y="137" text-anchor="middle" class="sub">laptop</text>
+              <circle cx="355" cy="170" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/>
+              <text x="355" y="197" text-anchor="middle" class="sub">NAS</text>
+            </svg></div>
+      <div class="legend plain">
         <div>
-          <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent-2)" stroke-width="2" stroke-dasharray="4 5"/></svg>
-          <h3>Every device is a relay</h3>
-          <p>Invitations, removals and presence travel as MLS messages between your devices, each of which keeps them for the others. Only members can ask for them, and no public relay is contacted. With a server like this one, no public STUN server is either.</p>
+          <h3>At home, they find each other</h3>
+          <p>Devices on the same network connect directly, with nothing to set up.</p>
         </div>
         <div>
-          <svg width="34" height="10" viewBox="0 0 34 10" aria-hidden="true"><line x1="1" y1="5" x2="33" y2="5" stroke="var(--accent)" stroke-width="3" stroke-linecap="round"/></svg>
-          <h3>The server is an ordinary member</h3>
-          <p>It is reachable from the internet, so devices that cannot reach each other connect through it. It cannot read the traffic it passes on, because that traffic is encrypted between the two devices.</p>
+          <h3>When you're out, one of them lets you in</h3>
+          <p>Leave a computer on at home, or use a small server. It connects your devices wherever they are, and can't read what it passes on.</p>
         </div>
-        <p class="more"><a href="private-mesh.html">How to set up a private mesh</a></p>
+        <div>
+          <h3>They keep each other up to date</h3>
+          <p>Every device runs a small relay of its own, which holds invitations, removals and presence for the others and answers only members. No public relay is involved.</p>
+        </div>
+        <p class="more"><a href="stay-connected.html">How to stay connected away from home</a></p>
       </div>
     </div>
   </div>
