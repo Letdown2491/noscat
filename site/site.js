@@ -4,10 +4,7 @@
   function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function each(sel, fn) { Array.prototype.forEach.call(document.querySelectorAll(sel), fn); }
 
-  /* tabs (install methods, the guide's two parts): each tablist is its own
-     set, and [data-panel] elements (the guide's contents) follow a panel.
-     The guide's tablist is hidden and its panels all shown without this
-     script. */
+  /* tabs (install methods) */
   function tabsOf(tab) { return Array.prototype.slice.call(tab.parentNode.querySelectorAll('[role="tab"]')); }
   function select(tab) {
     tabsOf(tab).forEach(function (t) {
@@ -15,39 +12,39 @@
       t.setAttribute("aria-selected", on ? "true" : "false");
       t.tabIndex = on ? 0 : -1;
       document.getElementById(id).hidden = !on;
-      each('[data-panel="' + id + '"]', function (el) { el.hidden = !on; });
     });
   }
-  /* a tab the visitor picked; the guide's also go in the address, to share */
-  function pick(tab) {
-    select(tab);
-    var h = tab.getAttribute("data-hash");
-    if (h) try { history.replaceState(null, "", "#" + h); } catch (e) {}
-  }
   each('[role="tablist"]', function (list) {
-    list.hidden = false;
     select(list.querySelector('[aria-selected="true"]'));
   });
   each('[role="tab"]', function (t) {
-    t.addEventListener("click", function () { pick(t); });
+    t.addEventListener("click", function () { select(t); });
     t.addEventListener("keydown", function (e) {
       var d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
       if (!d) return;
       var tabs = tabsOf(t), n = tabs[(tabs.indexOf(t) + d + tabs.length) % tabs.length];
-      pick(n); n.focus(); e.preventDefault();
+      select(n); n.focus(); e.preventDefault();
     });
   });
   var win = document.getElementById("tab-win");
   if (win && /Windows/.test(navigator.userAgent || "")) select(win);
 
-  /* a link to a section opens the tab it is in: before the browser scrolls
-     on a click, and with our own scroll on load and on back or forward */
+  /* the guide's choice: only the picked card's steps show, and none before
+     one is picked. A link to a section opens what it is in, before the
+     browser scrolls on a click, and with our own scroll on load and on back
+     or forward. */
+  function choose(panel) {
+    each(".choice-panel", function (p) { p.hidden = p !== panel; });
+    each(".choice [data-for]", function (c) { c.classList.toggle("on", !!panel && panel.id === "p-" + c.getAttribute("data-for")); });
+  }
+  choose(null);
   function reveal(hash) {
     var el = hash.length > 1 && document.getElementById(hash.slice(1));
-    var panel = el && el.closest('[role="tabpanel"]');
-    if (!panel || !panel.hidden) return null;
-    select(document.getElementById(panel.getAttribute("aria-labelledby")));
-    return el;
+    if (!el) return null;
+    var panel = el.closest(".choice-panel"), q = el.closest("details");
+    if (panel) choose(panel);
+    if (q) q.open = true;
+    return panel || q ? el : null;
   }
   function follow() { var el = reveal(location.hash); if (el) el.scrollIntoView(); }
   each('a[href^="#"]', function (a) {

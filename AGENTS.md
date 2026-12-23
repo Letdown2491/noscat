@@ -123,8 +123,8 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
   `gh-pages` branch, beside the pacman repository's `x86_64/` and
   `aarch64/`, and fills `{{version}}` from the newest tag. Fonts are
   self-hosted (no Google Fonts: the site loads nothing from third
-  parties). `site/private-mesh.html` is the web copy of
-  `docs/private-mesh.md`: a change to one updates the other in the same
+  parties). `site/stay-connected.html` is the web copy of
+  `docs/stay-connected.md` (`site/private-mesh.html`, its old address, forwards to it): a change to one updates the other in the same
   commit. A change to commands, install methods or the apps' features
   checks `site/index.html` too.
 - `third_party/`: dependencies carrying fixes upstream has not released

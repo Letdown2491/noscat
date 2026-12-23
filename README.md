@@ -16,7 +16,7 @@ into one private mesh, wherever they are. Then you can:
 [Install](#install) ·
 [Quick start](#quick-start) ·
 [Apps](#apps) ·
-[Private mesh guide](https://nos.cat/private-mesh.html) ·
+[Stay connected away from home](https://nos.cat/stay-connected.html) ·
 [Using the CLI](#using-the-cli) ·
 [Protocol](docs/nip-noscat.md)
 
@@ -68,7 +68,7 @@ and a man page.
 
 ## Quick start
 
-For a mesh that is always there, put its first device on a small server: the [private mesh guide](https://nos.cat/private-mesh.html) goes through it step by step.
+To reach your devices when you're away from home, one of them has to be reachable from the internet: [Stay connected away from home](https://nos.cat/stay-connected.html) sets that up step by step, on a computer at home or a small server.
 
 1. On a device others can reach from the internet (a server, or one with UDP 41641 forwarded to it), create the mesh and leave it running. Devices that are all on one network need no `--reachable`.
 
