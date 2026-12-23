@@ -835,6 +835,19 @@ pub trait EventListener: Send + Sync {
     fn on_event(&self, event: Event);
 }
 
+/// What an app provides to share this device's screen (new in 0.12.0).
+#[uniffi::export(callback_interface)]
+pub trait ScreenHost: Send + Sync {
+    /// Whether it can act on input now. After a change, call `share_screen`
+    /// again.
+    fn takes_input(&self) -> bool;
+
+    /// A permitted member wants to see the screen. Called on a thread of
+    /// its own, and may return before the pictures can start: keep
+    /// `request`, and start or refuse it within a minute.
+    fn view(&self, request: Arc<ScreenRequest>);
+}
+
 /// Generate a fresh identity.
 #[uniffi::export]
 pub fn generate_identity() -> Identity {
@@ -1646,6 +1659,26 @@ impl NoscatClient {
         Ok(Arc::new(ScreenView { view }))
     }
 
+    /// Share this device's screen through `host`, or stop (null), which
+    /// ends the session (new in 0.12.0, as those below). Off until called,
+    /// for each client: the app keeps the user's choice.
+    pub fn share_screen(&self, host: Option<Box<dyn ScreenHost>>) {
+        self.client.share_screen(
+            host.map(|h| Arc::new(HostBridge(h)) as Arc<dyn noscat_client::screen::ScreenHost>),
+        );
+    }
+
+    /// End the session of a `ScreenOpened` event. Whether it was open.
+    pub fn end_screen(&self, id: u64) -> bool {
+        self.client.end_screen(id)
+    }
+
+    /// Take control back in that session; viewing goes on. Whether the
+    /// member had control.
+    pub fn end_screen_input(&self, id: u64) -> bool {
+        self.client.end_screen_input(id)
+    }
+
     /// Receive files into `out_dir` and bridge members' default-service
     /// streams to `127.0.0.1:bridge_port` when given. Returns the data
     /// plane's UDP port.
@@ -1690,7 +1723,7 @@ impl Terminal {
 
 /// What a viewer wants of the pictures (new in 0.12.0). Sides of 0: any
 /// size; `max_fps` 0: pause.
-#[derive(uniffi::Record, Clone, Copy)]
+#[derive(Debug, uniffi::Record, Clone, Copy)]
 pub struct ScreenLimits {
     pub max_width: u16,
     pub max_height: u16,
@@ -1703,6 +1736,190 @@ impl From<ScreenLimits> for noscat_client::screen::Limits {
             max_width: l.max_width,
             max_height: l.max_height,
             max_fps: l.max_fps,
+        }
+    }
+}
+
+impl From<noscat_client::screen::Limits> for ScreenLimits {
+    fn from(l: noscat_client::screen::Limits) -> Self {
+        Self {
+            max_width: l.max_width,
+            max_height: l.max_height,
+            max_fps: l.max_fps,
+        }
+    }
+}
+
+struct HostBridge(Box<dyn ScreenHost>);
+
+impl noscat_client::screen::ScreenHost for HostBridge {
+    fn takes_input(&self) -> bool {
+        self.0.takes_input()
+    }
+
+    fn view(&self, request: noscat_client::screen::ScreenRequest) {
+        self.0.view(Arc::new(ScreenRequest {
+            peer: request.peer.clone(),
+            limits: request.limits,
+            request: Mutex::new(Some(request)),
+        }));
+    }
+}
+
+/// A permitted member waiting to see this device's screen (new in 0.12.0).
+#[derive(uniffi::Object)]
+pub struct ScreenRequest {
+    peer: String,
+    limits: noscat_client::screen::Limits,
+    request: Mutex<Option<noscat_client::screen::ScreenRequest>>,
+}
+
+#[uniffi::export]
+impl ScreenRequest {
+    /// The viewer (npub).
+    pub fn peer(&self) -> String {
+        self.peer.clone()
+    }
+
+    /// What it wants of the pictures; `ScreenHostEvent::Limits` replaces it.
+    pub fn limits(&self) -> ScreenLimits {
+        self.limits.into()
+    }
+
+    /// Pictures can be made: start with VP8. Null when it was started or
+    /// refused before.
+    pub fn start(&self) -> Option<Arc<ScreenStream>> {
+        let mut stream = self
+            .request
+            .lock()
+            .ok()?
+            .take()?
+            .start(noscat_client::screen::Codec::Vp8);
+        Some(Arc::new(ScreenStream {
+            events: Mutex::new(stream.events()),
+            stream: Mutex::new(Some(stream)),
+        }))
+    }
+
+    /// Tell the member that the screen is not available.
+    pub fn refuse(&self) {
+        if let Ok(mut r) = self.request.lock() {
+            r.take();
+        }
+    }
+}
+
+/// What a viewer sends the device it sees (new in 0.12.0).
+#[derive(Debug, Clone, uniffi::Enum)]
+pub enum ScreenHostEvent {
+    /// Make the next picture a keyframe.
+    KeyframeWanted,
+    /// `max_fps` 0: pause, and make the next picture after it a keyframe.
+    Limits {
+        limits: ScreenLimits,
+    },
+    /// The rest: act on it. What is held is let go through these events too
+    /// when control ends. To a place, 0 to 65535 across and down.
+    MoveTo {
+        x: u16,
+        y: u16,
+    },
+    /// By this many pixels of the screen.
+    MoveBy {
+        dx: i16,
+        dy: i16,
+    },
+    Button {
+        button: ScreenButton,
+        down: bool,
+    },
+    /// In 1/120 of a wheel step, positive to the right and down.
+    Scroll {
+        dx: i16,
+        dy: i16,
+    },
+    /// A physical key: a USB HID usage of the keyboard page. Held down, it
+    /// repeats here, not at the viewer.
+    Key {
+        usage: u16,
+        down: bool,
+    },
+    /// Text to type, with the modifier keys that are down.
+    Text {
+        text: String,
+    },
+}
+
+/// This device's end of a session: pictures out, the viewer's wishes in
+/// (new in 0.12.0). Its methods may be called from different threads.
+#[derive(uniffi::Object)]
+pub struct ScreenStream {
+    stream: Mutex<Option<noscat_client::screen::ScreenStream>>,
+    events: Mutex<Option<std::sync::mpsc::Receiver<noscat_client::screen::ScreenHostEvent>>>,
+}
+
+impl ScreenStream {
+    fn with<R>(&self, f: impl FnOnce(&mut noscat_client::screen::ScreenStream) -> R) -> Option<R> {
+        self.stream.lock().ok()?.as_mut().map(f)
+    }
+}
+
+#[uniffi::export]
+impl ScreenStream {
+    /// The viewer's next wish. Blocks until there is one; null once the
+    /// session is over. For a thread of its own.
+    pub fn next_event(&self) -> Option<ScreenHostEvent> {
+        use noscat_client::screen::{Button, InputEvent as I, ScreenHostEvent as H};
+        let events = self.events.lock().ok()?;
+        loop {
+            return Some(match events.as_ref()?.recv().ok()? {
+                H::Ended => return None,
+                H::KeyframeWanted => ScreenHostEvent::KeyframeWanted,
+                H::Limits(l) => ScreenHostEvent::Limits { limits: l.into() },
+                H::Input(I::MoveTo { x, y }) => ScreenHostEvent::MoveTo { x, y },
+                H::Input(I::MoveBy { dx, dy }) => ScreenHostEvent::MoveBy { dx, dy },
+                H::Input(I::Button { button, down }) => ScreenHostEvent::Button {
+                    button: match button {
+                        Button::Left => ScreenButton::Left,
+                        Button::Right => ScreenButton::Right,
+                        Button::Middle => ScreenButton::Middle,
+                        Button::Back => ScreenButton::Back,
+                        Button::Forward => ScreenButton::Forward,
+                    },
+                    down,
+                },
+                H::Input(I::Scroll { dx, dy }) => ScreenHostEvent::Scroll { dx, dy },
+                H::Input(I::Key { usage, down }) => ScreenHostEvent::Key { usage, down },
+                H::Input(I::Text(text)) => ScreenHostEvent::Text { text },
+                H::Input(I::StillHere) => continue,
+            });
+        }
+    }
+
+    /// The size of the pictures from now on: before the first, and before a
+    /// keyframe whenever it changes.
+    pub fn format(&self, width: u16, height: u16) {
+        self.with(|s| s.format(width, height));
+    }
+
+    /// Whether to capture another picture now; `false` while the viewer is
+    /// behind. What is encoded must be sent, since later pictures build on
+    /// it.
+    pub fn ready(&self) -> bool {
+        self.with(|s| s.ready()).unwrap_or(false)
+    }
+
+    /// Send one encoded picture, just captured. `false` once the session is
+    /// over.
+    pub fn send(&self, keyframe: bool, data: Vec<u8>) -> bool {
+        self.with(|s| s.send(keyframe, std::time::Instant::now(), data))
+            .unwrap_or(false)
+    }
+
+    /// The screen can no longer be captured: end the session.
+    pub fn end(&self) {
+        if let Ok(mut s) = self.stream.lock() {
+            s.take();
         }
     }
 }
