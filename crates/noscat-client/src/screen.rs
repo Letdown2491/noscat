@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use noscat_core::access::Access;
@@ -605,7 +605,9 @@ async fn act(gate: &Gate, stream: u64, mut rx: mpsc::Receiver<InputEvent>) {
 /// called from different threads; none from async code. Dropping it, or
 /// [`ScreenView::close`], ends the session.
 pub struct ScreenView {
-    inner: Arc<Inner>,
+    /// Not the client itself: a view left open must not keep a stopped
+    /// device running.
+    inner: Weak<Inner>,
     pk: PublicKey,
     session: SessionId,
     codec: Codec,
@@ -658,9 +660,11 @@ impl ScreenView {
     /// [`Event::ScreenWaiting`] while it asks its user. Viewing goes on
     /// either way.
     pub fn open_input(&self) -> Result<ScreenInput, ClientError> {
-        let inner = self.inner.clone();
+        let gone = || ClientError::Stream("this device was stopped".into());
+        let inner = self.inner.upgrade().ok_or_else(gone)?;
         let (pk, session) = (self.pk, self.session);
-        self.inner.rt().block_on(async move {
+        let rt = inner.rt().clone();
+        rt.block_on(async move {
             let c = inner.conn(pk).await?;
             let peer = noscat_core::npub(&pk);
             let (mut send, mut recv) = open_input(&c, session, || {
@@ -805,7 +809,7 @@ impl Client {
                 let _ = send.finish();
             });
             Ok(ScreenView {
-                inner,
+                inner: Arc::downgrade(&inner),
                 pk,
                 session,
                 codec,

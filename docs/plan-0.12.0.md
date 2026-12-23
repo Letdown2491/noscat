@@ -102,7 +102,7 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
 - [ ] The sender skips frames when the viewer falls behind, and lowers the bitrate on slow links.
 - [ ] Permissions: viewing and controlling, each its own rule in the Access section, with the ask on first use.
 - [ ] Host in the desktop app: portal capture, libvpx, input through the RemoteDesktop portal where it offers devices (GNOME, KDE) and the virtual pointer and keyboard protocols elsewhere. Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
-- [ ] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom.
+- [x] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom. Watched a niri desktop from a Pixel 9a on 2026-12-23.
 - [ ] Android viewer, control: tap and drag as mouse, long press as right click, on-screen keyboard with a key bar (Esc, Ctrl, Alt).
 - [ ] Measure latency and bandwidth over a direct link and through the reachable member, and how much of that member's data an hour of use takes. Decide whether a relayed session needs a limit or a warning.
 

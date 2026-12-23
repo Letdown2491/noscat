@@ -1631,6 +1631,21 @@ impl NoscatClient {
         Ok(Arc::new(Terminal { handle: h }))
     }
 
+    /// See a member's screen (one whose `screen` offers it; new in 0.12.0).
+    /// Blocks until it starts (a `ScreenWaiting` event fires while the
+    /// member asks its user; up to a minute); never on the main thread.
+    pub fn open_screen(
+        &self,
+        target_npub: String,
+        limits: ScreenLimits,
+    ) -> Result<Arc<ScreenView>, NoscatError> {
+        let view = self
+            .client
+            .open_screen(&target_npub, limits.into())
+            .map_err(NoscatError::fail)?;
+        Ok(Arc::new(ScreenView { view }))
+    }
+
     /// Receive files into `out_dir` and bridge members' default-service
     /// streams to `127.0.0.1:bridge_port` when given. Returns the data
     /// plane's UDP port.
@@ -1670,6 +1685,107 @@ impl Terminal {
     /// which ends the session too.)
     pub fn end(&self) {
         self.handle.close();
+    }
+}
+
+/// What a viewer wants of the pictures (new in 0.12.0). Sides of 0: any
+/// size; `max_fps` 0: pause.
+#[derive(uniffi::Record, Clone, Copy)]
+pub struct ScreenLimits {
+    pub max_width: u16,
+    pub max_height: u16,
+    pub max_fps: u8,
+}
+
+impl From<ScreenLimits> for noscat_client::screen::Limits {
+    fn from(l: ScreenLimits) -> Self {
+        Self {
+            max_width: l.max_width,
+            max_height: l.max_height,
+            max_fps: l.max_fps,
+        }
+    }
+}
+
+/// Why a screen session ended (new in 0.12.0).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenEnd {
+    /// The member stopped it.
+    Stopped,
+    /// Its capture ended.
+    CaptureEnded,
+    /// Its rules no longer allow it.
+    NotPermitted,
+}
+
+/// What arrives from the member's screen, in order (new in 0.12.0).
+#[derive(uniffi::Enum)]
+pub enum ScreenFrame {
+    /// The size of the pictures from now on; a keyframe follows.
+    Format { width: u16, height: u16 },
+    /// One VP8 frame. Decode every one, in order.
+    Picture {
+        number: u32,
+        keyframe: bool,
+        /// When it was captured, from the start of the session.
+        time_us: u64,
+        data: Vec<u8>,
+    },
+    /// The last one.
+    End { reason: ScreenEnd },
+}
+
+/// A member's screen (new in 0.12.0). Its methods may be called from
+/// different threads.
+#[derive(uniffi::Object)]
+pub struct ScreenView {
+    view: noscat_client::screen::ScreenView,
+}
+
+#[uniffi::export]
+impl ScreenView {
+    /// The next frame. Blocks until there is one, on a still screen for as
+    /// long as it stays still; `None` once the session is over (also after
+    /// `end`).
+    pub fn next(&self) -> Option<ScreenFrame> {
+        use noscat_client::screen::{EndReason, ScreenFrame as F};
+        Some(match self.view.next()? {
+            F::Format { width, height } => ScreenFrame::Format { width, height },
+            F::Picture(p) => ScreenFrame::Picture {
+                number: p.number,
+                keyframe: p.keyframe,
+                time_us: p.time_us,
+                data: p.data,
+            },
+            F::End(reason) => ScreenFrame::End {
+                reason: match reason {
+                    EndReason::Stopped => ScreenEnd::Stopped,
+                    EndReason::CaptureEnded => ScreenEnd::CaptureEnded,
+                    EndReason::NotPermitted => ScreenEnd::NotPermitted,
+                },
+            },
+        })
+    }
+
+    /// Picture `number` is decoded, and so are those before it. The member
+    /// holds back while it hears nothing.
+    pub fn shown(&self, number: u32) {
+        self.view.shown(number);
+    }
+
+    /// The decoder lost its state.
+    pub fn want_keyframe(&self) {
+        self.view.want_keyframe();
+    }
+
+    /// Other limits from now on.
+    pub fn set_limits(&self, limits: ScreenLimits) {
+        self.view.set_limits(limits.into());
+    }
+
+    /// End the session. (Not `close`: that releases the Kotlin object.)
+    pub fn end(&self) {
+        self.view.close();
     }
 }
 
