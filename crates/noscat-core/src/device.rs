@@ -256,6 +256,9 @@ pub struct MemberStatus {
     /// Its latest advert offers control (a terminal); whether this device
     /// may use it is the member's decision.
     pub control: bool,
+    /// What its latest advert says of its screen; for this device, what it
+    /// offers itself.
+    pub screen: crate::screen::ScreenOffer,
     /// Its latest advert says it opens services by name (Open, tag 5,
     /// from 0.10.0); older members take a forward by port.
     pub opens: bool,
@@ -448,6 +451,10 @@ struct Inner {
     controls: StdMutex<std::collections::HashSet<PublicKey>>,
     /// Members whose latest advert says they open services by name.
     opens: StdMutex<std::collections::HashSet<PublicKey>>,
+    /// What members' latest adverts say of their screens (none: absent).
+    screens: StdMutex<HashMap<PublicKey, crate::screen::ScreenOffer>>,
+    /// What this device offers of its own (set by its client).
+    screen_offered: StdMutex<crate::screen::ScreenOffer>,
     /// This device offers control (set by its client).
     control_offered: std::sync::atomic::AtomicBool,
     /// Services named in members' latest adverts.
@@ -958,6 +965,8 @@ impl Device {
             my_name: StdMutex::new(my_name),
             reachable: StdMutex::new(std::collections::HashSet::new()),
             controls: StdMutex::new(std::collections::HashSet::new()),
+            screens: StdMutex::new(HashMap::new()),
+            screen_offered: StdMutex::default(),
             opens: StdMutex::new(std::collections::HashSet::new()),
             services: StdMutex::new(HashMap::new()),
             offered: StdMutex::new(Vec::new()),
@@ -1131,6 +1140,12 @@ impl Device {
             .lock()
             .map(|r| r.clone())
             .unwrap_or_default();
+        let screens = self
+            .inner
+            .screens
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_default();
         let controls = self
             .inner
             .controls
@@ -1170,6 +1185,11 @@ impl Device {
                         reachable.contains(&m.device)
                     },
                     reached: self.was_reached(&m.device),
+                    screen: if m.this_device {
+                        self.screen_offered()
+                    } else {
+                        screens.get(&m.device).copied().unwrap_or_default()
+                    },
                     control: if m.this_device {
                         self.control_offered()
                     } else {
@@ -3592,6 +3612,17 @@ impl Device {
         {
             let mut r = self
                 .inner
+                .screens
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match crate::screen::ScreenOffer::from_tag(ev.tag("screen")) {
+                crate::screen::ScreenOffer::None => r.remove(&device),
+                offer => r.insert(device, offer),
+            };
+        }
+        {
+            let mut r = self
+                .inner
                 .controls
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3852,6 +3883,11 @@ impl Device {
                 .retain(|d| others.contains(d));
         }
         self.inner
+            .screens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|d, _| others.contains(d));
+        self.inner
             .advert_at
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -4057,6 +4093,28 @@ impl Device {
         }
     }
 
+    /// What this device offers of its screen.
+    #[must_use]
+    pub fn screen_offered(&self) -> crate::screen::ScreenOffer {
+        self.inner
+            .screen_offered
+            .lock()
+            .map_or_else(|_| crate::screen::ScreenOffer::default(), |o| *o)
+    }
+
+    /// Offer the screen or stop: members learn it from the next advert, sent
+    /// now when it changed.
+    pub async fn set_screen_offered(&self, offer: crate::screen::ScreenOffer) {
+        let old = self
+            .inner
+            .screen_offered
+            .lock()
+            .map_or(offer, |mut o| std::mem::replace(&mut *o, offer));
+        if old != offer {
+            self.send_advert().await;
+        }
+    }
+
     /// The services this device offers, as its advert names them.
     #[must_use]
     pub fn offered_services(&self) -> Vec<Service> {
@@ -4207,6 +4265,9 @@ impl Device {
             .collect();
         if !reached.is_empty() {
             more.push(["reaches".to_string()].into_iter().chain(reached).collect());
+        }
+        if let Some(offer) = self.screen_offered().tag() {
+            more.push(vec!["screen".to_string(), offer.to_string()]);
         }
         let all_hosts = self.all_hosts().await;
         let mut g = self.inner.group.lock().await;

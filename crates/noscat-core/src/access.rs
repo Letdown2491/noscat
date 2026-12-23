@@ -1,4 +1,4 @@
-//! Who may do what to this device. Incoming streams fall into three access
+//! Who may do what to this device. Incoming streams fall into five access
 //! groups, ordered by risk; each member gets a rule per group, decided by
 //! this device alone. The rules live in the device's own state directory
 //! (`access.json`, sealed when a storage key is set) and never in the
@@ -25,20 +25,34 @@ pub enum Group {
     Send,
     /// Use my services: forwards to the default service and served ports.
     Services,
-    /// Control this device: terminal, later screen view and control.
+    /// Control this device: terminal.
     Control,
+    /// See this device's screen.
+    Screen,
+    /// Act on the screen it sees (needs `Screen` too).
+    #[serde(rename = "screen-control")]
+    ScreenControl,
 }
 
 impl Group {
-    pub const ALL: [Group; 3] = [Group::Send, Group::Services, Group::Control];
+    pub const ALL: [Group; 5] = [
+        Group::Send,
+        Group::Services,
+        Group::Control,
+        Group::Screen,
+        Group::ScreenControl,
+    ];
 
-    /// The name used in the CLI and settings (`send`, `services`, `control`).
+    /// The name used in the CLI and settings (`send`, `services`,
+    /// `control`, `screen`, `screen-control`).
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             Group::Send => "send",
             Group::Services => "services",
             Group::Control => "control",
+            Group::Screen => "screen",
+            Group::ScreenControl => "screen-control",
         }
     }
 
@@ -50,12 +64,24 @@ impl Group {
             .find(|g| g.name().eq_ignore_ascii_case(s.trim()))
     }
 
-    /// Today's behavior for the first two groups; Control asks.
+    /// Whether a rule may be [`Rule::Ask`]: not where asking would hold up
+    /// every message or connection.
+    #[must_use]
+    pub fn can_ask(self) -> bool {
+        !matches!(self, Group::Send | Group::Services)
+    }
+
+    /// The groups 0.12.0 added.
+    fn is_screen(self) -> bool {
+        matches!(self, Group::Screen | Group::ScreenControl)
+    }
+
+    /// Today's behavior for the first two groups; the others ask.
     #[must_use]
     pub fn default_rule(self) -> Rule {
         match self {
             Group::Send | Group::Services => Rule::Allow,
-            Group::Control => Rule::Ask,
+            Group::Control | Group::Screen | Group::ScreenControl => Rule::Ask,
         }
     }
 }
@@ -66,7 +92,8 @@ impl Group {
 pub enum Rule {
     Allow,
     Deny,
-    /// Ask on first use (Control only): the host decides each request.
+    /// Ask on first use ([`Group::can_ask`]): the host decides each
+    /// request.
     Ask,
 }
 
@@ -83,8 +110,11 @@ impl Rule {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
-    #[error("only control can be set to ask")]
+    #[error("only control, screen and screen-control can be set to ask")]
     AskOutsideControl,
+    /// A device added later would see the screen without anyone deciding so.
+    #[error("the screen can be allowed to chosen devices only, not to everyone")]
+    ScreenForEveryone,
     #[error("access settings: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -151,19 +181,87 @@ impl ServiceRule {
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "Stored", into = "Stored")]
 struct Settings {
     /// Rules for every member without one of its own.
-    #[serde(default)]
     defaults: Rules,
     /// Per member (hex public key).
-    #[serde(default)]
     devices: BTreeMap<String, Rules>,
     /// Members refused everything (hex public keys). Their rules stay.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     blocked: BTreeSet<String>,
     /// Per saved service, by name; a service without one is for everyone.
+    services: BTreeMap<String, ServiceRule>,
+}
+
+/// The settings as the file has them. The groups 0.12.0 added are apart:
+/// an older version cannot read a file that names a group it does not
+/// know, and would not start; a field it does not know it skips. Going
+/// back to one then drops these rules, and the screen asks again.
+#[derive(Default, Serialize, Deserialize)]
+struct Stored {
+    #[serde(default)]
+    defaults: Rules,
+    #[serde(default)]
+    devices: BTreeMap<String, Rules>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    blocked: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     services: BTreeMap<String, ServiceRule>,
+    #[serde(default, skip_serializing_if = "Rules::is_empty")]
+    screen_defaults: Rules,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    screen_devices: BTreeMap<String, Rules>,
+}
+
+impl Rules {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Take out the rules of the groups 0.12.0 added.
+    fn split_screen(&mut self) -> Rules {
+        let out = self.0.iter().filter(|(g, _)| g.is_screen());
+        let out = Rules(out.map(|(g, r)| (*g, *r)).collect());
+        self.0.retain(|g, _| !g.is_screen());
+        out
+    }
+}
+
+impl From<Settings> for Stored {
+    fn from(mut s: Settings) -> Self {
+        let screen_defaults = s.defaults.split_screen();
+        let screen_devices = s
+            .devices
+            .iter_mut()
+            .map(|(d, r)| (d.clone(), r.split_screen()))
+            .filter(|(_, r)| !r.is_empty())
+            .collect();
+        s.devices.retain(|_, r| !r.is_empty());
+        Self {
+            defaults: s.defaults,
+            devices: s.devices,
+            blocked: s.blocked,
+            services: s.services,
+            screen_defaults,
+            screen_devices,
+        }
+    }
+}
+
+impl From<Stored> for Settings {
+    fn from(s: Stored) -> Self {
+        let (mut defaults, mut devices) = (s.defaults, s.devices);
+        defaults.0.extend(s.screen_defaults.0);
+        for (d, r) in s.screen_devices {
+            devices.entry(d).or_default().0.extend(r.0);
+        }
+        Self {
+            defaults,
+            devices,
+            blocked: s.blocked,
+            services: s.services,
+        }
+    }
 }
 
 /// The rules, loaded from and saved to a state directory.
@@ -317,8 +415,11 @@ impl Access {
         group: Group,
         rule: Option<Rule>,
     ) -> Result<(), AccessError> {
-        if rule == Some(Rule::Ask) && group != Group::Control {
+        if rule == Some(Rule::Ask) && !group.can_ask() {
             return Err(AccessError::AskOutsideControl);
+        }
+        if device.is_none() && rule == Some(Rule::Allow) && group.is_screen() {
+            return Err(AccessError::ScreenForEveryone);
         }
         let mut next = self.settings.clone();
         match device {
@@ -417,6 +518,52 @@ mod tests {
         assert_eq!(a.rule(&d, Group::Send), Rule::Allow);
         assert_eq!(a.rule(&d, Group::Services), Rule::Allow);
         assert_eq!(a.rule(&d, Group::Control), Rule::Ask);
+    }
+
+    /// 0.11 must still read the file (see [`Stored`]), and no rule for the
+    /// terminal opens the screen.
+    #[test]
+    fn screen_rules_are_their_own_and_kept_where_older_versions_skip_them() {
+        #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+        #[serde(rename_all = "lowercase")]
+        enum OldGroup {
+            Send,
+            Services,
+            Control,
+        }
+        #[derive(Deserialize)]
+        struct Old {
+            defaults: BTreeMap<OldGroup, Rule>,
+            devices: BTreeMap<String, BTreeMap<OldGroup, Rule>>,
+        }
+        let dir = std::env::temp_dir().join(format!("noscat-access-screen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (d, e) = (pk(), pk());
+        let mut a = Access::load(&dir).unwrap();
+        a.set(Some(&d), Group::Control, Some(Rule::Allow)).unwrap();
+        assert_eq!(a.rule(&d, Group::Screen), Rule::Ask);
+        a.set(Some(&d), Group::Screen, Some(Rule::Allow)).unwrap();
+        assert_eq!(a.rule(&d, Group::ScreenControl), Rule::Ask);
+        a.set(Some(&e), Group::Screen, Some(Rule::Deny)).unwrap();
+        a.set(None, Group::ScreenControl, Some(Rule::Deny)).unwrap();
+
+        for g in [Group::Screen, Group::ScreenControl] {
+            assert!(matches!(
+                a.set(None, g, Some(Rule::Allow)),
+                Err(AccessError::ScreenForEveryone)
+            ));
+        }
+
+        let back = Access::load(&dir).unwrap();
+        assert_eq!(back.settings, a.settings);
+        let old: Old = crate::fsutil::read_json(&dir.join(FILE)).unwrap().unwrap();
+        assert!(old.defaults.is_empty());
+        assert_eq!(old.devices.len(), 1, "only the terminal's rule");
+
+        a.forget_allows(&[d, e]).unwrap();
+        assert_eq!(a.rule(&d, Group::Screen), Rule::Ask);
+        assert_eq!(a.rule(&e, Group::Screen), Rule::Deny);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

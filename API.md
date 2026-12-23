@@ -137,7 +137,7 @@ Mesh:
 | `remove(target)` | `()` | Remove a member. Every member is an admin and may do this. Fails with "no relay reachable ..." when none of the mesh's relays is (see `invite`); so do `leave`, `set_mesh_relays`, `set_private` and `set_mesh_stun`, which commit too (new in 0.8.0). |
 | `leave(timeout)` | `()` | Leave; waits for another member to commit it. With none in time it forgets the mesh locally anyway: the request stays on the relays and the next member to come online completes it. With built-in relays and no other member connected within 15 seconds it fails (new in 0.11.0): nobody would hear of it. The last member just forgets the mesh. When there is nothing to leave, the error message contains "this device is not in a mesh". |
 | `forget_mesh()` | `()` | Forget the mesh without telling the others, who list this device until one of them removes it. For when `leave` fails because no member can be reached, and none will be (new in 0.11.0). Over FFI, stop the client and delete its directory instead. |
-| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, connected, state, services`. `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `reached` (new in 0.11.0): it is reachable and a member on another network got through to it; until then show a reachable device as not confirmed yet. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: a join request from that device readmits it, so offer to join again from there). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s; a member it cannot reach is dialed less and less often, down to every 10 minutes, until a dial succeeds or it goes offline), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
+| `members()` | `Vec<Member>` | `npub, name, admin, this_device, online, last_seen_secs, reachable, control, screen, connected, state, services`. `screen` (`screen::ScreenOffer`, new in 0.12.0): `None`, `View` or `Control` (see Screen). `services` (new in 0.8.0): what its latest advert names (this device: what it offers); URLs come with `mesh_services()`. `reached` (new in 0.11.0): it is reachable and a member on another network got through to it; until then show a reachable device as not confirmed yet. `state` (`MemberState`, new in 0.7.0; `Default` is `Active`): `Active` once it has sent anything (or it was a member before this device joined), `Pending` while a member added since this device joined has not been heard from (show it as joining), `NeverJoined` once a week has passed without a word from it (it most likely never got its invitation: a join request from that device readmits it, so offer to join again from there). Persistent: unlike presence, it survives restarts. `control`: it offers a terminal (see Terminal). `online`: its advert arrived over the relays recently, which says nothing about whether data can reach it. `connected`: data can flow to it now (a direct link or a live connection, possibly relayed). While `up` or `expose` runs, the client keeps a connection to every online member (dialing every 30 s; a member it cannot reach is dialed less and less often, down to every 10 minutes, until a dial succeeds or it goes offline), so online but not connected means seen but unreachable. `reachable`: its latest advert says it is reachable from the internet. A `Roster` event follows every connection change. Sorted for display: this device first, then by name (case-insensitive), then unnamed devices, ties by npub; presence never reorders it, and `Roster` events carry the same order. |
 | `member_age_secs(npub)` / `member_online(npub)` | `Option<u64>` / `bool` | Presence from adverts (sent every 2 minutes, fresh for 10). |
 | `join_requests()` | `Vec<JoinRequest>` | `npub, name, age_secs, code` (`code` new in 0.11.0, see `pairing_code`; `name` is always `None` with built-in relays): devices that asked to join in the last 15 minutes and are not members yet, oldest first. On other relays they are read from those, so a process started after the request (a CLI next to a service) sees them too. With built-in relays a device knows only what it heard, or was told, since it started: a joining device calls every few seconds. These include requests for another member's code, which raise no event here. The `JoinRequest` event is the live signal. Invite one with `invite(npub)`. Not in the FFI (the apps use the event). |
 | `network_changed()` | `()` | Re-check paths after a network switch. Apps call it when the platform reports a new default network (Wi-Fi to cellular and back): without it, paths through the old address take minutes to time out. |
@@ -145,10 +145,9 @@ Mesh:
 
 Access (who may do what to this device; new in 0.6):
 
-Incoming streams fall in three groups: `AccessGroup::Send` (files, chat,
-clipboard), `Services` (forwards) and `Control` (terminal, from 0.6). Each
-member gets an `AccessRule` per group: `Allow`, `Deny` or `Ask` (Control
-only). Defaults: send and services allow, control asks. Rules are saved in
+Incoming streams fall in five groups: `AccessGroup::Send` (files, chat,
+clipboard), `Services` (forwards), `Control` (terminal, from 0.6), and from 0.12.0 `Screen` (seeing the screen) and `ScreenControl` (acting on it, which needs `Screen` too). Each
+member gets an `AccessRule` per group: `Allow`, `Deny` or `Ask` (not for send and services: `AccessGroup::can_ask()`). Defaults: send and services allow, the others ask. No rule for one group grants another. Going back to a version before 0.12.0 keeps the older groups' rules and may drop the screen's. Rules are saved in
 the state directory (`access.json`, sealed under a storage key) and never
 leave the device. A refused opener gets `ClientError::Stream` with "not
 permitted" (chat: `ChatFailed`, files: `TransferFailed`).
@@ -157,10 +156,10 @@ From 0.9, rules apply to what is already open too. A change that blocks a member
 
 | Method | Returns | Contract |
 |---|---|---|
-| `access_defaults()` | `AccessRules` | `send, services, control`: the rules for members without their own. |
+| `access_defaults()` | `AccessRules` | `send, services, control, screen, screen_control` (the last two new in 0.12.0): the rules for members without their own. |
 | `access_of(device)` | `AccessRules` | The rules that apply to `device` (its own, else the defaults; deny for every group while it is blocked). |
 | `access_devices()` | `Vec<(String, Vec<(AccessGroup, AccessRule)>)>` | Members with rules of their own (npub) and those rules. |
-| `set_access(device?, group, rule?)` | `()` | Set a member's rule (`None` device: the default; `None` rule: back to the default). `Ask` outside Control is an error. Saved at once, and ends open streams it no longer allows (above). |
+| `set_access(device?, group, rule?)` | `()` | Set a member's rule (`None` device: the default; `None` rule: back to the default). `Ask` for send or services is an error, and so is `Allow` for the screen groups without a device: a device added later must not see the screen by itself (new in 0.12.0). Saved at once, and ends open streams it no longer allows (above). |
 | `reset_access(device)` | `()` | Drop a member's own rules. Like `set_access`, ends what the defaults no longer allow. A block is not a rule and stays. |
 | `is_blocked(device)` | `bool` | Whether the member is blocked (new in 0.10.0). |
 | `blocked()` | `Vec<String>` | The blocked members' npubs (new in 0.10.0). |
@@ -195,6 +194,21 @@ A device offers a terminal (`Member::control`, the advert's `control`
 tag) when it can host one and some member could get in: an allow rule,
 or ask with an app attached (`set_access_prompts(true)`). Show the
 terminal action only for members with `control`.
+
+Screen (new in 0.12.0; types in `noscat_client::screen`). One member at a time sees this device's screen. The client runs the streams, rules and events; the app captures, encodes and acts on input.
+
+| Method | Returns | Contract |
+|---|---|---|
+| `share_screen(host?)` | `()` | Share through an `Arc<dyn ScreenHost>`, or stop (`None`), which ends the session. Not saved: call it at each start when the user has it on. |
+| `screen_session()` | `Option<ScreenSession>` | `id, peer, secs, input`: who sees the screen now. Show it for as long as it lasts, with a way to stop. |
+| `end_screen(id)` / `end_screen_input(id)` | `bool` | End the session, or only the member's control. Whether there was one. |
+| `open_screen(target, limits)` | `ScreenView` | View a member's screen. Blocks until it starts; `ScreenWaiting` fires while the member asks its user. `Limits { max_width, max_height, max_fps }`, 0 for any size. Refused: `ClientError::Stream` with "not permitted", "does not offer this", "another device is viewing this screen" or "no video format in common". |
+
+- `ScreenHost` (the app implements it): `takes_input()`, and `view(request)`, called on a thread of its own for each permitted viewer; it may block. `ScreenRequest`: `id, peer, limits, codecs`; `start(codec)` gives the `ScreenStream`. Dropping the request, or taking over 60 s, tells the viewer the screen is unavailable.
+- `ScreenStream`: `format(width, height)` before the first picture and before a keyframe of another size; `ready()` before each capture (skip it when `false`: the viewer is behind); `send(keyframe, captured, data)`, `false` once the session is over. Send every picture that was encoded: later ones build on it. `events()` once gives the receiver of `ScreenHostEvent`s: `KeyframeWanted`, `Limits`, `Input(InputEvent)`, `Ended`. Dropping the stream ends the session. The client lets go of held keys and buttons itself (as `Input` events with `down: false`) when control ends or the viewer is silent for 3 s.
+- `ScreenView`: `codec()`; `next()` blocks for the next `ScreenFrame` (`Format`, `Picture`, `End`; `None` when there are no more), `shown(number)` for each picture decoded, without which the member stops sending; `want_keyframe()`, `set_limits(limits)` (`max_fps` 0 pauses), `close()` (also on drop); `open_input()` asks for control and gives a `ScreenInput`, whose `send(event)` returns `false` once control ended (dropping it ends control). `InputEvent`: `MoveTo` (0 to 65535 across the picture), `MoveBy` (pixels of the member's screen), `Button`, `Scroll` (1/120 of a wheel step), `Key` (USB HID usage), `Text`. Methods may be called from different threads.
+- A device offers its screen (`Member::screen`, the advert's `screen` tag) while it shares and some member could get in, by an allow rule or by asking with an app attached. Sessions are logged in `screen.log` in the state directory.
+- In the FFI so far: `MeshMember.screen`, the two access groups and the events. Viewing from Kotlin comes with the Android viewer.
 
 Receiving:
 
@@ -294,6 +308,10 @@ Peers are bech32 npubs.
 | `TerminalOpened` | `id, peer` | Host: a member's session started here. Keep a banner up while any is open, with a way to end it. |
 | `TerminalClosed` | `id, peer, secs, error` | Host: a session ended (`error`: the shell could not start). |
 | `TerminalOutput` | `session, data` | Viewer: bytes from a `start_terminal` session, in order. |
+| `ScreenWaiting` | `peer, input` | Viewer (new in 0.12.0, as the rows below): the member asks its user about viewing, or with `input` about control. |
+| `ScreenOpened` / `ScreenClosed` | `id, peer` / `id, peer, secs` | Host: a member sees this screen, until closed. |
+| `ScreenInput` | `id, peer, on` | Host: the viewer took control, or lost it. |
+| `ScreenInputEnded` | `peer` | Viewer: control ended; viewing may go on. |
 | `TerminalExited` | `session, code, error` | Viewer: the session ended: `code` the exit status (`-1` ended by the host), or `None` with `error` when the connection broke. |
 
 Inbound streams are always handled by the client, after its access check.

@@ -295,7 +295,13 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         | Event::ServicesChanged
         | Event::MemberSeen { .. }
         | Event::TerminalOutput { .. }
-        | Event::TerminalExited { .. } => {}
+        | Event::TerminalExited { .. }
+        // The CLI does not share or show screens yet.
+        | Event::ScreenWaiting { .. }
+        | Event::ScreenOpened { .. }
+        | Event::ScreenInput { .. }
+        | Event::ScreenClosed { .. }
+        | Event::ScreenInputEnded { .. } => {}
         Event::TerminalWaiting { peer } => {
             eprintln!("# ⏳ waiting for {} to approve", label(members, peer));
         }
@@ -488,6 +494,7 @@ mod relay_tests {
             reachable,
             reached,
             control: false,
+            screen: noscat_client::screen::ScreenOffer::None,
             connected: true,
             state: MemberState::Active,
             services: Vec::new(),

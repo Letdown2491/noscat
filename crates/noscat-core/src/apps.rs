@@ -28,6 +28,7 @@ use quinn::{RecvStream, SendStream};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
+use crate::screen::{IncomingInput, IncomingScreen, TAG_SCREEN, TAG_SCREEN_INPUT};
 use crate::streams::Connection;
 
 const TAG_FILE: u8 = 1;
@@ -36,13 +37,13 @@ const TAG_FORWARD: u8 = 3;
 const TAG_TERMINAL: u8 = 4;
 const TAG_OPEN: u8 = 5;
 const TAG_RELAY: u8 = 6;
-const OK: u8 = 0;
-const FAIL: u8 = 1;
+pub(crate) const OK: u8 = 0;
+pub(crate) const FAIL: u8 = 1;
 /// The receiver's access rules do not let this sender do this (text and
 /// forward answers; older senders read it as a plain refusal).
-const NOT_PERMITTED: u8 = 2;
+pub(crate) const NOT_PERMITTED: u8 = 2;
 /// Control protocols: the host is asking its user; the answer follows.
-const WAITING: u8 = 3;
+pub(crate) const WAITING: u8 = 3;
 const REFUSED_OFFSET: u64 = u64::MAX;
 /// The file answer for "not permitted".
 const NOT_PERMITTED_OFFSET: u64 = u64::MAX ^ 1;
@@ -70,11 +71,17 @@ pub enum AppError {
     /// The member does not offer this (a terminal on a phone).
     #[error("the member does not offer this")]
     Unavailable,
+    /// Another device is viewing the member's screen.
+    #[error("another device is viewing this screen")]
+    Busy,
+    /// The two devices have no video codec in common.
+    #[error("the two devices have no video format in common")]
+    NoCodec,
     #[error("the received file did not match its sha256")]
     Mismatch,
 }
 
-fn stream_err<E: std::fmt::Display>(e: E) -> AppError {
+pub(crate) fn stream_err<E: std::fmt::Display>(e: E) -> AppError {
     AppError::Stream(e.to_string())
 }
 
@@ -101,13 +108,13 @@ impl TextKind {
     }
 }
 
-async fn read_u8(r: &mut RecvStream) -> Result<u8, AppError> {
+pub(crate) async fn read_u8(r: &mut RecvStream) -> Result<u8, AppError> {
     let mut b = [0u8; 1];
     r.read_exact(&mut b).await.map_err(stream_err)?;
     Ok(b[0])
 }
 
-async fn read_u16(r: &mut RecvStream) -> Result<u16, AppError> {
+pub(crate) async fn read_u16(r: &mut RecvStream) -> Result<u16, AppError> {
     let mut b = [0u8; 2];
     r.read_exact(&mut b).await.map_err(stream_err)?;
     Ok(u16::from_be_bytes(b))
@@ -125,7 +132,7 @@ async fn read_u64(r: &mut RecvStream) -> Result<u64, AppError> {
     Ok(u64::from_be_bytes(b))
 }
 
-async fn write(s: &mut SendStream, b: &[u8]) -> Result<(), AppError> {
+pub(crate) async fn write(s: &mut SendStream, b: &[u8]) -> Result<(), AppError> {
     s.write_all(b).await.map_err(stream_err)
 }
 
@@ -414,6 +421,8 @@ pub enum Incoming {
     Forward(IncomingForward),
     Terminal(IncomingTerminal),
     Relay(IncomingRelay),
+    Screen(IncomingScreen),
+    ScreenInput(IncomingInput),
 }
 
 /// A device wants this device's relay.
@@ -469,6 +478,8 @@ impl Incoming {
             Incoming::File(_) | Incoming::Text(_) => crate::access::Group::Send,
             Incoming::Forward(_) | Incoming::Relay(_) => crate::access::Group::Services,
             Incoming::Terminal(_) => crate::access::Group::Control,
+            Incoming::Screen(_) => crate::access::Group::Screen,
+            Incoming::ScreenInput(_) => crate::access::Group::ScreenControl,
         }
     }
 
@@ -480,6 +491,8 @@ impl Incoming {
             Incoming::Forward(f) => (f.s, vec![NOT_PERMITTED]),
             Incoming::Terminal(t) => (t.s, vec![NOT_PERMITTED]),
             Incoming::Relay(t) => (t.s, vec![NOT_PERMITTED]),
+            Incoming::Screen(t) => (t.s, vec![NOT_PERMITTED]),
+            Incoming::ScreenInput(t) => (t.s, vec![NOT_PERMITTED]),
         };
         let _ = write(&mut s, &answer).await;
         let _ = s.finish();
@@ -644,6 +657,8 @@ async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppEr
                 r,
             }))
         }
+        TAG_SCREEN => IncomingScreen::read(s, r).await.map(Incoming::Screen),
+        TAG_SCREEN_INPUT => IncomingInput::read(s, r).await.map(Incoming::ScreenInput),
         _ => Err(AppError::Protocol("unknown service")),
     }
 }

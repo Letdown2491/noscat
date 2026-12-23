@@ -515,7 +515,7 @@ is permitted only when the group and the service's rule both allow it,
 whether it names the service (Open) or its port (Forward). A service
 without a rule of its own follows the group alone.
 
-The two screen groups are apart from control and from each other: a member allowed a terminal is not thereby allowed the screen, and no rule from before 0.12.0 grants either. Screen input needs both, since it only works on a session the same member is viewing. A device shares its screen only once its user has turned that on; until then it answers `1` (unavailable) and its adverts do not mention it. A rule changed to refuse a member, or blocking it, ends what it has open at once.
+The two screen groups are apart from control and from each other: a member allowed a terminal is not thereby allowed the screen, and no rule from before 0.12.0 grants either. Screen input needs both, since it only works on a session the same member is viewing. A device shares its screen only once its user has turned that on; until then it answers `1` (unavailable) and its adverts do not mention it. Either MAY be allowed to a chosen member without asking, but MUST NOT be allowed to every member at once, so that a device added later never gets the screen by itself. A rule changed to refuse a member, or blocking it, ends what it has open at once.
 
 ### File (tag 1)
 

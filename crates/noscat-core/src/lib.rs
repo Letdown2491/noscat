@@ -25,6 +25,7 @@ pub mod fsutil;
 pub mod identity;
 pub mod marmot;
 pub mod relay;
+pub mod screen;
 pub mod services;
 pub mod streams;
 

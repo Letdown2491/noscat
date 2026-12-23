@@ -196,8 +196,9 @@ enum Command {
         cmd: Option<AccessCommand>,
     },
     /// Allow a member an access group: `send` (files, chat, clipboard),
-    /// `services` (forwards) or `control` (terminal). `everyone` as the
-    /// member sets the default. Also answers a request that is waiting.
+    /// `services` (forwards), `control` (terminal), `screen` (seeing the
+    /// screen) or `screen-control` (acting on it). `everyone` as the member
+    /// sets the default. Also answers a request that is waiting.
     Allow {
         /// A member's name or npub, or `everyone`.
         who: String,
@@ -216,8 +217,8 @@ enum Command {
         #[arg(long)]
         once: bool,
     },
-    /// Have `control` ask on first use for a member (`everyone`: the
-    /// default). Without an app on this device to answer, asking refuses.
+    /// Have `control`, `screen` or `screen-control` ask on first use for a
+    /// member (`everyone`: the default). Without an app on this device to answer, asking refuses.
     Ask {
         /// A member's name or npub, or `everyone`.
         who: String,
@@ -549,6 +550,8 @@ enum GroupArg {
     Send,
     Services,
     Control,
+    Screen,
+    ScreenControl,
 }
 
 impl GroupArg {
@@ -557,6 +560,8 @@ impl GroupArg {
             GroupArg::Send => "send",
             GroupArg::Services => "services",
             GroupArg::Control => "control",
+            GroupArg::Screen => "screen",
+            GroupArg::ScreenControl => "screen-control",
         }
         .to_string()
     }

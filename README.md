@@ -212,9 +212,9 @@ open sessions and `noscat sessions end <id>` ends one; each is logged in
 ### Who may do what
 
 Each device decides what every member may do to it,
-in three groups: `send` (files, chat, clipboard), `services` (forwards)
-and `control` (the terminal). Send and services are
-allowed by default; control asks on first use, and a device with no app
+in five groups: `send` (files, chat, clipboard), `services` (forwards),
+`control` (the terminal), `screen` (seeing its screen) and `screen-control` (acting on it). Send and services are
+allowed by default; the others ask on first use, and a device with no app
 to answer (a server running `noscat up`) refuses it unless you allow it
 ahead of time. The rules stay on the device; other members never see
 them.
@@ -225,8 +225,9 @@ A change applies at once to what is already open: denying a member ends its open
 noscat access                      # the rules, and recent refused or asked requests
 noscat allow laptop control        # a member by name or npub
 noscat allow laptop control --once # just its next request (or the waiting one)
+noscat allow laptop screen         # see this screen without asking (chosen devices only, never everyone)
 noscat deny everyone send          # the default for every member
-noscat ask laptop control          # ask on first use again (control only)
+noscat ask laptop control          # ask on first use again (not for send and services)
 noscat access reset laptop         # the defaults apply to it again
 noscat access block laptop         # nothing at all, rules kept; `unblock` lifts it
 ```

@@ -82,6 +82,8 @@ pub struct MeshMember {
     pub reached: bool,
     /// It offers a terminal: show the Terminal action for it.
     pub control: bool,
+    /// Whether it shares its screen, and takes input (new in 0.12.0).
+    pub screen: ScreenOffer,
     /// Data can flow to it right now (a direct link or a live, possibly
     /// relayed, connection). `online` only means its advert arrived.
     pub connected: bool,
@@ -90,6 +92,25 @@ pub struct MeshMember {
     /// The services its latest advert names (this device: its own). URLs
     /// come with `mesh_services` (new in 0.8.0).
     pub services: Vec<Service>,
+}
+
+/// What a member offers of its screen (new in 0.12.0).
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenOffer {
+    None,
+    View,
+    /// It takes input too.
+    Control,
+}
+
+impl From<noscat_client::screen::ScreenOffer> for ScreenOffer {
+    fn from(o: noscat_client::screen::ScreenOffer) -> Self {
+        match o {
+            noscat_client::screen::ScreenOffer::None => Self::None,
+            noscat_client::screen::ScreenOffer::View => Self::View,
+            noscat_client::screen::ScreenOffer::Control => Self::Control,
+        }
+    }
 }
 
 /// How a service is used (new in 0.8.0).
@@ -285,6 +306,7 @@ fn member(m: noscat_client::Member) -> MeshMember {
         reachable: m.reachable,
         reached: m.reached,
         control: m.control,
+        screen: m.screen.into(),
         connected: m.connected,
         state: m.state.into(),
         services: m.services.into_iter().map(service).collect(),
@@ -300,6 +322,10 @@ pub enum AccessGroup {
     Services,
     /// Terminal.
     Control,
+    /// Seeing the screen (new in 0.12.0).
+    Screen,
+    /// Acting on the screen it sees (new in 0.12.0).
+    ScreenControl,
 }
 
 impl From<noscat_client::AccessGroup> for AccessGroup {
@@ -308,6 +334,8 @@ impl From<noscat_client::AccessGroup> for AccessGroup {
             noscat_client::AccessGroup::Send => Self::Send,
             noscat_client::AccessGroup::Services => Self::Services,
             noscat_client::AccessGroup::Control => Self::Control,
+            noscat_client::AccessGroup::Screen => Self::Screen,
+            noscat_client::AccessGroup::ScreenControl => Self::ScreenControl,
         }
     }
 }
@@ -318,6 +346,8 @@ impl From<AccessGroup> for noscat_client::AccessGroup {
             AccessGroup::Send => Self::Send,
             AccessGroup::Services => Self::Services,
             AccessGroup::Control => Self::Control,
+            AccessGroup::Screen => Self::Screen,
+            AccessGroup::ScreenControl => Self::ScreenControl,
         }
     }
 }
@@ -375,7 +405,7 @@ impl From<ServiceAccess> for noscat_client::ServiceAccess {
     }
 }
 
-/// A member's rule for one group. `Ask` is for Control only.
+/// A member's rule for one group. `Ask` is not for Send and Services.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccessRule {
     Allow,
@@ -409,6 +439,8 @@ pub struct AccessRules {
     pub send: AccessRule,
     pub services: AccessRule,
     pub control: AccessRule,
+    pub screen: AccessRule,
+    pub screen_control: AccessRule,
 }
 
 impl From<noscat_client::AccessRules> for AccessRules {
@@ -417,6 +449,8 @@ impl From<noscat_client::AccessRules> for AccessRules {
             send: r.send.into(),
             services: r.services.into(),
             control: r.control.into(),
+            screen: r.screen.into(),
+            screen_control: r.screen_control.into(),
         }
     }
 }
@@ -636,6 +670,32 @@ pub enum Event {
         code: Option<i32>,
         error: Option<String>,
     },
+    /// Viewer: the member asks its user whether this device may see its
+    /// screen, or with `input` act on it (new in 0.12.0, as those below).
+    ScreenWaiting {
+        peer: String,
+        input: bool,
+    },
+    /// Host: a member sees this device's screen from now on.
+    ScreenOpened {
+        id: u64,
+        peer: String,
+    },
+    /// Host: it took control, or lost it.
+    ScreenInput {
+        id: u64,
+        peer: String,
+        on: bool,
+    },
+    ScreenClosed {
+        id: u64,
+        peer: String,
+        secs: u64,
+    },
+    /// Viewer: control of the member's screen ended.
+    ScreenInputEnded {
+        peer: String,
+    },
 }
 
 /// The FFI form of a client event; `None` for events the apps do not
@@ -739,6 +799,11 @@ fn event(ev: noscat_client::Event) -> Event {
             service,
         },
         E::TerminalWaiting { peer } => Event::TerminalWaiting { peer },
+        E::ScreenWaiting { peer, input } => Event::ScreenWaiting { peer, input },
+        E::ScreenOpened { id, peer } => Event::ScreenOpened { id, peer },
+        E::ScreenInput { id, peer, on } => Event::ScreenInput { id, peer, on },
+        E::ScreenClosed { id, peer, secs } => Event::ScreenClosed { id, peer, secs },
+        E::ScreenInputEnded { peer } => Event::ScreenInputEnded { peer },
         E::TerminalOpened { id, peer } => Event::TerminalOpened { id, peer },
         E::TerminalClosed {
             id,

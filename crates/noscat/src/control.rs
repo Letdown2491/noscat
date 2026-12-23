@@ -450,10 +450,12 @@ pub async fn exec(
                 .await?;
             let rules = |r: noscat_client::AccessRules| {
                 format!(
-                    "send {}, services {}, control {}",
+                    "send {}, services {}, control {}, screen {}, screen-control {}",
                     r.send.name(),
                     r.services.name(),
-                    r.control.name()
+                    r.control.name(),
+                    r.screen.name(),
+                    r.screen_control.name()
                 )
             };
             line(out, format!("everyone: {}", rules(defaults)));
@@ -518,8 +520,8 @@ pub async fn exec(
                 "ask" => AccessRule::Ask,
                 _ => return Err(format!("unknown rule {rule:?}")),
             };
-            if r == AccessRule::Ask && g != AccessGroup::Control {
-                return Err("only control can ask; allow or deny the others".into());
+            if r == AccessRule::Ask && !g.can_ask() {
+                return Err("send and services cannot ask; allow or deny them".into());
             }
             if who.trim().eq_ignore_ascii_case("everyone") {
                 if once {

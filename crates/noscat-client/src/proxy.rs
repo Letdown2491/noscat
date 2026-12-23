@@ -1495,6 +1495,7 @@ mod tests {
             last_seen_secs: None,
             reachable: false,
             reached: false,
+            screen: noscat_core::screen::ScreenOffer::None,
             control: false,
             opens: true,
             services: Vec::new(),

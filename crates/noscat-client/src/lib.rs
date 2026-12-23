@@ -46,6 +46,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use noscat_core::{pairing_uri, parse_pairing_relays, parse_pairing_target};
 mod proxy;
+pub mod screen;
 mod shared;
 mod suggest;
 mod terminal;
@@ -212,6 +213,10 @@ pub struct Member {
     /// offer). Show the terminal action only for these; the member still
     /// decides per request.
     pub control: bool,
+    /// Whether it shares its screen, and takes input (per its latest
+    /// advert; this device: its own offer). As with `control`, the member
+    /// still decides per request.
+    pub screen: screen::ScreenOffer,
     /// Data can flow to it right now: a direct link, or a live connection
     /// (possibly relayed through another member). `online` only says its
     /// advert arrived over the relays; a member can be online and still
@@ -458,6 +463,33 @@ pub enum Event {
         code: Option<i32>,
         error: Option<String>,
     },
+    /// Viewer: [`Client::open_screen`] waits while the member asks its
+    /// user, or with `input` [`screen::ScreenView::open_input`] does.
+    ScreenWaiting {
+        peer: String,
+        input: bool,
+    },
+    /// Host: a member sees this device's screen from now on. Show it, with
+    /// a way to end it ([`Client::end_screen`]), until `ScreenClosed`.
+    ScreenOpened {
+        id: u64,
+        peer: String,
+    },
+    /// Host: the member viewing the screen took control, or lost it.
+    ScreenInput {
+        id: u64,
+        peer: String,
+        on: bool,
+    },
+    ScreenClosed {
+        id: u64,
+        peer: String,
+        secs: u64,
+    },
+    /// Viewer: control of the member's screen ended; viewing may go on.
+    ScreenInputEnded {
+        peer: String,
+    },
 }
 
 /// A terminal open on a member, from [`Client::start_terminal`]. Output
@@ -657,6 +689,8 @@ pub struct AccessRules {
     pub send: AccessRule,
     pub services: AccessRule,
     pub control: AccessRule,
+    pub screen: AccessRule,
+    pub screen_control: AccessRule,
 }
 
 impl AccessRules {
@@ -665,6 +699,8 @@ impl AccessRules {
             send: f(AccessGroup::Send),
             services: f(AccessGroup::Services),
             control: f(AccessGroup::Control),
+            screen: f(AccessGroup::Screen),
+            screen_control: f(AccessGroup::ScreenControl),
         }
     }
 }
@@ -929,6 +965,7 @@ struct Inner {
     /// Terminal sessions members have open here.
     terminals: Mutex<HashMap<u64, TerminalEntry>>,
     next_terminal_id: AtomicU64,
+    sharing: screen::Sharing,
     /// Other streams members have open here, by an id of their own.
     admitted: Mutex<HashMap<u64, Admitted>>,
     next_admitted_id: AtomicU64,
@@ -1163,6 +1200,7 @@ impl Inner {
                 reachable: m.reachable,
                 reached: m.reached,
                 control: m.control,
+                screen: m.screen,
                 connected: !m.this_device
                     && (direct.contains(&m.device) || live.contains(&m.device)),
                 state: m.state,
@@ -1278,10 +1316,10 @@ impl Inner {
             while let Some(stream) = apps::accept_stream(&c).await {
                 let me = me.clone();
                 let peer = peer.clone();
-                let pk = c.peer;
+                let (pk, conn) = (c.peer, c.inner.clone());
                 tokio::spawn(async move {
                     match tokio::time::timeout(STREAM_HEADER_WAIT, stream.header()).await {
-                        Ok(Ok(incoming)) => me.handle(pk, peer, incoming).await,
+                        Ok(Ok(incoming)) => me.handle(pk, peer, incoming, conn).await,
                         Ok(Err(e)) => tracing::debug!(%peer, "bad stream: {e}"),
                         Err(_) => tracing::debug!(%peer, "stream header timed out"),
                     }
@@ -1353,7 +1391,13 @@ impl Inner {
         }
     }
 
-    async fn handle(self: Arc<Self>, pk: PublicKey, peer: String, incoming: Incoming) {
+    async fn handle(
+        self: Arc<Self>,
+        pk: PublicKey,
+        peer: String,
+        incoming: Incoming,
+        conn: quinn::Connection,
+    ) {
         // The opener is the QUIC peer, authenticated by the handshake: it
         // cannot claim to be another member.
         let incoming = match incoming {
@@ -1373,6 +1417,18 @@ impl Inner {
             }
             return;
         }
+        // What cannot work is turned down before the user is asked about it.
+        incoming = match incoming {
+            Incoming::Screen(s) => match self.sharing.refusal(&s.codecs) {
+                Some(why) => return s.refuse(why).await,
+                None => Incoming::Screen(s),
+            },
+            Incoming::ScreenInput(i) if !self.sharing.has_input(&pk, &i.session) => {
+                return i.refuse().await;
+            }
+            other => other,
+        };
+
         let group = incoming.group();
         // A forward is matched to its service first: a saved service's own
         // rule applies on top of the services group.
@@ -1386,6 +1442,8 @@ impl Inner {
         };
         let allowed = match &mut incoming {
             Incoming::Terminal(t) => self.authorize(pk, group, None, t.waiting()).await,
+            Incoming::Screen(t) => self.authorize(pk, group, None, t.waiting()).await,
+            Incoming::ScreenInput(t) => self.authorize(pk, group, None, t.waiting()).await,
             _ => {
                 self.authorize(pk, group, service.as_deref(), std::future::ready(()))
                     .await
@@ -1490,6 +1548,8 @@ impl Inner {
                 }
             }
             Incoming::Terminal(t) => self.host_terminal(pk, peer, t, by_rule).await,
+            Incoming::Screen(t) => self.host_screen(pk, peer, t, by_rule, conn).await,
+            Incoming::ScreenInput(t) => self.host_input(pk, peer, t, by_rule).await,
             Incoming::Forward(fw) => {
                 let (stdio, to, local) = match target {
                     ForwardTarget::Default => {
@@ -1612,7 +1672,7 @@ impl Inner {
                 },
             );
         }
-        self.log_terminal(&format!("{peer} opened session {id}"));
+        self.log_session("terminal.log", &format!("{peer} opened session {id}"));
         self.emit(Event::TerminalOpened {
             id,
             peer: peer.clone(),
@@ -1625,10 +1685,11 @@ impl Inner {
             .and_then(|mut m| m.remove(&id))
             .map_or(0, |e| e.started.elapsed().as_secs());
         match &res {
-            Ok(code) => self.log_terminal(&format!(
-                "{peer} session {id} ended after {secs} s, exit {code}"
-            )),
-            Err(e) => self.log_terminal(&format!("{peer} session {id} failed: {e}")),
+            Ok(code) => self.log_session(
+                "terminal.log",
+                &format!("{peer} session {id} ended after {secs} s, exit {code}"),
+            ),
+            Err(e) => self.log_session("terminal.log", &format!("{peer} session {id} failed: {e}")),
         }
         self.emit(Event::TerminalClosed {
             id,
@@ -1638,13 +1699,13 @@ impl Inner {
         });
     }
 
-    /// Append to `<dir>/terminal.log`: who opened a session, when, and for
-    /// how long.
-    fn log_terminal(&self, what: &str) {
+    /// Append to a log in the state directory: who opened a session, when,
+    /// and for how long.
+    fn log_session(&self, file: &str, what: &str) {
         use std::io::Write as _;
-        tracing::debug!("terminal: {what}");
+        tracing::debug!("{file}: {what}");
         let line = format!("{} {what}\n", utc_now());
-        let path = self.dir.join("terminal.log");
+        let path = self.dir.join(file);
         let mut opts = std::fs::OpenOptions::new();
         opts.create(true).append(true);
         #[cfg(unix)]
@@ -1661,7 +1722,7 @@ impl Inner {
         let Ok(access) = self.access.lock() else {
             return 0;
         };
-        let mut ended = 0;
+        let mut ended = self.sharing.enforce(&access);
         {
             let mut m = self
                 .terminals
@@ -1745,16 +1806,16 @@ impl Inner {
                     tracing::debug!(peer = %noscat_core::npub(pk), "removed from the mesh: its allow rules are dropped");
                 }
                 self.enforce_access();
-                self.refresh_control_offer().await;
+                self.refresh_offers().await;
             }
             Ok(_) => {}
             Err(e) => tracing::warn!("dropping a removed member's rules: {e}"),
         }
     }
 
-    /// Offer control in adverts when some member could get in: a member or
+    /// Offer control and the screen in adverts when some member could get in: a member or
     /// the default allows it, or asks and an app is here to answer.
-    async fn refresh_control_offer(&self) {
+    async fn refresh_offers(&self) {
         let prompts = self.prompts.load(Ordering::Relaxed);
         let opens = |r: AccessRule| r == AccessRule::Allow || (r == AccessRule::Ask && prompts);
         let offered = terminal::SUPPORTED
@@ -1764,7 +1825,11 @@ impl Inner {
                         .iter()
                         .any(|d| a.own_rule(d, AccessGroup::Control).is_some_and(opens))
             });
+        let screen = self.access.lock().map_or(screen::ScreenOffer::None, |a| {
+            self.sharing.offer(&a, prompts)
+        });
         self.device.set_control_offered(offered).await;
+        self.device.set_screen_offered(screen).await;
     }
 
     /// What this device offers, saved services first, then the quick
@@ -2285,6 +2350,7 @@ impl Client {
             prompts: AtomicBool::new(false),
             terminals: Mutex::new(HashMap::new()),
             next_terminal_id: AtomicU64::new(1),
+            sharing: screen::Sharing::default(),
             admitted: Mutex::new(HashMap::new()),
             next_admitted_id: AtomicU64::new(1),
             roster: Mutex::new(None),
@@ -2295,7 +2361,7 @@ impl Client {
             proxy_port: config.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
             shared: Mutex::new(shared::Shared::load(&dir)),
         });
-        inner.rt().block_on(inner.refresh_control_offer());
+        inner.rt().block_on(inner.refresh_offers());
         inner.rt().block_on(inner.announce_services());
         inner.pump();
         let owner = Arc::new(Owner {
@@ -2641,8 +2707,8 @@ impl Client {
     }
 
     /// Set `device`'s rule for `group` (`None` device: the default for
-    /// every member; `None` rule: back to the default). `Ask` is for
-    /// Control only. Saved at once.
+    /// every member; `None` rule: back to the default). `Ask` is not for
+    /// send and services. Saved at once.
     pub fn set_access(
         &self,
         device: Option<&str>,
@@ -2652,7 +2718,7 @@ impl Client {
         let pk = device.map(parse_target).transpose()?;
         locked(&self.inner.access, "access settings")?.set(pk.as_ref(), group, rule)?;
         self.inner.enforce_access();
-        self.inner.rt().block_on(self.inner.refresh_control_offer());
+        self.inner.rt().block_on(self.inner.refresh_offers());
         Ok(())
     }
 
@@ -2661,7 +2727,7 @@ impl Client {
         let pk = parse_target(device)?;
         locked(&self.inner.access, "access settings")?.reset(&pk)?;
         self.inner.enforce_access();
-        self.inner.rt().block_on(self.inner.refresh_control_offer());
+        self.inner.rt().block_on(self.inner.refresh_offers());
         Ok(())
     }
 
@@ -2758,7 +2824,7 @@ impl Client {
         let pk = parse_target(device)?;
         locked(&self.inner.access, "access settings")?.set_blocked(&pk, blocked)?;
         self.inner.enforce_access();
-        self.inner.rt().block_on(self.inner.refresh_control_offer());
+        self.inner.rt().block_on(self.inner.refresh_offers());
         Ok(())
     }
 
@@ -2834,7 +2900,7 @@ impl Client {
     /// default, a headless host), a group set to ask refuses at once.
     pub fn set_access_prompts(&self, on: bool) {
         self.inner.prompts.store(on, Ordering::Relaxed);
-        self.inner.rt().block_on(self.inner.refresh_control_offer());
+        self.inner.rt().block_on(self.inner.refresh_offers());
     }
 
     /// Answer an asked request. Errors if it is no longer waiting.
@@ -3770,6 +3836,7 @@ mod tests {
             reachable: false,
             reached: false,
             control: false,
+            screen: screen::ScreenOffer::None,
             connected: online,
             state: MemberState::Active,
             services: Vec::new(),
