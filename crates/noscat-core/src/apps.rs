@@ -173,10 +173,12 @@ pub async fn sha256_file(path: &Path) -> Result<[u8; 32], AppError> {
 }
 
 /// Send a file. `progress(sent, total)` is called as bytes go out
-/// (`sent` counts the resumed prefix too).
+/// (`sent` counts the resumed prefix too). It goes slower while a screen
+/// session in `sessions` needs the link.
 pub async fn send_file(
     conn: &Connection,
     path: &Path,
+    sessions: &crate::pace::GiveWay,
     mut progress: impl FnMut(u64, u64) + Send,
 ) -> Result<(), AppError> {
     let name = path
@@ -209,21 +211,59 @@ pub async fn send_file(
     f.seek(std::io::SeekFrom::Start(offset)).await?;
     let mut sent = offset;
     progress(sent, size);
+    let _window = Window::new(conn);
+    // Anything else on the connection goes first.
+    let _ = s.set_priority(-1);
+    let mut unmeasured = u64::MAX;
     let mut buf = vec![0u8; CHUNK];
     while sent < size {
+        if unmeasured >= 1 << 20 {
+            Window::fit(conn);
+            unmeasured = 0;
+        }
         let want = usize::try_from((size - sent).min(CHUNK as u64)).unwrap_or(CHUNK);
         let n = f.read(&mut buf[..want]).await?;
         if n == 0 {
             return Err(AppError::Protocol("file shrank while sending"));
         }
-        write(&mut s, &buf[..n]).await?;
+        let mut rest = &buf[..n];
+        while !rest.is_empty() {
+            let (now, later) = rest.split_at(sessions.turn(rest.len()).await);
+            write(&mut s, now).await?;
+            rest = later;
+        }
         sent += n as u64;
+        unmeasured += n as u64;
         progress(sent, size);
     }
     s.finish().map_err(stream_err)?;
     match read_u8(&mut r).await? {
         OK => Ok(()),
         _ => Err(AppError::Mismatch),
+    }
+}
+
+/// While a file is sent, its connection buffers little more than is on the
+/// way. A full buffer would still have to go out, at full speed, after a
+/// screen session starts and asks the file to give way.
+struct Window<'a>(&'a Connection);
+
+impl<'a> Window<'a> {
+    fn new(conn: &'a Connection) -> Self {
+        Self(conn)
+    }
+
+    fn fit(conn: &Connection) {
+        let on_the_way = conn.inner.stats().path.cwnd;
+        let most = (1 << 20) + on_the_way.saturating_mul(2);
+        conn.inner
+            .set_send_window(most.min(crate::streams::SEND_WINDOW));
+    }
+}
+
+impl Drop for Window<'_> {
+    fn drop(&mut self) {
+        self.0.inner.set_send_window(crate::streams::SEND_WINDOW);
     }
 }
 

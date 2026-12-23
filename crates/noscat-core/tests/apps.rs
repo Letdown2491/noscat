@@ -8,6 +8,7 @@ use std::time::Duration;
 use noscat_core::Identity;
 use noscat_core::apps::{self, Incoming, Received, TextKind};
 use noscat_core::dataplane::{Dataplane, DataplaneConfig, Member, Reachability};
+use noscat_core::pace::GiveWay;
 use noscat_core::streams::{Connection, Streams};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -133,7 +134,7 @@ async fn text_file_resume_and_forward() {
         }
     });
     let mut last = (0, 0);
-    apps::send_file(&ca, &path, |s, t| last = (s, t))
+    apps::send_file(&ca, &path, &GiveWay::default(), |s, t| last = (s, t))
         .await
         .unwrap();
     assert_eq!(last, (data.len() as u64, data.len() as u64));
@@ -167,7 +168,7 @@ async fn text_file_resume_and_forward() {
         }
     });
     let mut first = None;
-    apps::send_file(&ca, &path, |s, _| {
+    apps::send_file(&ca, &path, &GiveWay::default(), |s, _| {
         first.get_or_insert(s);
     })
     .await

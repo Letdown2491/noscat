@@ -79,6 +79,7 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
   semantics changed. The app-repo agents rely on it being current.
 
 - `crates/noscat-core`: `dataplane` (FIPS), `streams` (QUIC over FIPS),
+  `pace` (files give way to a screen session),
   `marmot` (the mesh group: `MeshGroup`, Marmot codecs, Nostr transport;
   `marmot/branches.rs`: agreeing again when two parts of a mesh changed it),
   `device` (the runtime tying them to relays, adverts, the mesh's STUN
@@ -144,7 +145,7 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
 - `docs/plan-0.9.0.md`: shipped: less idle traffic, access rules that apply to what is open, members-only relaying, cleanup.
 - `docs/plan-0.10.0.md`: shipped: services opened by name with a rule each, the Access section in the apps, services on other local devices, suggested services, backup hosts.
 - `docs/plan-0.11.0.md`: a relay in every device: meshes without outside relays, DNS or certificates, existing meshes that switch by themselves, pairing by one scan and a code.
-- `docs/plan-0.12.0.md`: seeing and controlling a Linux Wayland desktop from Android (our own Rust implementation, royalty-free codecs); other pairs moved to a later version.
+- `docs/plan-0.12.0.md`: seeing and controlling screens between a Linux Wayland desktop and Android, both ways (our own Rust implementation, royalty-free codecs); other pairs moved to a later version.
 - `docs/plan-0.13.0.md`: Bluetooth on Linux and Android.
 - `docs/plan-0.14.0.md`: an internet proxy through a member you choose.
 - `docs/plan-0.15.0.md`: macOS (desktop app), with the screen and Bluetooth there.

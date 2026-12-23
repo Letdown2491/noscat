@@ -187,6 +187,9 @@ impl AsyncUdpSocket for FipsSocket {
     }
 }
 
+/// The most a connection buffers of what is not acknowledged yet.
+pub(crate) const SEND_WINDOW: u64 = 32 << 20;
+
 fn transport_config() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.initial_mtu(QUIC_MTU)
@@ -194,7 +197,7 @@ fn transport_config() -> Arc<quinn::TransportConfig> {
         .mtu_discovery_config(None);
     t.stream_receive_window((16u32 << 20).into());
     t.receive_window((32u32 << 20).into());
-    t.send_window(32 << 20);
+    t.send_window(SEND_WINDOW);
     // FIPS's own 10 s link heartbeat keeps NAT mappings open, so QUIC's
     // keepalive only has to beat its idle timeout, with room for two lost
     // keepalives.

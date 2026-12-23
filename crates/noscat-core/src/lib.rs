@@ -24,6 +24,7 @@ pub mod embed;
 pub mod fsutil;
 pub mod identity;
 pub mod marmot;
+pub mod pace;
 pub mod relay;
 pub mod screen;
 pub mod services;

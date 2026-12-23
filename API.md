@@ -227,7 +227,7 @@ Sending:
 |---|---|---|
 | `connect(target)` | `MeshStream` | `AsyncRead + AsyncWrite` to the member's default service. |
 | `pipe_stdio(target)` | `()` | Netcat mode, dial side. Blocks. |
-| `send_file(path, target)` | `u64` | Async; returns the transfer id that its `Transfer*` events carry. Resumes a partial the receiver kept. |
+| `send_file(path, target)` | `u64` | Async; returns the transfer id that its `Transfer*` events carry. Resumes a partial the receiver kept. While this device sees a member's screen or shows its own, files it sends (to anyone) slow down to leave room for the video (new in 0.12.0). |
 | `cancel_transfer(target, path)` | `bool` | The receiver keeps its partial for a resume. |
 | `send_chat(target, text)` / `send_clipboard(target, text)` | `()` | Delivery is `ChatDelivered` or `ChatFailed`. Text up to 64 KiB. A send that fails on an existing connection is tried once more on a fresh one. Never resent automatically after `ChatFailed` (the member may have it already); apps offer a manual retry. |
 | `forward(target, local)` | `u64` | Listen on `local`; each TCP connection goes to the member's default service. |

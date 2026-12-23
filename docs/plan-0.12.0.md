@@ -28,7 +28,7 @@ Decided 2026-11-25:
   opens a small viewer noscat serves on localhost.
 - **Sound later** (decided 2026-12-02): the device's audio alongside its screen is wanted, but not in 0.12.0. Keep room for it in the protocol (another stream beside video and input) so it can come in a later release without a new session format.
 - **remote-phone as a reference** (decided 2026-12-02): [remote-phone](https://github.com/dpk404/remote-phone) (MIT) shares an Android screen without ADB using the same pieces as our Android column, and its browser viewer decodes with WebCodecs. It is not a basis for the feature (Android only, Python viewer, LAN-only WebSocket), but phase 3 and the CLI's browser viewer borrow from it where it helps, with attribution.
-- **Order** (decided 2026-12-23): sharing a Linux Wayland desktop and viewing it on Android comes first, as the most useful pair. Then sharing Android and the desktop viewer, then X11, headless and the browser viewer. Later the same day everything after that first pair moved out of 0.12.0 (see the end).
+- **Order** (decided 2026-12-23): sharing a Linux Wayland desktop and viewing it on Android comes first, as the most useful pair. Then sharing Android and the desktop viewer, then X11, headless and the browser viewer. Later the same day X11, headless and the browser viewer moved out of 0.12.0 (see the end).
 - **VP8 first** (decided 2026-12-23): the first version encodes VP8 in software with libvpx, and Android decodes it with MediaCodec. Hardware H.264 stays undecided and is not needed to start.
 
 ## Components
@@ -98,13 +98,20 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
 ## Phase 2: share a Wayland desktop, view it on Android
 
 - [x] Protocol (`docs/nip-noscat.md`), after the spike: a screen service: session setup (codec negotiation, size, view only or control), video frames sent the way the spike chose, input events on their own stream, clipboard later. Advertised in the member's advert so apps know who offers a screen.
-- [ ] File transfers yield to a screen session between the same two devices, in both directions (see the spike). Transfers with other members share the same link, so decide whether they yield too.
+- [x] File transfers yield to a screen session, in both directions: every file a device sends while it is in one, to whichever member (`pace.rs`). Measured 2026-12-23 with the real `send_file` on a 30 Mbit/s link with 20 ms each way: video keeps 30 fps with 44 ms (p95) beside a file that gets 14 Mbit/s, and input 37 ms (p95) beside one that gets 21. At 15 Mbit/s the video keeps 30 fps at 87 ms and the file gets 3. A file already going at full speed when the session starts costs one stall of about 0.3 s. What a third device sends to either end does not yield.
 - [ ] The sender skips frames when the viewer falls behind, and lowers the bitrate on slow links.
 - [x] Permissions: viewing and controlling, each its own rule in the Access section, with the ask on first use.
 - [ ] Host in the desktop app: portal capture (done), libvpx (done), input through the RemoteDesktop portal where it offers devices (GNOME, KDE; not done, so they are view only) and the virtual pointer and keyboard protocols elsewhere (done; checked in headless Sway). Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
 - [x] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom. Watched a niri desktop from a Pixel 9a on 2026-12-23.
 - [x] Android viewer, control: tap and drag as mouse, two fingers to scroll, long press as right click, on-screen keyboard with a key bar (Esc, Ctrl, Alt, Super). niri ignores its own shortcuts from a virtual keyboard, so the host sends special keys through `/dev/uinput` where it may.
 - [ ] Measure latency and bandwidth over a direct link and through the reachable member, and how much of that member's data an hour of use takes. Decide whether a relayed session needs a limit or a warning.
+
+## Phase 3: share Android, view on the desktop
+
+- [x] Viewer spike in the desktop app: decode in Rust and draw frames in GPUI at 60 fps on Linux. GPUI's video surfaces are macOS only, so each frame is uploaded as an image. If that cannot keep up, fall back to a native child window for the video. This viewer also gives desktop to desktop.
+- [ ] Before starting the Android host, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
+- [ ] Host: MediaProjection capture, MediaCodec encode, input through an accessibility service (the user enables it once); a notification to approve each session.
+- [x] Desktop viewer window (Linux; `views/screen.rs`, `screen/decode.rs`): mouse and keyboard to the member, the same asks and limits as on Android. Checked 2026-12-23 in headless Sway against a made-up member that sent a test video at 30 fps: clicks, drags, scrolling, typing, shortcuts, giving control back, closing. Not yet against a real desktop or phone. It serves desktop to desktop too. Drawing checked 2026-12-23 on a Radeon 660M in headless Sway: GPUI takes a new 1920x1200 picture 60 times a second as a `RenderImage` (about 2 ms of painting each, 42% of one core with the test's own picture making), as long as the old picture is dropped each time and the window sets `inactive_frame_interval: None` (30 a second without focus otherwise).
 
 ## Carried over from the 0.10.0 audit
 
@@ -123,13 +130,7 @@ Left from the audit before 0.10.0 (the rest of its later items shipped in 0.10.0
 
 ## Moved out of 0.12.0
 
-Decided 2026-12-23: 0.12.0 is a Linux Wayland desktop seen and controlled from Android. What follows comes in a later version, not chosen yet, and so does control on GNOME and KDE, which needs the RemoteDesktop portal and a computer to test on.
-
-### Share Android, view on the desktop
-
-- [ ] Viewer spike in the desktop app: decode in Rust and draw frames in GPUI at 60 fps on Linux. GPUI's video surfaces are macOS only, so each frame is uploaded as an image. If that cannot keep up, fall back to a native child window for the video. This viewer also gives desktop to desktop.
-- [ ] Before starting the Android host, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
-- [ ] Host: MediaProjection capture, MediaCodec encode, input through an accessibility service (the user enables it once); a notification to approve each session.
+Decided 2026-12-23: 0.12.0 is screens between a Linux Wayland desktop and Android, both ways (phone to desktop was moved out and put back the same day). What follows comes in a later version, not chosen yet, and so does control on GNOME and KDE, which needs the RemoteDesktop portal and a computer to test on.
 
 ### X11, headless and the browser viewer
 

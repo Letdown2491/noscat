@@ -391,3 +391,45 @@ fn rules_and_hanging_up_end_a_screen_session() {
     assert_eq!(p.offered(), ScreenOffer::None);
     assert!(p.refused().contains("does not offer"));
 }
+
+#[test]
+fn files_give_way_to_a_screen_session() {
+    watchdog("files_give_way_to_a_screen_session");
+    let p = pair();
+    p.rule(AccessGroup::Screen, AccessRule::Allow);
+    for (c, d) in [&p.viewer, &p.host].into_iter().zip(&p.dirs) {
+        c.up(d.join("inbox"), None).unwrap();
+    }
+    let sent = std::cell::Cell::new(0u8);
+    let send = |from: &Client, events: &Receiver<Event>, to: &Client| {
+        sent.set(sent.get() + 1);
+        let path = p.dirs[0].join(format!("file-{}", sent.get()));
+        std::fs::write(&path, vec![sent.get(); 1_000_000]).unwrap();
+        let began = Instant::now();
+        let id = from.send_file(path, to.npub());
+        wait(events, "the file", |e| match e {
+            Event::TransferDone { id: i, .. } if *i == id => Some(()),
+            Event::TransferFailed { id: i, error, .. } if *i == id => panic!("{error}"),
+            _ => None,
+        });
+        began.elapsed()
+    };
+
+    // Whoever sends: it starts at 4 Mbit/s and gains 8 each second.
+    let (view, stream) = p.started();
+    let paced = [
+        send(&p.viewer, &p.viewer_events, &p.host),
+        send(&p.host, &p.host_events, &p.viewer),
+    ];
+    for t in paced {
+        assert!(t > Duration::from_millis(500), "it took only {t:?}");
+    }
+    drop((view, stream));
+    let end = Instant::now() + T;
+    while p.host.screen_session().is_some() {
+        assert!(Instant::now() < end, "the session went on");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let free = send(&p.host, &p.host_events, &p.viewer);
+    assert!(free < paced[1], "{free:?} after the session");
+}

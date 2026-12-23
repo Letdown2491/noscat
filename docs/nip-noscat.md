@@ -672,7 +672,7 @@ then events from the opener: [u8 type][u8 len][payload]
 
 ### Transfers during a Screen session
 
-A file sent at full speed fills the link and delays the video by a second or more. While a Screen session runs between two devices, each SHOULD slow the files it sends the other when the round trip on the session's connection rises above the lowest seen.
+A file sent at full speed fills the link and delays the video by a second or more. While a Screen session runs between two devices, each SHOULD slow the files it sends the other when the round trip on the session's connection rises above the lowest seen. Files to other members share the same link, so they SHOULD slow down too.
 
 ## Pairing QR codes
 

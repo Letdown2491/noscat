@@ -383,6 +383,7 @@ impl Inner {
             tx: events_tx,
             state: Mutex::default(),
         });
+        let _files_wait = self.give_way.session(conn.clone());
         let flow = Arc::new(Flow {
             conn,
             waiting: Mutex::default(),
@@ -786,6 +787,7 @@ impl Client {
             // Few: a slow decoder holds up the stream, not this device's
             // memory.
             let (frames, rx) = mpsc::channel(4);
+            let files_wait = inner.give_way.session(c.inner.clone());
             inner.rt().spawn(async move {
                 let writer = async {
                     while let Some(f) = out.recv().await {
@@ -807,6 +809,7 @@ impl Client {
                     () = reader => {}
                 }
                 let _ = send.finish();
+                drop(files_wait);
             });
             Ok(ScreenView {
                 inner: Arc::downgrade(&inner),

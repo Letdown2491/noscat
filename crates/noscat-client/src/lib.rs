@@ -966,6 +966,8 @@ struct Inner {
     terminals: Mutex<HashMap<u64, TerminalEntry>>,
     next_terminal_id: AtomicU64,
     sharing: screen::Sharing,
+    /// Files this device sends slow down for its screen sessions.
+    give_way: noscat_core::pace::GiveWay,
     /// Other streams members have open here, by an id of their own.
     admitted: Mutex<HashMap<u64, Admitted>>,
     next_admitted_id: AtomicU64,
@@ -2351,6 +2353,7 @@ impl Client {
             terminals: Mutex::new(HashMap::new()),
             next_terminal_id: AtomicU64::new(1),
             sharing: screen::Sharing::default(),
+            give_way: noscat_core::pace::GiveWay::default(),
             admitted: Mutex::new(HashMap::new()),
             next_admitted_id: AtomicU64::new(1),
             roster: Mutex::new(None),
@@ -3579,7 +3582,7 @@ impl Client {
                     });
                     let c = inner.conn(pk).await?;
                     let mut last_pct = u64::MAX;
-                    apps::send_file(&c, &path, |sent, total| {
+                    apps::send_file(&c, &path, &inner.give_way, |sent, total| {
                         let pct = (sent * 100).checked_div(total).unwrap_or(100);
                         if pct != last_pct {
                             last_pct = pct;
