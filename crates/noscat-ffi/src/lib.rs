@@ -12,7 +12,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 uniffi::setup_scaffolding!();
@@ -1786,6 +1786,83 @@ impl ScreenView {
     /// End the session. (Not `close`: that releases the Kotlin object.)
     pub fn end(&self) {
         self.view.close();
+    }
+
+    /// Ask to act on the screen. Blocks until the member answers (a
+    /// `ScreenWaiting` event with `input` fires while it asks its user);
+    /// viewing goes on meanwhile, and after a refusal.
+    pub fn open_input(&self) -> Result<Arc<ScreenInput>, NoscatError> {
+        let input = self.view.open_input().map_err(NoscatError::fail)?;
+        Ok(Arc::new(ScreenInput {
+            input: Mutex::new(Some(input)),
+        }))
+    }
+}
+
+/// A mouse button (new in 0.12.0).
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum ScreenButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+
+/// Control of the screen a `ScreenView` shows (new in 0.12.0). Its methods
+/// do not wait for the network; `false` once control has ended.
+#[derive(uniffi::Object)]
+pub struct ScreenInput {
+    input: Mutex<Option<noscat_client::screen::ScreenInput>>,
+}
+
+impl ScreenInput {
+    fn send(&self, ev: noscat_client::screen::InputEvent) -> bool {
+        self.input
+            .lock()
+            .is_ok_and(|i| i.as_ref().is_some_and(|i| i.send(ev)))
+    }
+}
+
+#[uniffi::export]
+impl ScreenInput {
+    /// To a place on the picture: 0 to 65535 across and down.
+    pub fn move_to(&self, x: u16, y: u16) -> bool {
+        self.send(noscat_client::screen::InputEvent::MoveTo { x, y })
+    }
+
+    pub fn button(&self, button: ScreenButton, down: bool) -> bool {
+        use noscat_client::screen::Button;
+        let button = match button {
+            ScreenButton::Left => Button::Left,
+            ScreenButton::Right => Button::Right,
+            ScreenButton::Middle => Button::Middle,
+            ScreenButton::Back => Button::Back,
+            ScreenButton::Forward => Button::Forward,
+        };
+        self.send(noscat_client::screen::InputEvent::Button { button, down })
+    }
+
+    /// In 1/120 of a wheel step, positive to the right and down.
+    pub fn scroll(&self, dx: i16, dy: i16) -> bool {
+        self.send(noscat_client::screen::InputEvent::Scroll { dx, dy })
+    }
+
+    /// A physical key: a USB HID usage of the keyboard page.
+    pub fn key(&self, usage: u16, down: bool) -> bool {
+        self.send(noscat_client::screen::InputEvent::Key { usage, down })
+    }
+
+    /// Text to type, with the modifier keys that are down.
+    pub fn text(&self, text: String) -> bool {
+        self.send(noscat_client::screen::InputEvent::Text(text))
+    }
+
+    /// Give control back; viewing goes on.
+    pub fn end(&self) {
+        if let Ok(mut i) = self.input.lock() {
+            i.take();
+        }
     }
 }
 

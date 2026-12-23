@@ -666,7 +666,7 @@ then events from the opener: [u8 type][u8 len][payload]
 
 - **Positions** in `move to` run from 0 to 65535 across the picture, left to right and top to bottom, whatever its size. `move by` is in pixels of the screen being viewed.
 - **Buttons:** 0 = left, 1 = right, 2 = middle, 3 = back, 4 = forward. `down` is 1 when pressed and 0 when released. Scrolling is in 1/120 of a wheel step, positive to the right and down.
-- **Keys** are physical keys, as USB HID usages of the keyboard page (`0x04` is the A key of a US layout). The layout of the device being viewed decides what they type. `text` is for on-screen keyboards, and is typed as it is whatever the layout. An accepter ignores the characters it cannot type.
+- **Keys** are physical keys, as USB HID usages of the keyboard page (`0x04` is the A key of a US layout). The layout of the device being viewed decides what they type. `text` is for on-screen keyboards, and is typed as it is whatever the layout, together with the modifier keys held at the time: Ctrl held and then the text `c` is Ctrl+C. An accepter ignores the characters it cannot type.
 - **Held keys.** The accepter MUST release every key and button the viewer holds when either stream ends. While it holds any, the viewer sends an event at least every second (`still here` when it has no other), and the accepter releases them after 3 seconds without one. A connection that goes silent takes over a minute to time out, far too long for a key to stay down.
 - Receivers skip event types they do not know. A session has at most one input stream; a new one replaces the last. Either side finishing it ends control, and viewing goes on.
 

@@ -28,7 +28,7 @@ Decided 2026-11-25:
   opens a small viewer noscat serves on localhost.
 - **Sound later** (decided 2026-12-02): the device's audio alongside its screen is wanted, but not in 0.12.0. Keep room for it in the protocol (another stream beside video and input) so it can come in a later release without a new session format.
 - **remote-phone as a reference** (decided 2026-12-02): [remote-phone](https://github.com/dpk404/remote-phone) (MIT) shares an Android screen without ADB using the same pieces as our Android column, and its browser viewer decodes with WebCodecs. It is not a basis for the feature (Android only, Python viewer, LAN-only WebSocket), but phase 3 and the CLI's browser viewer borrow from it where it helps, with attribution.
-- **Order** (decided 2026-12-23): sharing a Linux Wayland desktop and viewing it on Android comes first, as the most useful pair. Then sharing Android and the desktop viewer, then X11, headless and the browser viewer.
+- **Order** (decided 2026-12-23): sharing a Linux Wayland desktop and viewing it on Android comes first, as the most useful pair. Then sharing Android and the desktop viewer, then X11, headless and the browser viewer. Later the same day everything after that first pair moved out of 0.12.0 (see the end).
 - **VP8 first** (decided 2026-12-23): the first version encodes VP8 in software with libvpx, and Android decodes it with MediaCodec. Hardware H.264 stays undecided and is not needed to start.
 
 ## Components
@@ -97,26 +97,14 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
 
 ## Phase 2: share a Wayland desktop, view it on Android
 
-- [ ] Protocol (`docs/nip-noscat.md`), after the spike: a screen service: session setup (codec negotiation, size, view only or control), video frames sent the way the spike chose, input events on their own stream, clipboard later. Advertised in the member's advert so apps know who offers a screen.
+- [x] Protocol (`docs/nip-noscat.md`), after the spike: a screen service: session setup (codec negotiation, size, view only or control), video frames sent the way the spike chose, input events on their own stream, clipboard later. Advertised in the member's advert so apps know who offers a screen.
 - [ ] File transfers yield to a screen session between the same two devices, in both directions (see the spike). Transfers with other members share the same link, so decide whether they yield too.
 - [ ] The sender skips frames when the viewer falls behind, and lowers the bitrate on slow links.
-- [ ] Permissions: viewing and controlling, each its own rule in the Access section, with the ask on first use.
-- [ ] Host in the desktop app: portal capture, libvpx, input through the RemoteDesktop portal where it offers devices (GNOME, KDE) and the virtual pointer and keyboard protocols elsewhere. Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
+- [x] Permissions: viewing and controlling, each its own rule in the Access section, with the ask on first use.
+- [ ] Host in the desktop app: portal capture (done), libvpx (done), input through the RemoteDesktop portal where it offers devices (GNOME, KDE; not done, so they are view only) and the virtual pointer and keyboard protocols elsewhere (done; checked in headless Sway). Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
 - [x] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom. Watched a niri desktop from a Pixel 9a on 2026-12-23.
-- [ ] Android viewer, control: tap and drag as mouse, long press as right click, on-screen keyboard with a key bar (Esc, Ctrl, Alt).
+- [x] Android viewer, control: tap and drag as mouse, two fingers to scroll, long press as right click, on-screen keyboard with a key bar (Esc, Ctrl, Alt, Super). niri ignores its own shortcuts from a virtual keyboard, so the host sends special keys through `/dev/uinput` where it may.
 - [ ] Measure latency and bandwidth over a direct link and through the reachable member, and how much of that member's data an hour of use takes. Decide whether a relayed session needs a limit or a warning.
-
-## Phase 3: share Android, view on the desktop
-
-- [ ] Viewer spike in the desktop app: decode in Rust and draw frames in GPUI at 60 fps on Linux. GPUI's video surfaces are macOS only, so each frame is uploaded as an image. If that cannot keep up, fall back to a native child window for the video. This viewer also gives desktop to desktop.
-- [ ] Before starting the Android host, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
-- [ ] Host: MediaProjection capture, MediaCodec encode, input through an accessibility service (the user enables it once); a notification to approve each session.
-
-## Phase 3b: X11, headless and the browser viewer
-
-- [ ] Host: X11 capture with damage tracking, libvpx, XTest input. Works on Xvfb, so a VPS can serve a virtual desktop.
-- [ ] Browser viewer for the CLI (WebCodecs), served on localhost.
-- [ ] Hardware encoding (VA-API): list what the test machines can encode, then decide on hardware H.264.
 
 ## Carried over from the 0.10.0 audit
 
@@ -125,15 +113,26 @@ Left from the audit before 0.10.0 (the rest of its later items shipped in 0.10.0
 - [ ] Privacy: stop advertising services set to nobody, and advertise a chosen-devices service only to the devices chosen (today every member sees its name). Adverts go to the whole group, so this needs per-member delivery or a new advert design, a change to `docs/nip-noscat.md`, and an answer for 0.10 devices.
 - [ ] Shared names: consider `Clear-Site-Data` when a name moves to another host (service workers are already refused).
 - [ ] Android toolchain: AGP, Kotlin and the target SDK are behind; bump them in noscat-android early in the cycle.
-- [ ] Relay: bump the indirect Go modules (pion/dtls among them) in noscat-relay, with its next release.
 - [ ] Upstream-blocked, watch only: the unsound heapless and lru under nostr and FIPS, the unmaintained crates under nostr-sdk 0.44, openmls and GPUI.
 
 ## Phase 4: release
 
-- [ ] Settings in both apps' Access section and the CLI (off, view only, view and
-      control; ask each time or unattended); a visible indicator on a
-      device while someone is viewing it, and a way to end the session.
-- [ ] A "send key" menu for shortcuts the viewer's own desktop takes
-      (Super, Alt+Tab).
-- [ ] Docs in all three repos, `noscat-screen` packaging, CI, and the
+- [x] Settings in the desktop app's Access section and the CLI, a visible indicator while someone is viewing or controlling, and a way to end either.
+- [ ] Docs in all three repos, packaging, CI, and the
       lockstep release per `docs/releasing.md`.
+
+## Moved out of 0.12.0
+
+Decided 2026-12-23: 0.12.0 is a Linux Wayland desktop seen and controlled from Android. What follows comes in a later version, not chosen yet, and so does control on GNOME and KDE, which needs the RemoteDesktop portal and a computer to test on.
+
+### Share Android, view on the desktop
+
+- [ ] Viewer spike in the desktop app: decode in Rust and draw frames in GPUI at 60 fps on Linux. GPUI's video surfaces are macOS only, so each frame is uploaded as an image. If that cannot keep up, fall back to a native child window for the video. This viewer also gives desktop to desktop.
+- [ ] Before starting the Android host, read remote-phone's Android code and `PROTOCOL.md`: tap and gesture injection, keyboard input on Android 13+ and the input method fallback on 12 and older, secure screens, and which MediaCodec settings it uses (we want VP8 or VP9, not its H.264).
+- [ ] Host: MediaProjection capture, MediaCodec encode, input through an accessibility service (the user enables it once); a notification to approve each session.
+
+### X11, headless and the browser viewer
+
+- [ ] Host: X11 capture with damage tracking, libvpx, XTest input. Works on Xvfb, so a VPS can serve a virtual desktop.
+- [ ] Browser viewer for the CLI (WebCodecs), served on localhost.
+- [ ] Hardware encoding (VA-API): list what the test machines can encode, then decide on hardware H.264.
