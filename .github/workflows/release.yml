@@ -1,7 +1,8 @@
 # Release: tag v* builds every package and attaches it to the GitHub
 # release. One leg per architecture, each on a native runner (no cross
 # toolchains: musl.cc is unreachable from runners, and native musl-gcc
-# comes from the distro's musl-tools package).
+# comes from the distro's musl-tools package), except macOS, where one
+# Intel runner builds both.
 #
 # - Linux (x86_64 + aarch64): static musl binaries -> deb/rpm/apk/archlinux
 #   via nfpm (one config, packaging/nfpm.yaml), plus tarballs for the
@@ -94,17 +95,14 @@ jobs:
           path: dist/*
           retention-days: 1
 
+  # Both architectures on one Intel runner: Apple's toolchain builds for
+  # either, and GitHub's Apple silicon runners can take hours to come free.
+  # The aarch64 binary cannot run there, so its architecture and signature
+  # are checked instead (CI runs the tests on Apple silicon), and the
+  # completions come from the x86_64 one: they are the same.
   macos:
-    name: macos ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-latest # arm64 (macos-26)
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+    name: macos
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -112,26 +110,34 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked -p noscat --target x86_64-apple-darwin --target aarch64-apple-darwin
 
-      - name: Stage and smoke-check
+      - name: Stage and check
         run: |
           mkdir -p staging/completions dist
-          cp target/${{ matrix.target }}/release/noscat staging/noscat
           cp packaging/noscat.1 staging/
-          ./staging/noscat --version
-          ./staging/noscat completions bash > staging/completions/noscat.bash
-          ./staging/noscat completions zsh  > staging/completions/noscat.zsh
-          ./staging/noscat completions fish > staging/completions/noscat.fish
-          tar -czf dist/noscat-$GITHUB_REF_NAME-${{ matrix.target }}.tar.gz \
-              -C staging noscat noscat.1 completions
+          x86=target/x86_64-apple-darwin/release/noscat
+          "$x86" --version
+          "$x86" completions bash > staging/completions/noscat.bash
+          "$x86" completions zsh  > staging/completions/noscat.zsh
+          "$x86" completions fish > staging/completions/noscat.fish
+          test "$(lipo -archs "$x86")" = x86_64
+          test "$(lipo -archs target/aarch64-apple-darwin/release/noscat)" = arm64
+          # Apple silicon refuses to start a program without a valid
+          # signature; the linker adds one.
+          codesign --verify --verbose target/aarch64-apple-darwin/release/noscat
+          for target in x86_64-apple-darwin aarch64-apple-darwin; do
+            cp "target/$target/release/noscat" staging/noscat
+            tar -czf "dist/noscat-$GITHUB_REF_NAME-$target.tar.gz" \
+                -C staging noscat noscat.1 completions
+          done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: macos-${{ matrix.target }}
+          name: macos
           path: dist/*
           retention-days: 1
 
