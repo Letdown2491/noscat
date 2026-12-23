@@ -1211,7 +1211,7 @@ impl Device {
     /// it named none, this device's. Otherwise just its own.
     async fn all_relays(&self) -> Vec<String> {
         let own = vec![crate::embed::url_of(&self.device())];
-        let (members, group, private) = {
+        let (members, group, private, built_in) = {
             let g = self.inner.group.lock().await;
             if !g.in_mesh() {
                 drop(g);
@@ -1246,9 +1246,16 @@ impl Device {
                 .map(|m| m.device)
                 .filter(|d| !held.contains(d))
                 .collect();
-            (members, g.relays().unwrap_or_default(), g.is_private())
+            // The group's own word, not `self.built_in()`: that one follows a
+            // moment after a mesh is created or joined, and the public relays
+            // would be added in between.
+            (
+                members,
+                g.relays().unwrap_or_default(),
+                g.is_private(),
+                g.built_in(),
+            )
         };
-        let built_in = self.built_in();
         let hosts: Vec<String> = {
             let s = self.inner.sync.lock().unwrap_or_else(|p| p.into_inner());
             members
