@@ -29,22 +29,30 @@
   var win = document.getElementById("tab-win");
   if (win && /Windows/.test(navigator.userAgent || "")) select(win);
 
-  /* the guide's choice: only the picked card's steps show, and none before
-     one is picked. A link to a section opens what it is in, before the
-     browser scrolls on a click, and with our own scroll on load and on back
-     or forward. */
-  function choose(panel) {
-    each(".choice-panel", function (p) { p.hidden = p !== panel; });
-    each(".choice [data-for]", function (c) { c.classList.toggle("on", !!panel && panel.id === "p-" + c.getAttribute("data-for")); });
+  /* the guide: one switch, Desktop, Android or Command line, for the whole page.
+     The desktop app is for Linux, so Mac and Windows start on the command line.
+     The choice is remembered. */
+  root.classList.add("js");
+  function mode(m) {
+    each("[data-mode]", function (e) { e.hidden = e.getAttribute("data-mode").split(" ").indexOf(m) < 0; });
+    each("[data-set]", function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-set") === m ? "true" : "false"); });
   }
-  choose(null);
+  each(".switch", function (s) {
+    s.hidden = false;
+    var m = load("nc-mode");
+    mode(/^(app|android|cli)$/.test(m) ? m : /Android/.test(navigator.userAgent || "") ? "android" : /Windows|Macintosh|FreeBSD/.test(navigator.userAgent || "") ? "cli" : "app");
+  });
+  each("[data-set]", function (b) {
+    b.addEventListener("click", function () { mode(b.getAttribute("data-set")); save("nc-mode", b.getAttribute("data-set")); });
+  });
+
+  /* a link to a question opens it, before the browser scrolls on a click,
+     and with our own scroll on load and on back or forward */
   function reveal(hash) {
     var el = hash.length > 1 && document.getElementById(hash.slice(1));
-    if (!el) return null;
-    var panel = el.closest(".choice-panel"), q = el.closest("details");
-    if (panel) choose(panel);
+    var q = el && el.closest("details");
     if (q) q.open = true;
-    return panel || q ? el : null;
+    return el || null;
   }
   function follow() { var el = reveal(location.hash); if (el) el.scrollIntoView(); }
   each('a[href^="#"]', function (a) {

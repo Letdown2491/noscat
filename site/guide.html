@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Guide, Noscat</title>
+<meta name="description" content="How to set up Noscat: add your phone and computers, send files, chat, open services and terminals, and stay connected away from home.">
+<link rel="stylesheet" href="site.css">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="canonical" href="https://nos.cat/guide.html">
+<meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Noscat">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://nos.cat/guide.html">
+<meta property="og:title" content="Guide, Noscat">
+<meta property="og:description" content="How to set up Noscat: add your phone and computers, send files, chat, open services and terminals, and stay connected away from home.">
+<meta property="og:image" content="https://nos.cat/og.png">
+<meta property="og:image:secure_url" content="https://nos.cat/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Noscat logo, a cat's face inside a ring of connected devices, beside the words: Noscat. Your devices in one private mesh. End-to-end encrypted, no accounts, no root.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Guide, Noscat">
+<meta name="twitter:description" content="How to set up Noscat: add your phone and computers, send files, chat, open services and terminals, and stay connected away from home.">
+<meta name="twitter:image" content="https://nos.cat/og.png">
+<meta name="twitter:image:alt" content="The Noscat logo, a cat's face inside a ring of connected devices, beside the words: Noscat. Your devices in one private mesh. End-to-end encrypted, no accounts, no root.">
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Noscat home"><img src="logo.svg" alt="" width="34" height="34">Noscat</a>
+    <div class="navlinks">
+      <a href="./#how">How it works</a>
+      <a href="./#install">Install</a>
+      <a href="./#apps">Apps</a>
+      <a href="guide.html" aria-current="page">Guide</a>
+      <a href="https://github.com/Letdown2491/noscat">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="guide-hero solo">
+  <div class="wrap">
+    <div class="hero-copy">
+      <h1>Set up your devices</h1>
+      <p class="lede">Four steps, from your first computer to a phone that reaches home from anywhere.</p>
+    </div>
+    <div class="switch" role="group" aria-label="Show the steps for" hidden>
+      <button type="button" data-set="app" aria-pressed="true"><strong>Desktop</strong><span>Linux</span></button>
+      <button type="button" data-set="android" aria-pressed="false"><strong>Android</strong><span>Phone</span></button>
+      <button type="button" data-set="cli" aria-pressed="false"><strong>Command line</strong><span>Linux, macOS, Windows, FreeBSD</span></button>
+    </div>
+  </div>
+</header>
+
+<main class="band raised"><div class="wrap gsteps">
+<section class="gstep" id="create">
+<div class="gtext">
+<div class="step-head"><span class="step-num">1</span><h2>Create your mesh</h2></div>
+<p>A mesh is your own private group of devices. It starts with one computer.</p><div class="mode" data-mode="app"><p class="mode-label">Desktop</p><p>Install the <a href="https://github.com/Letdown2491/noscat-desktop/releases">desktop app</a> and open it. Press <strong>Create a mesh</strong> and give it a name, such as Home.</p></div><div class="mode" data-mode="cli"><p class="mode-label">Command line</p><p><a href="./#install">Install Noscat</a>, then start it and name your mesh:</p><div class="snippet"><pre>noscat service install
+noscat mesh create Home</pre><button type="button">copy</button></div><p class="muted">On Windows and FreeBSD, keep <code>noscat up</code> open in a terminal instead of the first line.</p></div><div class="mode" data-mode="android"><p class="mode-label">Android</p><p>A phone can't start a mesh yet, so begin on a computer. On Linux, install the <a href="https://github.com/Letdown2491/noscat-desktop/releases">desktop app</a> and press <strong>Create a mesh</strong>. On a Mac, Windows or a server, pick <strong>Command line</strong> above for this step.</p><p>You already have a mesh? Go straight to <a href="#add">step 2</a>.</p></div><p>There is no account to make and no server to rent.</p>
+</div>
+<div class="scene card"><svg viewBox="75 0 440 260" role="img" aria-label="A house with one computer in it. The mesh is called Home."><path fill="none" stroke="var(--muted)" stroke-width="2" stroke-linejoin="round" d="M160 92 L295 14 L430 92 V248 H160 Z"/><text x="295" y="62" text-anchor="middle" class="sub">Home</text><circle cx="214" cy="160" r="14" fill="var(--accent)"/><text x="214" y="189" text-anchor="middle">computer</text></svg></div>
+
+</section>
+<section class="gstep" id="add">
+<div class="gtext">
+<div class="step-head"><span class="step-num">2</span><h2>Add your devices</h2></div>
+<ol class="do"><li>On the computer, <span class="mode" data-mode="app">press <strong>Invite a device</strong>.</span> <span class="mode" data-mode="android">press <strong>Invite a device</strong>, or run <code>noscat mesh qr</code>.</span> <span class="mode" data-mode="cli">run <code>noscat mesh qr</code>.</span> It shows a pairing code.</li><li><span class="mode" data-mode="app"><strong>On a phone,</strong> install the <a href="https://github.com/Letdown2491/noscat-android/releases">Android app</a> and scan the code. <strong>On another computer,</strong> press <strong>Join a mesh</strong> in the app and paste it.</span> <span class="mode" data-mode="android">On your phone, install the <a href="https://github.com/Letdown2491/noscat-android/releases">Android app</a>, tap <strong>Scan pairing code</strong> and point the camera at it.</span> <span class="mode" data-mode="cli"><strong>On a phone,</strong> install the <a href="https://github.com/Letdown2491/noscat-android/releases">Android app</a> and scan the code. <strong>On another computer,</strong> run <code>noscat mesh join</code> with the code in single quotes.</span> </li><li>Both screens now show a short code. If it is the same, <span class="mode" data-mode="app">press <strong>Approve</strong> on the computer.</span> <span class="mode" data-mode="android">press <strong>Approve</strong> on the computer, or run <code>noscat mesh requests</code> there and answer y.</span> <span class="mode" data-mode="cli">run <code>noscat mesh requests</code> on the computer and answer y.</span> </li></ol><div class="mode" data-mode="app cli"><p>Do the same for each device. From now on, any of them can add the next.</p></div><div class="mode" data-mode="android"><p>Your phone can add the next one: tap the logo at the top right, then <strong>Invite a device</strong>.</p></div>
+</div>
+<div class="scene card"><svg viewBox="75 0 440 260" role="img" aria-label="The same house, now with a laptop, a NAS and a phone connected to the computer."><path fill="none" stroke="var(--muted)" stroke-width="2" stroke-linejoin="round" d="M160 92 L295 14 L430 92 V248 H160 Z"/><text x="295" y="62" text-anchor="middle" class="sub">Home</text><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L295 102"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L385 160"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L295 195"/><circle cx="214" cy="160" r="14" fill="var(--accent)"/><text x="214" y="189" text-anchor="middle">computer</text><circle cx="295" cy="102" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="312" y="98" class="sub">laptop</text><circle cx="385" cy="160" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="385" y="189" text-anchor="middle" class=sub>NAS</text><circle cx="295" cy="195" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="295" y="224" text-anchor="middle" class=sub>phone</text></svg></div>
+<div class="wide"><figure class="pair">
+  <div class="mock phone"><span class="cap">New phone</span><strong>Waiting for approval</strong><span class="code">QQG6-HG29</span></div>
+  <span class="same">same code</span>
+  <div class="mode" data-mode="app android"><div class="mock desk"><span class="cap">A device you already have</span><strong>A device wants to join the mesh</strong><span>Approve only if its screen shows <span class="code">QQG6-HG29</span></span><span class="acts"><span>Decline</span><span class="yes">Approve</span></span></div>
+</div><div class="mode" data-mode="cli"><div class="mock desk term"><pre><span class="host">computer $</span> noscat mesh requests
+<span class="cm"># only add a device whose screen
+# shows the same code</span>
+...  <span class="code">QQG6-HG29</span>
+invite? [y/N] y</pre></div></div></figure></div>
+</section>
+<section class="gstep" id="use">
+<div class="gtext">
+<div class="step-head"><span class="step-num">3</span><h2>Use them together</h2></div>
+<p>Your devices now talk to each other directly, and everything between them is encrypted. At home there is nothing more to set up.</p><p>Send a file from the laptop to the phone, open what runs on the NAS, or work on the computer from the sofa.</p>
+</div>
+<div class="scene card"><svg viewBox="75 0 440 260" role="img" aria-label="The same devices, with a file, a chat and a service going between them."><path fill="none" stroke="var(--muted)" stroke-width="2" stroke-linejoin="round" d="M160 92 L295 14 L430 92 V248 H160 Z"/><text x="295" y="62" text-anchor="middle" class="sub">Home</text><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L295 102"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L385 160"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L295 195"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M295 102 L385 160"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M295 102 L295 195"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M385 160 L295 195"/><circle cx="214" cy="160" r="14" fill="var(--accent)"/><text x="214" y="189" text-anchor="middle">computer</text><circle cx="295" cy="102" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="312" y="98" class="sub">laptop</text><circle cx="385" cy="160" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="385" y="189" text-anchor="middle" class=sub>NAS</text><circle cx="295" cy="195" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="295" y="224" text-anchor="middle" class=sub>phone</text></svg></div>
+<div class="wide"><div class="install">
+<div class="tabs" role="tablist" aria-label="What you can do">
+<button type="button" role="tab" id="tab-files" aria-controls="pane-files" aria-selected="true">Send files</button>
+<button type="button" role="tab" id="tab-chat" aria-controls="pane-chat" aria-selected="false">Chat</button>
+<button type="button" role="tab" id="tab-services" aria-controls="pane-services" aria-selected="false">Open services</button>
+<button type="button" role="tab" id="tab-terminal" aria-controls="pane-terminal" aria-selected="false">Terminal</button>
+</div>
+<div class="panel" role="tabpanel" id="pane-files" aria-labelledby="tab-files"><div class="mode" data-mode="android"><p class="mode-label">Android</p><div class="show"><div class="prose"><p>On <strong>Devices</strong>, tap the paperclip next to a device and pick a file.</p><p>Files sent to your phone arrive under <strong>Files</strong>. If the connection drops halfway, it picks up where it stopped.</p></div><div class="screen" role="img" aria-label="The Devices tab of the Android app, with the paperclip next to a computer marked."><span class="top">Devices</span><span class="body"><span class="row"><span class="av" style="background:#2563eb">C</span><span class="who"><b>Computer</b><small>connected</small></span><i class="hot"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-9 9a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.3 5.3l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></i><i class=""><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg></i></span><span class="row"><span class="av" style="background:#7c3aed">L</span><span class="who"><b>Laptop</b><small>connected</small></span><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-9 9a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.3 5.3l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></i></span><span class="row"><span class="av" style="background:#059669">N</span><span class="who"><b>NAS</b><small>connected</small></span><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-9 9a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.3 5.3l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></i><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg></i></span></span><span class="bar"><span class=on>Devices</span><span>Chat</span><span>Files</span><span>Services</span></span></div></div></div><div class="mode" data-mode="app"><p class="mode-label">Desktop</p><div class="show"><div class="prose"><p>On <strong>Devices</strong>, press the paperclip next to a device and pick a file, or drop the file on the device.</p><p>It arrives under <strong>Files</strong> there. If the connection drops halfway, it picks up where it stopped.</p></div><picture><source srcset="shots/files-dark.webp" media="(prefers-color-scheme: dark)"><img src="shots/files-light.webp" width="1840" height="1120" loading="lazy" alt="The Files page of the desktop app, with three files received from Laptop and Phone."></picture></div></div><div class="mode" data-mode="cli"><p class="mode-label">Command line</p><div class="show"><div class="prose"><p>Name the file and the device. <code>noscat mesh members</code> lists your devices with their npub addresses.</p><p>If the connection drops halfway, it picks up where it stopped.</p></div><div class="term" role="img" aria-label="Sending a file from the command line."><pre><span class="host">laptop $</span> noscat send ./report.pdf npub1x7k…q9m
+<span class="cm"># sent ./report.pdf</span></pre></div></div></div></div>
+<div class="panel" role="tabpanel" id="pane-chat" aria-labelledby="tab-chat"><div class="mode" data-mode="android"><p class="mode-label">Android</p><div class="show"><div class="prose"><p>Tap a device, or open <strong>Chat</strong> and pick one. Handy for sending a link or a note to your computer.</p><p>"Delivered" means the other device has it.</p></div><div class="screen" role="img" aria-label="A chat with a computer in the Android app."><span class="top">Computer</span><span class="body"><span class="bub">Did the photos arrive?</span><span class="bub me">They did, all of them.<small>delivered</small></span><span class="bub">Thanks! See you at seven.</span></span><span class="bar"><span>Devices</span><span class=on>Chat</span><span>Files</span><span>Services</span></span></div></div></div><div class="mode" data-mode="app"><p class="mode-label">Desktop</p><div class="show"><div class="prose"><p>Open <strong>Chat</strong> and pick a device. Handy for sending a link or a note from one device to another.</p><p>"Delivered" means the other device has it.</p></div><picture><source srcset="shots/chat-dark.webp" media="(prefers-color-scheme: dark)"><img src="shots/chat-light.webp" width="1840" height="1120" loading="lazy" alt="A chat between the desktop and the phone."></picture></div></div><div class="mode" data-mode="cli"><p class="mode-label">Command line</p><div class="show"><div class="prose"><p>Send one message, or type back and forth while <code>noscat up</code> runs in a terminal.</p></div><div class="term" role="img" aria-label="Sending a chat message from the command line."><pre><span class="host">laptop $</span> noscat chat npub1x7k…q9m "See you at seven"
+<span class="cm"># delivered</span></pre></div></div></div></div>
+<div class="panel" role="tabpanel" id="pane-services" aria-labelledby="tab-services"><div class="mode" data-mode="android"><p class="mode-label">Android</p><div class="show"><div class="prose"><p>Web apps that run on your other devices, such as Jellyfin on a NAS, are listed under <strong>Services</strong>. Tap <strong>Open</strong> to use one in your phone's browser.</p><p>You share them on the computer that runs them. The phone itself shares none.</p></div><div class="screen" role="img" aria-label="The Services tab of the Android app, with an Open button next to each service."><span class="top">Services</span><span class="body"><span class="sec">NAS</span><span class="row"><span class="av" style="background:#0891b2">J</span><span class="who"><b>jellyfin</b><small>jellyfin.nas.localhost</small></span><i class="hot">Open</i></span><span class="row"><span class="av" style="background:#d97706">P</span><span class="who"><b>photos</b><small>photos.nas.localhost</small></span><i>Open</i></span></span><span class="bar"><span>Devices</span><span>Chat</span><span>Files</span><span class=on>Services</span></span></div></div></div><div class="mode" data-mode="app"><p class="mode-label">Desktop</p><div class="show"><div class="prose"><p>Share a web app that runs on one device, such as Jellyfin on a NAS, with <strong>Services &gt; Add service</strong> there.</p><p>Your other devices list it under <strong>Services</strong> and open it in their browser. You choose which devices may.</p></div><picture><source srcset="shots/services-dark.webp" media="(prefers-color-scheme: dark)"><img src="shots/services-light.webp" width="1840" height="1120" loading="lazy" alt="The Services page of the desktop app, listing photos and jellyfin on the NAS."></picture></div></div><div class="mode" data-mode="cli"><p class="mode-label">Command line</p><div class="show"><div class="prose"><p>Share a web app that runs on one device by giving it a name and its port. Your other devices open it in their browser.</p><p>To choose which devices may, see <code>noscat expose --help</code>.</p></div><div class="term" role="img" aria-label="Sharing a service from the command line."><pre><span class="host">nas $</span> noscat expose add jellyfin 8096
+<span class="cm"># on your other devices, open
+# http://jellyfin.nas.localhost:7080</span></pre></div></div></div></div>
+<div class="panel" role="tabpanel" id="pane-terminal" aria-labelledby="tab-terminal"><div class="mode" data-mode="android"><p class="mode-label">Android</p><div class="show"><div class="prose"><p>Tap the terminal button next to a computer to get a command line on it, full screen, with extra keys such as Esc, Ctrl and Tab.</p><p>The first time, that computer asks before it lets your phone in. One without the desktop app has nobody to ask, so run <code>noscat allow phone control</code> on it first.</p></div><div class="screen" role="img" aria-label="The Devices tab of the Android app, with the terminal button next to a computer marked."><span class="top">Devices</span><span class="body"><span class="row"><span class="av" style="background:#2563eb">C</span><span class="who"><b>Computer</b><small>connected</small></span><i class=""><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-9 9a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.3 5.3l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></i><i class="hot"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg></i></span><span class="row"><span class="av" style="background:#7c3aed">L</span><span class="who"><b>Laptop</b><small>connected</small></span><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-9 9a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.3 5.3l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></i></span><span class="row"><span class="av" style="background:#059669">N</span><span class="who"><b>NAS</b><small>connected</small></span><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-9 9a5.5 5.5 0 0 1-8-8l9-9a3.7 3.7 0 0 1 5.3 5.3l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></i><i><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></svg></i></span></span><span class="bar"><span class=on>Devices</span><span>Chat</span><span>Files</span><span>Services</span></span></div></div></div><div class="mode" data-mode="app"><p class="mode-label">Desktop</p><div class="show"><div class="prose"><p>Press the terminal button next to a computer to get a command line on it.</p><p>The first time, that computer asks before it lets a device in.</p></div><div class="term" role="img" aria-label="A terminal on the NAS, listing its folders."><pre><span class="host">me@nas:~ $</span> ls
+backups  movies  music  photos
+<span class="host">me@nas:~ $</span> <span class="cursor"></span></pre></div></div></div><div class="mode" data-mode="cli"><p class="mode-label">Command line</p><div class="show"><div class="prose"><p>Open a shell on another computer. A computer without the desktop app has nobody to ask, so allow the device there first.</p></div><div class="term" role="img" aria-label="Allowing a device, then opening a shell from it."><pre><span class="host">nas $</span> noscat allow laptop control
+<span class="sep"></span><span class="host">laptop $</span> noscat shell nas
+<span class="host">me@nas:~ $</span> ls
+backups  movies  music  photos</pre></div></div></div></div>
+</div></div>
+</section>
+<section class="gstep" id="away">
+<div class="gtext">
+<div class="step-head"><span class="step-num">4</span><h2>Take them with you</h2></div>
+<p>When you leave home, your phone needs a way back in. The computer you leave on gives it one, once your router lets Noscat through.</p><ol class="do"><li>In your router's settings, usually under "port forwarding", send <strong>UDP port 41641</strong> to that computer.</li><li><span class="mode" data-mode="app">In the app, turn on <strong>Settings &gt; Reachable from the internet</strong>. It also shows the address the router asks for.</span> <span class="mode" data-mode="cli">Run <code>noscat --reachable service install</code>. <code>noscat mesh relays</code> shows the address the router asks for.</span> <span class="mode" data-mode="android">On the computer, turn on <strong>Settings &gt; Reachable from the internet</strong>, or run <code>noscat --reachable service install</code>.</span></li><li>Turn off Wi-Fi on your phone and open Noscat. Its ring turns green once it is connected.</li></ol><p>The computer only passes your traffic along; it can't read it.</p>
+</div>
+<div class="scene card"><svg viewBox="0 0 440 260" role="img" aria-label="The phone is now outside the house and still connected to the computer inside, and through it to the laptop and the NAS."><path fill="none" stroke="var(--muted)" stroke-width="2" stroke-linejoin="round" d="M160 92 L295 14 L430 92 V248 H160 Z"/><text x="295" y="62" text-anchor="middle" class="sub">Home</text><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L295 102"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M214 160 L385 160"/><path class="data-line" fill="none" stroke="var(--accent)" stroke-width="3" d="M45 160 L214 160"/><circle cx="295" cy="195" r="11" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="3 4"/><circle cx="214" cy="160" r="14" fill="var(--accent)"/><text x="214" y="189" text-anchor="middle">computer</text><text x="214" y="206" text-anchor="middle" class="sub">always on</text><circle cx="295" cy="102" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="312" y="98" class="sub">laptop</text><circle cx="385" cy="160" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="385" y="189" text-anchor="middle" class=sub>NAS</text><circle cx="48" cy="160" r="11" fill="var(--bg)" stroke="var(--accent)" stroke-width="3"/><text x="48" y="189" text-anchor="middle">phone</text><text x="48" y="206" text-anchor="middle" class="sub">out</text></svg></div>
+<div class="wide"><div class="callout">No computer you can leave on, or a provider that blocks this? <a href="server.html">Use a small server instead</a>. It costs a few dollars a month and takes three steps.</div></div>
+</section>
+</div></main>
+
+<section class="band" id="questions">
+  <div class="wrap">
+    <h2>Questions</h2>
+    <div class="steps faq">
+      <details class="step" id="trouble">
+        <summary>It isn't working</summary>
+        <div class="tablebox"><table>
+          <thead><tr><th>What you see</th><th>Likely cause and fix</th></tr></thead>
+          <tbody>
+            <tr><td>It stays "not confirmed yet"</td><td>No device has connected from another network yet: try a phone on mobile data. If that fails, UDP 41641 is blocked, or forwarded to the wrong computer. A forwarding rule for TCP does nothing.</td></tr>
+            <tr><td>The port is forwarded, but nothing gets through</td><td>Your provider may put many homes behind one address (CGNAT). Compare the internet address your router shows with the one a "what is my IP" site shows. If they differ, forwarding can't work: ask your provider for a public address, or use <a href="server.html" style="color: var(--accent)">a small server</a>.</td></tr>
+            <tr><td>A device is "online" but never "connected"</td><td>It is on another network and can't get through to your reachable device. Check that device first.</td></tr>
+            <tr><td>A new device waits forever</td><td>Nobody has approved it: look at the <strong>Devices</strong> tab in an app, or run <code>noscat mesh requests</code>. Or the pairing code was cut short.</td></tr>
+            <tr><td>The two codes differ</td><td>The request comes from another device. Decline it, and try again with a new code.</td></tr>
+            <tr><td>It says to update first</td><td>The device or the mesh runs a Noscat older than 0.11.0. Update it and join again.</td></tr>
+          </tbody>
+        </table></div>
+        <div class="prose"><p>On Linux, the logs of the command line version are in <code>journalctl --user -u noscat -f</code>.</p></div>
+      </details>
+      <details class="step" id="second">
+        <summary>What if that computer is off?</summary>
+        <div class="prose"><p>At home, nothing changes. Devices on different networks may lose each other until it is back. To avoid that, set up a second one the same way: a computer at home and a <a href="server.html">small server</a> make a good pair, with nothing to configure between them.</p></div>
+      </details>
+      <details class="step" id="hide">
+        <summary>What can others still see?</summary>
+        <div class="prose">
+          <ul>
+            <li><strong>Your internet or hosting provider</strong> sees which addresses talk to the reachable device, when, and how much. Not what is said.</li>
+            <li><strong>Someone scanning the internet</strong> can find that something answers on UDP 41641. Only your devices can use it.</li>
+            <li><strong>Someone who takes over any of your devices</strong> can do what a member can: invite or remove devices, see who is in the mesh, and use whatever your other devices allow.</li>
+            <li><strong>A pairing code</strong> holds the addresses of up to four of your devices. It lets nobody in without your approval, but don't post it in public.</li>
+          </ul>
+        </div>
+      </details>
+    </div>
+    <p class="more"><a href="https://github.com/Letdown2491/noscat#readme">Everything else is in the README</a></p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>Noscat {{version}}, MIT licensed</span>
+    <span class="footlinks"><a href="https://github.com/Letdown2491/noscat">Source</a><a href="https://github.com/Letdown2491/noscat/blob/main/docs/guide.md">This guide on GitHub</a></span>
+  </div>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>

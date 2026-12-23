@@ -16,7 +16,7 @@ into one private mesh, wherever they are. Then you can:
 [Install](#install) ·
 [Quick start](#quick-start) ·
 [Apps](#apps) ·
-[Stay connected away from home](https://nos.cat/stay-connected.html) ·
+[Guide](https://nos.cat/guide.html) ·
 [Using the CLI](#using-the-cli) ·
 [Protocol](docs/nip-noscat.md)
 
@@ -68,7 +68,7 @@ and a man page.
 
 ## Quick start
 
-To reach your devices when you're away from home, one of them has to be reachable from the internet: [Stay connected away from home](https://nos.cat/stay-connected.html) sets that up step by step, on a computer at home or a small server.
+The [guide](https://nos.cat/guide.html) goes through all of it step by step, for the desktop app, the phone and the command line. With the command line only:
 
 1. On a device others can reach from the internet (a server, or one with UDP 41641 forwarded to it), create the mesh and leave it running. Devices that are all on one network need no `--reachable`.
 
@@ -104,7 +104,7 @@ To reach your devices when you're away from home, one of them has to be reachabl
   (Linux): all of that (joining by pasting the code), plus offering this
   computer's services and hosting terminals for other members.
 
-Neither app can create a mesh yet: a device running the CLI does that.
+The desktop app creates a mesh too (since its 0.11.1); the Android app only joins one.
 Once in, the apps approve join requests like any member.
 
 ## Using the CLI
