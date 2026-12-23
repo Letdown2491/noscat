@@ -17,8 +17,3 @@ sha2 = "0.10"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The relays of the island scenarios (src/bin/relay.rs).
 nostr-relay-builder = "0.44"
-
-[patch.crates-io]
-# DEVELOPMENT of 0.11.0, as in the workspace: goes once noscat-relay 0.5.0
-# is on crates.io.
-noscat-relay = { path = "../../../../noscat-relay" }

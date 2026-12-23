@@ -68,11 +68,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hex = "0.4"
 
-[patch.crates-io]
-# DEVELOPMENT of 0.11.0: the checkout beside this one. Goes once
-# noscat-relay 0.5.0 is on crates.io.
-noscat-relay = { path = "../noscat-relay" }
-
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 # Pedantic lints this code does not follow, on purpose:

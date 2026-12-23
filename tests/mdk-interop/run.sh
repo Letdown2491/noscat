@@ -9,9 +9,6 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-# DEVELOPMENT of 0.11.0: the noscat-relay checkout beside this one, until
-# 0.5.0 is on crates.io.
-RELAY=""; [ -d "$ROOT/../noscat-relay" ] && RELAY="-v $ROOT/../noscat-relay:/noscat-relay:z"
 MDK_REV=${1:-9384348}
 IMAGE=localhost/noscat-mdk
 
@@ -33,4 +30,4 @@ podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
   -v noscat-mdk-target:/mdk-target:z \
   -e CARGO_TARGET_DIR=/mdk-target/harness -e WN_BIN=/mdk-target/release/wn \
   -e RUST_LOG="${RUST_LOG:-warn}" \
-  -v "$ROOT:/work:Z" $RELAY -w /work/tests/mdk-interop "$IMAGE" cargo run -q --release
+  -v "$ROOT:/work:Z" -w /work/tests/mdk-interop "$IMAGE" cargo run -q --release

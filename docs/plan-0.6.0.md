@@ -50,7 +50,7 @@ Decided 2026-11-25 (the roadmap was re-cut that day: Bluetooth moved to
       `set_mesh_stun()` to edit them, in the FFI): Settings > Network on
       both, editable.
 - [x] Deployment: Caddy proxies TCP only, so STUN needs UDP 3478 open on
-      the relay's host (on vm-2252, ask before changing it). The VPS's
+      the relay's host (ask before changing it). The VPS's
       noscat is reachable without an address today, so before it runs a
       0.6 build it needs `--reachable <ip:port>` or the mesh's STUN.
       Done 2026-11-26: noscat-relay with `STUN_ADDR=0.0.0.0:3478` (no host

@@ -15,11 +15,11 @@ podman container only; the host has no toolchain:
 
 ```
 podman run --rm -v noscat-cargo-home:/usr/local/cargo:z -v "$PWD:/work/noscat:Z" \
-  -v "$PWD/../noscat-relay:/work/noscat-relay:z" -w /work/noscat \
+  -w /work/noscat \
   localhost/noscat-dev sh -c "cargo test --workspace"
 ```
 
-The second mount is for the development patch to `../noscat-relay` in `Cargo.toml` (gone at release). CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client -p noscat-ffi -- --check`, never `--all`, which would reformat the FIPS copy in `third_party/`) and `cargo clippy --workspace --all-targets -- -D warnings`; run both before committing (`rustup component add rustfmt clippy` in the container first). Lints the code does not follow are allowed in the root `Cargo.toml`, each with its reason.
+CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client -p noscat-ffi -- --check`, never `--all`, which would reformat the FIPS copy in `third_party/`) and `cargo clippy --workspace --all-targets -- -D warnings`; run both before committing (`rustup component add rustfmt clippy` in the container first). Lints the code does not follow are allowed in the root `Cargo.toml`, each with its reason.
 
 ## Non-negotiable rules
 

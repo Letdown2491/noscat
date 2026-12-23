@@ -15,19 +15,16 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-# DEVELOPMENT of 0.11.0: the noscat-relay checkout beside this one, until
-# 0.5.0 is on crates.io.
-RELAY=""; [ -d "$ROOT/../noscat-relay" ] && RELAY="-v $ROOT/../noscat-relay:/noscat-relay:z"
 
 podman build -q -t localhost/noscat-netrig -f "$HERE/Containerfile" "$HERE" > /dev/null 2>&1 || { echo "netrig: image build failed"; exit 1; }
 podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
   -v noscat-netrig-target:/target:Z -e CARGO_TARGET_DIR=/target \
-  -v "$ROOT:/work:Z" $RELAY -w /work/tests/netrig/node localhost/noscat-netrig \
+  -v "$ROOT:/work:Z" -w /work/tests/netrig/node localhost/noscat-netrig \
   cargo build -q --release
 # The island scenarios run the real CLI.
 podman run --rm -v noscat-cargo-home:/usr/local/cargo:z \
   -v noscat-netrig-target:/target:Z -e CARGO_TARGET_DIR=/target \
-  -v "$ROOT:/work:Z" $RELAY -w /work localhost/noscat-netrig \
+  -v "$ROOT:/work:Z" -w /work localhost/noscat-netrig \
   cargo build -q --release -p noscat
 
 # Some devices run the previous release (migrate, the splits), one a release
