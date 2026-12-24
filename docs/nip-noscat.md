@@ -411,6 +411,8 @@ per stream who may connect (in Noscat, its services access group, then
 the service's own rule).
 Devices before 0.8.0 ignore the tag.
 
+Since Noscat 0.12.0 an advert SHOULD list only the services every member may use, since every member reads it. A device tells each other member that may use more, over its own connection (Services, tag 9). A member that takes such lists says so with `["lists", "1"]` in its adverts, and one whose latest advert lacks it is told nothing. Members before 0.12.0 learn of services from adverts alone, so a service that such a member may use, and others may not, MAY stay in the advert until that member updates. A service nobody may use is announced to no one.
+
 A member that advertises `["open", "1"]` is opened by service name
 (Open, tag 5), so it applies the rule of the service asked for; to a
 member without it, openers use Forward by the service's port.
@@ -565,7 +567,7 @@ that port (one of its services, see Services).
 Receivers MUST NOT bridge to ports they did not explicitly serve.
 When the port is one of the accepter's named services, that service's
 rule applies (see Access), so a member asking by port gets no more than
-one asking by name.
+one asking by name. Since Noscat 0.12.0 a member that may use services, but not this one, is answered `1`, as for a service that does not exist, by port and by name (Open): `2` would let it find names by trying them.
 
 ### Open (tag 5)
 
@@ -581,6 +583,15 @@ of that port), bridged as Forward bridges a port, or to the address of
 a LAN service; `1` when it offers no such service. Openers send it only to members whose adverts carry
 `["open", "1"]`: a member that predates it ends a stream with a tag it
 does not know instead of answering. A malformed name ends the stream.
+
+### Services (tag 9)
+
+```
+opener:   [9][u8 count] then count times [u8 name_len][name][u8 kind][u16 port], and finishes
+accepter: [0] taken
+```
+
+Since Noscat 0.12.0. The opener tells the accepter which of its services the accepter may use besides those its adverts name. Each list replaces the one before it, and an empty one clears it. `kind` is 0 for `web` and 1 for `tcp`; any other is taken as `tcp`. `port` is 0 for a service on the opener's network, which is opened by name only. At most 32 services; receivers drop malformed and repeated names. Openers send it only to members whose adverts carry `["lists", "1"]`: on each new connection, and when the member's list changes, one at a time so that an older list never replaces a newer one. A receiver forgets a member's list when an advert of that member lacks the tag.
 
 ### Terminal (tag 4)
 

@@ -289,6 +289,15 @@ struct Place<'a> {
     flow: Arc<Flow>,
 }
 
+/// A screen session's connection as the session began, for the log.
+struct SessionLink {
+    pk: PublicKey,
+    conn: quinn::Connection,
+    route: &'static str,
+    sent: u64,
+    received: u64,
+}
+
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         self.flow.over.store(true, Ordering::Relaxed);
@@ -496,6 +505,7 @@ impl Inner {
             return;
         };
         let began = Instant::now();
+        let link = self.session_link(pk, flow.conn.clone()).await;
         if let Some(e) = lock(&self.sharing.entry).as_mut() {
             e.since = Some(began);
         }
@@ -531,6 +541,7 @@ impl Inner {
         };
         // Input stops before the goodbye, which may take a moment.
         drop(place);
+        let link = self.link_words(&link).await;
         if let Some(why) = why {
             let _ = end_tx.send(why);
             let _ = tokio::time::timeout(GOODBYE, &mut writer).await;
@@ -539,9 +550,47 @@ impl Inner {
         let secs = began.elapsed().as_secs();
         self.log_session(
             "screen.log",
-            &format!("{peer} session {id} ended after {secs} s"),
+            &format!("{peer} session {id} ended after {secs} s: {link}"),
         );
         self.emit(Event::ScreenClosed { id, peer, secs });
+    }
+
+    /// What [`Self::link_words`] needs to know from a session's start.
+    async fn session_link(&self, pk: PublicKey, conn: quinn::Connection) -> SessionLink {
+        let stats = conn.stats();
+        SessionLink {
+            route: self.route(&pk, &conn).await,
+            sent: stats.udp_tx.bytes,
+            received: stats.udp_rx.bytes,
+            pk,
+            conn,
+        }
+    }
+
+    /// How a session's data went, for the log: the route, the round trip
+    /// and all that its connection carried since it began.
+    async fn link_words(&self, l: &SessionLink) -> String {
+        let (now, stats) = (self.route(&l.pk, &l.conn).await, l.conn.stats());
+        let first = if now == l.route {
+            String::new()
+        } else {
+            format!("{} at first, then ", l.route)
+        };
+        format!(
+            "{first}{now}, round trip {} ms, {} kB sent, {} kB received",
+            l.conn.rtt().as_millis(),
+            stats.udp_tx.bytes.saturating_sub(l.sent) / 1000,
+            stats.udp_rx.bytes.saturating_sub(l.received) / 1000
+        )
+    }
+
+    async fn route(&self, pk: &PublicKey, conn: &quinn::Connection) -> &'static str {
+        match self.device.peers().await {
+            Ok(p) if p.iter().any(|p| p.device == *pk && p.direct) => "direct",
+            // Without a link of its own, what still flows is relayed.
+            Ok(_) if conn.close_reason().is_none() => "through another member",
+            _ => "route unknown",
+        }
     }
 
     /// Pass a permitted viewer's input to the host until either side ends
@@ -831,6 +880,10 @@ impl Client {
             // memory.
             let (frames, rx) = mpsc::channel(4);
             let files_wait = inner.give_way.session(c.inner.clone());
+            let began = Instant::now();
+            let link = inner.session_link(pk, c.inner.clone()).await;
+            // Not the client itself, as in [`ScreenView`].
+            let log = Arc::downgrade(&inner);
             inner.rt().spawn(async move {
                 let writer = async {
                     while let Some(f) = out.recv().await {
@@ -853,6 +906,11 @@ impl Client {
                 }
                 let _ = send.finish();
                 drop(files_wait);
+                if let Some(me) = log.upgrade() {
+                    let link = me.link_words(&link).await;
+                    let secs = began.elapsed().as_secs();
+                    me.log_session("screen.log", &format!("viewed {peer} for {secs} s: {link}"));
+                }
             });
             Ok(ScreenView {
                 inner: Arc::downgrade(&inner),

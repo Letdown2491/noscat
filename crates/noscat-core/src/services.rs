@@ -198,6 +198,56 @@ pub fn from_tags<'a>(tags: impl IntoIterator<Item = &'a Vec<String>>) -> Vec<Ser
     out
 }
 
+/// The most bytes a list of services takes ([`encode_list`]).
+pub const MAX_LIST: usize = 1 + MAX_SERVICES * (1 + MAX_LABEL + 3);
+
+/// Services told to one member (Services, tag 9): `[u8 count]`, then for
+/// each `[u8 name_len][name][u8 kind][u16 port]`, port 0 for a LAN
+/// service. At most [`MAX_SERVICES`].
+#[must_use]
+pub fn encode_list(services: &[Service]) -> Vec<u8> {
+    let n = services.len().min(MAX_SERVICES);
+    let mut b = vec![u8::try_from(n).unwrap_or(0)];
+    for s in &services[..n] {
+        b.push(u8::try_from(s.name.len()).unwrap_or(0));
+        b.extend_from_slice(s.name.as_bytes());
+        b.push(match s.kind {
+            ServiceKind::Web => 0,
+            ServiceKind::Tcp => 1,
+        });
+        let port = if s.host.is_some() { 0 } else { s.port };
+        b.extend_from_slice(&port.to_be_bytes());
+    }
+    b
+}
+
+/// The services in what [`encode_list`] made, without malformed or repeated
+/// names; an unknown kind is TCP. `None` when it is cut short.
+#[must_use]
+pub fn decode_list(b: &[u8]) -> Option<Vec<Service>> {
+    let (count, mut rest) = b.split_first()?;
+    let mut out: Vec<Service> = Vec::new();
+    for _ in 0..*count {
+        let (len, after) = rest.split_first()?;
+        let (name, after) = after.split_at_checked(usize::from(*len))?;
+        let ([kind, high, low], after) = after.split_first_chunk::<3>()?;
+        rest = after;
+        let name = std::str::from_utf8(name).unwrap_or_default();
+        if valid_label(name) && out.len() < MAX_SERVICES && !out.iter().any(|s| s.name == name) {
+            let kind = match kind {
+                0 => ServiceKind::Web,
+                _ => ServiceKind::Tcp,
+            };
+            out.push(Service::local(
+                name,
+                u16::from_be_bytes([*high, *low]),
+                kind,
+            ));
+        }
+    }
+    Some(out)
+}
+
 /// A DNS label as noscat uses one: 1 to 63 of `a-z`, `0-9` and `-`, no `-`
 /// first or last.
 #[must_use]
@@ -296,6 +346,45 @@ mod tests {
 
     fn s(name: &str, port: u16, kind: ServiceKind) -> Service {
         Service::local(name, port, kind)
+    }
+
+    #[test]
+    fn a_list_for_one_member_round_trips() {
+        let lan = Service {
+            host: Some("192.168.1.9".parse().unwrap()),
+            ..s("printer", 631, ServiceKind::Tcp)
+        };
+        let b = encode_list(&[s("wiki", 8080, ServiceKind::Web), lan]);
+        assert_eq!(
+            decode_list(&b).unwrap(),
+            [
+                s("wiki", 8080, ServiceKind::Web),
+                s("printer", 0, ServiceKind::Tcp)
+            ],
+            "a LAN service's address and port stay here"
+        );
+        assert_eq!(decode_list(&encode_list(&[])).unwrap(), []);
+        for cut in 0..b.len() {
+            assert!(decode_list(&b[..cut]).is_none(), "cut at {cut}");
+        }
+        // A bad name and a repeated one are left out; a new kind is TCP.
+        let odd = [
+            &[3u8, 2][..],
+            b"A!",
+            &[0, 0, 1, 1],
+            b"a",
+            &[7, 0, 2, 1],
+            b"a",
+            &[0, 0, 3],
+        ]
+        .concat();
+        assert_eq!(decode_list(&odd).unwrap(), [s("a", 2, ServiceKind::Tcp)]);
+        let many: Vec<Service> = (0..40)
+            .map(|i| s(&format!("{i}{}", "x".repeat(61)), 1, ServiceKind::Web))
+            .collect();
+        let b = encode_list(&many);
+        assert!(b.len() <= MAX_LIST);
+        assert_eq!(decode_list(&b).unwrap().len(), MAX_SERVICES);
     }
 
     #[test]

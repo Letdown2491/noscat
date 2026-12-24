@@ -95,7 +95,8 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
   terminals (`terminal.rs` hosts the PTY; `start_terminal` runs a viewer's
   stream for apps), `proxy.rs` (members' web services at `*.localhost`),
   `suggest.rs` (services this computer could share) and `shared.rs`
-  (names served by backup hosts).
+  (names served by backup hosts), `names.rs` (which members learn a
+  service's name, and how).
 - `crates/noscat-ffi`: UniFFI bridge for mobile apps (Kotlin now, Swift later):
   `NoscatClient`, `Event` callback, identity and `mesh_*` functions (which use
   the app's running client for a directory, or run the device for the call).

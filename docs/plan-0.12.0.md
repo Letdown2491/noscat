@@ -100,7 +100,7 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
   | 5 Mbit/s | 29 fps, 71 and 209 ms, a stall about every 8 s | 30 fps, 64 and 98 ms |
   | 2 Mbit/s | 13 fps, 617 and 790 ms | 30 fps, 64 and 67 ms, at half the size |
 
-  A link that drops from 20 to 3 Mbit/s runs 0.6 to 0.9 s behind for about 2 s. A switch to a route with a 300 ms round trip keeps 30 fps, at less quality than it could have for about half a minute. The phone's own encoder has not been measured on a slow link.
+  A link that drops from 20 to 3 Mbit/s runs 0.6 to 0.9 s behind for about 2 s. A switch to a route with a 300 ms round trip keeps 30 fps, at less quality than it could have for about half a minute. The phone's own encoder has not been measured on a slow link. Viewing and controlling the computer from the phone on mobile data worked well on 2026-12-24: 22 MB in at most 2 minutes.
 - [ ] Still to measure for sending: a session relayed through a member, and a real phone on Wi-Fi and mobile data.
 
 ## Phase 2: share a Wayland desktop, view it on Android
@@ -125,7 +125,7 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
 
 Left from the audit before 0.10.0 (the rest of its later items shipped in 0.10.0: quieter logs, coalesced refusal events, Activity saves off the async workers, no GPL code or libdbus, pinned Actions, the website). Do them alongside phase 1.
 
-- [ ] Privacy: stop advertising services set to nobody, and advertise a chosen-devices service only to the devices chosen (today every member sees its name). Adverts go to the whole group, so this needs per-member delivery or a new advert design, a change to `docs/nip-noscat.md`, and an answer for 0.10 devices.
+- [x] Privacy: members see only the names of services they may use. The advert names those every member may use; each other member is told the rest on its own connection (Services, tag 9). A chosen device on 0.11 or earlier reads only adverts, so its services stay in the advert until it updates, and Access and `noscat expose list` say so. A service a member may not use answers like one that does not exist.
 - [ ] Shared names: consider `Clear-Site-Data` when a name moves to another host (service workers are already refused).
 - [ ] Android toolchain: AGP, Kotlin and the target SDK are behind; bump them in noscat-android early in the cycle.
 - [ ] Upstream-blocked, watch only: the unsound heapless and lru under nostr and FIPS, the unmaintained crates under nostr-sdk 0.44, openmls and GPUI.

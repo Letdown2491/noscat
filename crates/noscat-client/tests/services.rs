@@ -520,15 +520,49 @@ fn each_service_has_its_own_rule() {
         url_host(&url).to_string()
     };
     let (cp, op) = (chosen.proxy_port().unwrap(), other.proxy_port().unwrap());
-    let (ch, oh) = (site_host(&chosen), site_host(&other));
-
-    // By name (the proxy, both members are new): only the chosen gets in.
+    // Only the chosen member learns of it; the other can guess its address.
+    let ch = site_host(&chosen);
+    let oh = ch.replace(&cp.to_string(), &op.to_string());
+    let sees = |c: &Client| c.mesh_services().iter().any(|m| m.service.name == "site");
     wait_for("the chosen member in", || {
         (status(cp, &ch) == 200).then_some(())
     });
-    assert_eq!(status(op, &oh), 502, "another member is not permitted");
+    assert!(!sees(&other), "its name is nobody else's business");
+    assert!(sees(&host), "this device lists its own");
+    assert!(host.service_name_waits("site").unwrap().is_empty());
+    assert_eq!(status(op, &oh), 404, "not even asked for");
+
+    // By port, or by a guessed name: refused, as if there were no such
+    // service.
+    let fwd = |c: &Client| {
+        let local = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        c.forward_port(host.npub(), local, site);
+        wait_for("the forward to listen", || {
+            TcpStream::connect(local).ok().map(|_| ())
+        });
+        local
+    };
+    let by_port = |local: SocketAddr| {
+        let mut s = TcpStream::connect(local).unwrap();
+        s.set_read_timeout(Some(T)).unwrap();
+        request(&mut s, "GET /p HTTP/1.1\r\nHost: x\r\n\r\n").map(|(code, _, _)| code)
+    };
+    let (cl, ol) = (fwd(&chosen), fwd(&other));
+    // Finding out that the forward listens was a try of its own.
+    wait_for("the first refusal", || {
+        host.access_refusals()
+            .iter()
+            .any(|r| r.peer == other.npub())
+            .then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    host.clear_access_refusals();
     // Activity: the refusal is logged once per member and service.
-    assert_eq!(status(op, &oh), 502);
+    assert_eq!(by_port(ol), None, "another member is not permitted");
+    assert_eq!(by_port(ol), None);
     let refused = wait_for("the refusal in Activity", || {
         host.access_refusals()
             .into_iter()
@@ -543,7 +577,7 @@ fn each_service_has_its_own_rule() {
     std::thread::sleep(Duration::from_millis(1100));
     drain(&host_events);
     for _ in 0..5 {
-        assert_eq!(status(op, &oh), 502);
+        assert_eq!(by_port(ol), None);
     }
     wait_for("the tries counted", || {
         (host
@@ -562,26 +596,7 @@ fn each_service_has_its_own_rule() {
         "5 quick refusals raised {heard} events"
     );
 
-    // By port (an older member's way): the same rule.
-    let fwd = |c: &Client| {
-        let local = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        c.forward_port(host.npub(), local, site);
-        wait_for("the forward to listen", || {
-            TcpStream::connect(local).ok().map(|_| ())
-        });
-        local
-    };
-    let by_port = |local: SocketAddr| {
-        let mut s = TcpStream::connect(local).unwrap();
-        s.set_read_timeout(Some(T)).unwrap();
-        request(&mut s, "GET /p HTTP/1.1\r\nHost: x\r\n\r\n").map(|(code, _, _)| code)
-    };
-    let (cl, ol) = (fwd(&chosen), fwd(&other));
     assert_eq!(by_port(cl), Some(200));
-    assert_eq!(by_port(ol), None, "refused by port too");
     // A quick expose of the same port never opens it past the saved
     // service's rule: the port takes the saved service's rule.
     host.serve_port(site, true);
@@ -596,6 +611,9 @@ fn each_service_has_its_own_rule() {
     // Everyone: the other member gets in. Then nobody: what it has open ends.
     host.set_service_access("site", &ServiceAccess::Everyone)
         .unwrap();
+    wait_for("the other member to learn of it", || {
+        sees(&other).then_some(())
+    });
     let mut open = TcpStream::connect(("127.0.0.1", op)).unwrap();
     open.set_read_timeout(Some(T)).unwrap();
     let (code, _, _) =
@@ -624,7 +642,10 @@ fn each_service_has_its_own_rule() {
         request(&mut open, &format!("GET /b HTTP/1.1\r\nHost: {oh}\r\n\r\n")).is_none(),
         "a rule that stops allowing ends what is open"
     );
-    assert_eq!(status(cp, &ch), 502, "nobody means the chosen too");
+    assert_eq!(by_port(cl), None, "nobody means the chosen too");
+    wait_for("the name to go", || {
+        (!sees(&chosen) && !sees(&other)).then_some(())
+    });
 
     // The services group comes first, and a block above it.
     host.set_service_access("site", &ServiceAccess::Everyone)
@@ -635,13 +656,20 @@ fn each_service_has_its_own_rule() {
         Some(noscat_client::AccessRule::Deny),
     )
     .unwrap();
-    assert_eq!(status(op, &oh), 502);
+    assert_eq!(by_port(ol), None);
+    wait_for("the chosen member to learn of it", || {
+        sees(&chosen).then_some(())
+    });
+    assert!(!sees(&other), "refused services, it learns no names");
     host.set_blocked(chosen.npub(), true).unwrap();
     assert!(host.is_blocked(chosen.npub()).unwrap());
     assert_eq!(host.blocked(), vec![chosen.npub().to_string()]);
-    assert_eq!(status(cp, &ch), 502, "a blocked member gets nothing");
+    assert_eq!(by_port(cl), None, "a blocked member gets nothing");
+    wait_for("the name to go", || (!sees(&chosen)).then_some(()));
     host.set_blocked(chosen.npub(), false).unwrap();
-    assert_eq!(status(cp, &ch), 200);
+    wait_for("the unblocked member in", || {
+        (status(cp, &ch) == 200).then_some(())
+    });
 
     // Removing a service ends what is open on it, though its rule (which
     // would have ended it) goes too; so does pointing it somewhere else.
@@ -849,7 +877,13 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
         "opened on the network here"
     );
 
-    // Members see it without its address or port.
+    // A member learns of it once chosen, without its address or port.
+    assert!(member.mesh_services().is_empty(), "nobody chosen yet");
+    let choose = |who: Vec<String>| {
+        host.set_service_access("printer", &ServiceAccess::Chosen(who))
+            .unwrap();
+    };
+    choose(vec![member.npub().to_string()]);
     let seen = wait_for("the LAN service", || {
         member
             .mesh_services()
@@ -879,6 +913,7 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
         s.set_read_timeout(Some(T)).unwrap();
         request(&mut s, "GET /p HTTP/1.1\r\nHost: x\r\n\r\n").map(|(code, _, body)| (code, body))
     };
+    choose(vec![]);
     let (id, by_name) = forward(&member, true);
     assert_eq!(
         member
@@ -891,11 +926,7 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
     );
     assert_eq!(get(by_name), None, "nobody chosen yet");
 
-    host.set_service_access(
-        "printer",
-        &ServiceAccess::Chosen(vec![member.npub().to_string()]),
-    )
-    .unwrap();
+    choose(vec![member.npub().to_string()]);
     let (code, body) = get(by_name).expect("a chosen member reaches it");
     assert_eq!(code, 200);
     assert!(body.starts_with("printer GET /p"), "{body}");
@@ -1069,11 +1100,13 @@ fn a_shared_name_fails_over_to_the_next_host_and_stays() {
 
     // The second goes away for good: after a while without an answer the
     // first, which is back, serves.
-    a.set_service_access("photos", &ServiceAccess::Everyone)
-        .unwrap();
     b.set_service_access("photos", &ServiceAccess::Everyone)
         .unwrap();
-    assert_eq!(served_by(), "second");
+    wait_for("the second host again", || {
+        (served_by() == "second").then_some(())
+    });
+    a.set_service_access("photos", &ServiceAccess::Everyone)
+        .unwrap();
     drop(b);
     assert_eq!(served_by(), "first");
 

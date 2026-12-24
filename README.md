@@ -298,6 +298,8 @@ noscat expose deny grafana phone           # take one off
 noscat expose rule grafana everyone        # everyone, chosen or nobody
 ```
 
+Since 0.12.0 members see only the names of services they may use. A chosen device on an older version cannot be told in private, so its services stay visible to every member until it updates; `noscat expose list` says which device that is.
+
 A rule that stops allowing a member ends what it has open on that service. Removing a service drops its rule, so a new service by the same name starts without it.
 
 Each is a port on that device's loopback: `127.0.0.1`, or `::1` when

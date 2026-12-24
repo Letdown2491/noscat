@@ -225,11 +225,15 @@ services)
   cli a expose add printer 192.168.50.10:8080 > /logs/a-lan.log 2>&1 || fail "expose add printer: $(cat /logs/a-lan.log)"
   grep -q "none yet" /logs/a-lan.log || fail "a new LAN service is not for nobody: $(cat /logs/a-lan.log)"
   lan_listed() { cli b expose list 2>&1 | grep -q "printer (on its network)"; }
-  until_ok 60 "b sees the LAN service without its address" lan_listed
-  cli b expose list 2>&1 | grep -q "192.168.50" && fail "b's list shows the LAN address"
-  svc_says b "502" get 7080 printer.alpha-two.localhost:7080 || fail "b opened the LAN service before it was chosen"
-  echo "ok: nobody until chosen"
+  sleep 5
+  for d in b c o; do cli $d expose list 2>&1 | grep -q printer && fail "$d sees the LAN service before it was chosen"; done
+  svc_says b "404" get 7080 printer.alpha-two.localhost:7080 || fail "b opened the LAN service before it was chosen"
+  echo "ok: nobody sees it until chosen"
   cli a expose allow printer "$(npub b)" > /dev/null || fail "expose allow printer"
+  until_ok 60 "b sees the LAN service" lan_listed
+  cli b expose list 2>&1 | grep -q "192.168.50" && fail "b's list shows the LAN address"
+  for d in c o; do cli $d expose list 2>&1 | grep -q printer && fail "$d sees a service that is only for b"; done
+  echo "ok: without its address, and only b does"
   until_ok 30 "b opens the LAN service by name" svc_says b "200 printer /x" get 7080 printer.alpha-two.localhost:7080
   ns b timeout 5 python3 -c "import socket; socket.create_connection(('192.168.50.10', 8080), 3)" 2> /dev/null && fail "b reaches L directly"
   echo "ok: b never reaches L itself"

@@ -20,6 +20,9 @@
 //!   answered and then carried as a forward. Only for members whose
 //!   adverts say they understand it (`["open", "1"]`): an older member
 //!   ends a stream with a tag it does not know instead of refusing it.
+//! - Services: `[9]` and a list (`crate::services::encode_list`), answered
+//!   `0`: what the opener offers this member besides what its advert
+//!   names. Only for members whose adverts say `["lists", "1"]`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +40,8 @@ const TAG_FORWARD: u8 = 3;
 const TAG_TERMINAL: u8 = 4;
 const TAG_OPEN: u8 = 5;
 const TAG_RELAY: u8 = 6;
+// 7 and 8: the screen (`crate::screen`).
+const TAG_SERVICES: u8 = 9;
 pub(crate) const OK: u8 = 0;
 pub(crate) const FAIL: u8 = 1;
 /// The receiver's access rules do not let this sender do this (text and
@@ -66,6 +71,9 @@ pub enum AppError {
     #[error("the receiver refused the transfer")]
     Refused,
     /// The receiver's access settings do not allow this from this device.
+    /// It does not say which: a member could look for names that way.
+    #[error("no such service, or this device is not allowed to use it")]
+    NoService,
     #[error("not permitted: the member does not allow this from this device")]
     NotPermitted,
     /// The member does not offer this (a terminal on a phone).
@@ -280,7 +288,7 @@ pub async fn open_forward(
     match read_u8(&mut r).await? {
         OK => Ok((s, r)),
         NOT_PERMITTED => Err(AppError::NotPermitted),
-        _ => Err(AppError::Refused),
+        _ => Err(AppError::NoService),
     }
 }
 
@@ -310,6 +318,25 @@ pub async fn open_service(
     write(&mut s, &head).await?;
     match read_u8(&mut r).await? {
         OK => Ok((s, r)),
+        NOT_PERMITTED => Err(AppError::NotPermitted),
+        _ => Err(AppError::NoService),
+    }
+}
+
+/// Tell the member the services it may use that this device's advert does
+/// not name (Services, tag 9), in place of what it was told before. Only
+/// for members whose adverts say they take it (`["lists", "1"]`).
+pub async fn tell_services(
+    conn: &Connection,
+    services: &[crate::services::Service],
+) -> Result<(), AppError> {
+    let (mut s, mut r) = conn.inner.open_bi().await.map_err(stream_err)?;
+    let mut b = vec![TAG_SERVICES];
+    b.extend_from_slice(&crate::services::encode_list(services));
+    write(&mut s, &b).await?;
+    s.finish().map_err(stream_err)?;
+    match read_u8(&mut r).await? {
+        OK => Ok(()),
         NOT_PERMITTED => Err(AppError::NotPermitted),
         _ => Err(AppError::Refused),
     }
@@ -463,6 +490,22 @@ pub enum Incoming {
     Relay(IncomingRelay),
     Screen(IncomingScreen),
     ScreenInput(IncomingInput),
+    Services(IncomingServices),
+}
+
+/// What a member offers this device besides what its advert names.
+#[derive(Debug)]
+pub struct IncomingServices {
+    pub services: Vec<crate::services::Service>,
+    s: SendStream,
+}
+
+impl IncomingServices {
+    /// Confirm that it was taken in.
+    pub async fn ack(mut self) {
+        let _ = write(&mut self.s, &[OK]).await;
+        let _ = self.s.finish();
+    }
 }
 
 /// A device wants this device's relay.
@@ -516,7 +559,9 @@ impl Incoming {
     pub fn group(&self) -> crate::access::Group {
         match self {
             Incoming::File(_) | Incoming::Text(_) => crate::access::Group::Send,
-            Incoming::Forward(_) | Incoming::Relay(_) => crate::access::Group::Services,
+            Incoming::Forward(_) | Incoming::Relay(_) | Incoming::Services(_) => {
+                crate::access::Group::Services
+            }
             Incoming::Terminal(_) => crate::access::Group::Control,
             Incoming::Screen(_) => crate::access::Group::Screen,
             Incoming::ScreenInput(_) => crate::access::Group::ScreenControl,
@@ -533,6 +578,7 @@ impl Incoming {
             Incoming::Relay(t) => (t.s, vec![NOT_PERMITTED]),
             Incoming::Screen(t) => (t.s, vec![NOT_PERMITTED]),
             Incoming::ScreenInput(t) => (t.s, vec![NOT_PERMITTED]),
+            Incoming::Services(t) => (t.s, vec![NOT_PERMITTED]),
         };
         let _ = write(&mut s, &answer).await;
         let _ = s.finish();
@@ -699,6 +745,18 @@ async fn read_header(s: SendStream, mut r: RecvStream) -> Result<Incoming, AppEr
         }
         TAG_SCREEN => IncomingScreen::read(s, r).await.map(Incoming::Screen),
         TAG_SCREEN_INPUT => IncomingInput::read(s, r).await.map(Incoming::ScreenInput),
+        TAG_SERVICES => {
+            let mut b = Vec::new();
+            while let Some(c) = r.read_chunk(CHUNK, true).await.map_err(stream_err)? {
+                b.extend_from_slice(&c.bytes);
+                if b.len() > crate::services::MAX_LIST {
+                    return Err(AppError::Protocol("services too long"));
+                }
+            }
+            let services =
+                crate::services::decode_list(&b).ok_or(AppError::Protocol("services"))?;
+            Ok(Incoming::Services(IncomingServices { services, s }))
+        }
         _ => Err(AppError::Protocol("unknown service")),
     }
 }

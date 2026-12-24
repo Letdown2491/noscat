@@ -101,6 +101,8 @@ const STRANGER_REPEAT: Duration = Duration::from_secs(60);
 /// How long a refused device must keep trying to count as asking to join.
 const STRANGER_WAIT: Duration = Duration::from_secs(3);
 const SYNC_FILE: &str = "relay-sync.json";
+/// Members that take a list of services of their own ([`Device::takes_lists`]).
+const LISTS_FILE: &str = "takes-lists.json";
 /// A device that has fallen behind asks again for readmission this often
 /// while it stays behind (ADR 0009).
 /// Live events waiting for the handler at most (see `spawn_loop`).
@@ -459,6 +461,13 @@ struct Inner {
     control_offered: std::sync::atomic::AtomicBool,
     /// Services named in members' latest adverts.
     services: StdMutex<HashMap<PublicKey, Vec<Service>>>,
+    /// The services members told this device alone (Services, tag 9).
+    told: StdMutex<HashMap<PublicKey, Vec<Service>>>,
+    /// Members whose adverts say they can be told so. Kept across restarts:
+    /// until a member is known to, its services stay in the advert.
+    lists: StdMutex<BTreeSet<PublicKey>>,
+    /// Those of [`Self::offered`] the advert names.
+    named: StdMutex<Vec<Service>>,
     /// The services this device offers (set by its client).
     offered: StdMutex<Vec<Service>>,
     /// Accept a Welcome only from this device (set by [`Device::join`]).
@@ -913,6 +922,14 @@ impl Device {
         let streams = Arc::new(Streams::start(dp.clone()).await?);
         phase("streams up");
         let my_name = cfg.name.clone();
+        let lists: BTreeSet<PublicKey> =
+            crate::fsutil::read_json::<Vec<String>>(&cfg.dir.join(LISTS_FILE))
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|k| PublicKey::from_hex(k).ok())
+                .collect();
         let sync: SyncState = std::fs::read(cfg.dir.join(SYNC_FILE))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -970,6 +987,9 @@ impl Device {
             opens: StdMutex::new(std::collections::HashSet::new()),
             services: StdMutex::new(HashMap::new()),
             offered: StdMutex::new(Vec::new()),
+            told: StdMutex::default(),
+            lists: StdMutex::new(lists),
+            named: StdMutex::default(),
             control_offered: std::sync::atomic::AtomicBool::new(false),
             expected_inviters: StdMutex::new(Vec::new()),
             subscribed: StdMutex::new(Vec::new()),
@@ -1118,16 +1138,84 @@ impl Device {
         self.inner.opens.lock().is_ok_and(|r| r.contains(device))
     }
 
+    /// Whether `device` can be told services on its own connection
+    /// (Services, tag 9), by its latest advert.
+    #[must_use]
+    pub fn takes_lists(&self, device: &PublicKey) -> bool {
+        self.inner.lists.lock().is_ok_and(|l| l.contains(device))
+    }
+
+    /// `device` told this one which services it may use besides those its
+    /// advert names.
+    pub fn told_services(&self, device: PublicKey, services: Vec<Service>) {
+        let changed = {
+            let mut t = self
+                .inner
+                .told
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = t.get(&device).map_or(&[][..], Vec::as_slice) != services.as_slice();
+            if services.is_empty() {
+                t.remove(&device);
+            } else {
+                t.insert(device, services);
+            }
+            changed
+        };
+        if changed {
+            let _ = self.inner.events.send(DeviceEvent::Services { device });
+        }
+    }
+
+    fn note_takes_lists(&self, device: PublicKey, takes: bool) {
+        let all: Vec<String> = {
+            let mut l = self
+                .inner
+                .lists
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = if takes {
+                l.insert(device)
+            } else {
+                l.remove(&device)
+            };
+            if !changed {
+                return;
+            }
+            l.iter().map(PublicKey::to_hex).collect()
+        };
+        if let Ok(b) = serde_json::to_vec(&all)
+            && let Err(e) =
+                crate::fsutil::write_private_atomic(&self.inner.cfg.dir.join(LISTS_FILE), &b)
+        {
+            tracing::warn!("cannot save who takes lists of services: {e}");
+        }
+    }
+
     /// The members with presence.
     pub async fn members(&self) -> Vec<MemberStatus> {
         let infos = self.inner.group.lock().await.members().unwrap_or_default();
         // Before the names: see `on_advert`.
-        let services = self
+        let mut services = self
             .inner
             .services
             .lock()
             .map(|s| s.clone())
             .unwrap_or_default();
+        for (device, told) in self
+            .inner
+            .told
+            .lock()
+            .map(|t| t.clone())
+            .unwrap_or_default()
+        {
+            let all = services.entry(device).or_default();
+            for s in told {
+                if !all.iter().any(|a| a.name == s.name) {
+                    all.push(s);
+                }
+            }
+        }
         let names = self
             .inner
             .names
@@ -3644,6 +3732,12 @@ impl Device {
                 r.remove(&device);
             }
         }
+        let takes = ev.tag("lists") == Some("1");
+        self.note_takes_lists(device, takes);
+        if !takes {
+            // It went back to an earlier version, which tells nobody.
+            self.told_services(device, Vec::new());
+        }
         // The name before the services, which [`Self::members`] reads the other
         // way around: whoever sees the services sees the name in their URLs.
         let renamed = name.is_some_and(|n| {
@@ -4115,7 +4209,7 @@ impl Device {
         }
     }
 
-    /// The services this device offers, as its advert names them.
+    /// The services this device offers.
     #[must_use]
     pub fn offered_services(&self) -> Vec<Service> {
         self.inner
@@ -4125,21 +4219,25 @@ impl Device {
             .unwrap_or_default()
     }
 
-    /// Offer these services (at most [`crate::services::MAX_SERVICES`] are
-    /// announced): members learn them from the next advert, sent now when
-    /// the list changed. Serving them is the client's job.
-    pub async fn set_offered_services(&self, services: Vec<Service>) {
-        let changed = match self.inner.offered.lock() {
-            Ok(mut o) if *o != services => {
-                *o = services;
+    /// Offer these services, of which the advert names `named` (at most
+    /// [`crate::services::MAX_SERVICES`]): the next one, sent now when that
+    /// changed. Serving them, and telling members the others, is the
+    /// client's job.
+    pub async fn set_offered_services(&self, services: Vec<Service>, named: Vec<Service>) {
+        let set = |list: &StdMutex<Vec<Service>>, new: Vec<Service>| match list.lock() {
+            Ok(mut o) if *o != new => {
+                *o = new;
                 true
             }
             _ => false,
         };
-        if changed {
+        let readvertise = set(&self.inner.named, named);
+        if set(&self.inner.offered, services) {
             let _ = self.inner.events.send(DeviceEvent::Services {
                 device: self.inner.identity.public_key(),
             });
+        }
+        if readvertise {
             self.send_advert().await;
         }
     }
@@ -4253,7 +4351,16 @@ impl Device {
                 None
             }
         };
-        let mut more = vec![vec!["relay".to_string(), "1".to_string()]];
+        let mut more = vec![
+            vec!["relay".to_string(), "1".to_string()],
+            vec!["lists".to_string(), "1".to_string()],
+        ];
+        let named = self
+            .inner
+            .named
+            .lock()
+            .map(|n| n.clone())
+            .unwrap_or_default();
         let reached: Vec<String> = self
             .inner
             .reaches
@@ -4281,7 +4388,7 @@ impl Device {
             self.is_reachable(),
             self.control_offered(),
             hello.then(|| now().saturating_sub(self.inner.started)),
-            &self.offered_services(),
+            &named,
             more,
             keep,
         );

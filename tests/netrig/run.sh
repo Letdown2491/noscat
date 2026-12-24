@@ -10,7 +10,7 @@
 #   QUIC_FIRST=yes tests/netrig/run.sh symmetric symmetric yes connect 75 0 1
 #   TERM_TEST=yes tests/netrig/run.sh symmetric symmetric yes connect 60 3
 #   tests/netrig/run.sh island linear        # or: island fork, services, idle
-#   tests/netrig/run.sh ten                  # or: home, scan, migrate, mixed, soak (three hours)
+#   tests/netrig/run.sh ten                  # or: home, scan, migrate, mixed, names, soak (three hours)
 #   KEEP_LOGS=/some/dir tests/netrig/run.sh ...  # copy every node's full log there
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,6 +40,8 @@ old() { # version volume
 }
 old v0.10.0 noscat-netrig-0.10
 old v0.9.0 noscat-netrig-old
+# One that is told no services on its own connection yet (names).
+old v0.11.0 noscat-netrig-0.11
 
 scenario() {
   keep=""
@@ -50,8 +52,8 @@ scenario() {
     -e A_CLOCK="${A_CLOCK:-}" -e B_CLOCK="${B_CLOCK:-}" \
     -e TERM_TEST="${TERM_TEST:-}" -e TERM_P95_MS="${TERM_P95_MS:-}" \
     -e IDLE_SECS="${IDLE_SECS:-}" -e IDLE_WARMUP="${IDLE_WARMUP:-}" -e IDLE_MAX_PPS="${IDLE_MAX_PPS:-}" -e IDLE_MAX_BPS="${IDLE_MAX_BPS:-}" -e SOAK_MIN="${SOAK_MIN:-}" -e SOFT="${SOFT:-}" \
-    -v noscat-netrig-target:/target:ro -v noscat-netrig-0.10:/old-target:ro -v noscat-netrig-old:/older-target:ro \
-    -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'case $1 in island) shift; exec sh /rig/island.sh "$@" ;; ten|home|migrate|mixed|scan|soak) exec sh "/rig/$1.sh" ;; esac; exec sh /rig/rig.sh "$@"' rig "$@"
+    -v noscat-netrig-target:/target:ro -v noscat-netrig-0.10:/old-target:ro -v noscat-netrig-old:/older-target:ro -v noscat-netrig-0.11:/old11-target:ro \
+    -v "$HERE:/rig:ro,Z" localhost/noscat-netrig sh -c 'case $1 in island) shift; exec sh /rig/island.sh "$@" ;; ten|home|migrate|mixed|names|scan|soak) exec sh "/rig/$1.sh" ;; esac; exec sh /rig/rig.sh "$@"' rig "$@"
 }
 
 if [ $# -gt 0 ]; then
@@ -89,5 +91,7 @@ scenario home || failed=1
 scenario scan || failed=1
 scenario migrate || failed=1
 scenario mixed || failed=1
+# Names of services, with a device of 0.11
+scenario names || failed=1
 [ "$failed" = 0 ] && echo "netrig: all scenarios passed" || echo "netrig: FAILURES"
 exit "$failed"

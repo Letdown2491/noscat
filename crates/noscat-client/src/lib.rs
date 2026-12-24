@@ -45,6 +45,7 @@ use quinn::{RecvStream, SendStream};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use noscat_core::{pairing_uri, parse_pairing_relays, parse_pairing_target};
+mod names;
 mod proxy;
 pub mod screen;
 mod shared;
@@ -977,6 +978,14 @@ struct Inner {
     next_viewer_id: AtomicU64,
     /// The state directory (the terminal session log).
     dir: PathBuf,
+    /// What each member is to be told of this device's services, and which
+    /// names every member still sees ([`names`]).
+    names: Mutex<names::Names>,
+    /// What each member was told last, on which connection. Held while
+    /// telling it, so that a later list never arrives first.
+    told: Mutex<HashMap<PublicKey, Arc<tokio::sync::Mutex<Option<Told>>>>>,
+    /// One announcement at a time.
+    announcing: tokio::sync::Mutex<()>,
     /// Saved services ([`noscat_core::services::FILE`]).
     services: Mutex<Vec<Service>>,
     /// The services proxy, once `up` or `expose` started it.
@@ -1158,6 +1167,12 @@ fn locked<'a, T>(m: &'a Mutex<T>, what: &str) -> Result<std::sync::MutexGuard<'a
         .map_err(|_| ClientError::Mesh(format!("{what} unavailable")))
 }
 
+/// A connection's id, and the services told on it.
+type Told = (usize, Vec<Service>);
+
+/// How long a member gets to take a list of services.
+const TELL_WAIT: Duration = Duration::from_secs(10);
+
 fn parse_target(target: &str) -> Result<PublicKey, ClientError> {
     parse_pairing_target(target).map_err(ClientError::Mesh)
 }
@@ -1224,6 +1239,7 @@ impl Inner {
         let me = self.clone();
         self.rt().spawn(async move {
             loop {
+                me.tell_services();
                 let members = me.device.members().await;
                 {
                     let mut b = me.probe_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1313,6 +1329,10 @@ impl Inner {
             // `connected` changed: refresh the roster for UIs.
             let members = me.members().await;
             me.emit(Event::Roster { members });
+            {
+                let (me, c) = (me.clone(), c.clone());
+                tokio::spawn(async move { me.tell_member(c.peer, &c, true).await });
+            }
             // Each stream's header is read in its own task, in bounded
             // time: one stalled stream must not hold up the member's others.
             while let Some(stream) = apps::accept_stream(&c).await {
@@ -1410,6 +1430,14 @@ impl Inner {
             incoming.not_permitted().await;
             return;
         }
+        let incoming = match incoming {
+            Incoming::Services(mut s) => {
+                self.device
+                    .told_services(pk, std::mem::take(&mut s.services));
+                return s.ack().await;
+            }
+            other => other,
+        };
         let mut incoming = incoming;
         if let Incoming::Terminal(_) = incoming
             && !terminal::SUPPORTED
@@ -1452,7 +1480,15 @@ impl Inner {
             }
         };
         if !allowed {
-            incoming.not_permitted().await;
+            let one_service = self
+                .access
+                .lock()
+                .is_ok_and(|a| a.rule(&pk, group) == AccessRule::Allow);
+            match incoming {
+                // As for a name that does not exist: no looking for names.
+                Incoming::Forward(f) if one_service => f.refuse().await,
+                other => other.not_permitted().await,
+            }
             return;
         }
         let by_rule = self
@@ -1483,7 +1519,8 @@ impl Inner {
             }
         });
         match incoming {
-            Incoming::Relay(_) => {}
+            // Taken care of above.
+            Incoming::Relay(_) | Incoming::Services(_) => {}
             Incoming::Text(t) => match t.ack().await {
                 (TextKind::Chat, text) => self.emit(Event::ChatMessage { peer, text }),
                 (TextKind::Clipboard, text) => self.emit(Event::Clipboard { peer, text }),
@@ -1781,7 +1818,7 @@ impl Inner {
     /// (they keep their blocks), and what they still have open ends. A
     /// readmitted member never leaves the roster (one commit removes its
     /// old leaf and adds the new), so it keeps its rules.
-    async fn roster_changed(&self, now: &[PublicKey]) {
+    async fn roster_changed(self: &Arc<Self>, now: &[PublicKey]) {
         let now: std::collections::HashSet<PublicKey> = now.iter().copied().collect();
         let gone: Vec<PublicKey> = {
             let mut last = self
@@ -1817,7 +1854,7 @@ impl Inner {
 
     /// Offer control and the screen in adverts when some member could get in: a member or
     /// the default allows it, or asks and an app is here to answer.
-    async fn refresh_offers(&self) {
+    async fn refresh_offers(self: &Arc<Self>) {
         let prompts = self.prompts.load(Ordering::Relaxed);
         let opens = |r: AccessRule| r == AccessRule::Allow || (r == AccessRule::Ask && prompts);
         let offered = terminal::SUPPORTED
@@ -1832,6 +1869,7 @@ impl Inner {
         });
         self.device.set_control_offered(offered).await;
         self.device.set_screen_offered(screen).await;
+        self.announce_services().await;
     }
 
     /// What this device offers, saved services first, then the quick
@@ -1852,12 +1890,92 @@ impl Inner {
         out
     }
 
-    /// Announce what this device offers (from the next advert, sent now
-    /// when it changed).
-    async fn announce_services(&self) {
-        self.device
-            .set_offered_services(self.offered_services())
-            .await;
+    /// Announce what this device offers: in its advert (sent now when that
+    /// changed) what every member may use, and the rest to each member that
+    /// may use it.
+    async fn announce_services(self: &Arc<Self>) {
+        let _one = self.announcing.lock().await;
+        let members: Vec<PublicKey> = self
+            .device
+            .members()
+            .await
+            .into_iter()
+            .filter(|m| !m.this_device)
+            .map(|m| m.device)
+            .collect();
+        let offered = self.offered_services();
+        let sorted = match self.access.lock() {
+            Ok(a) => names::sort(&offered, &a, &members, |m| self.device.takes_lists(m)),
+            Err(_) => return,
+        };
+        let advert = sorted.advert.clone();
+        *self
+            .names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sorted;
+        self.tell_services();
+        self.device.set_offered_services(offered, advert).await;
+    }
+
+    /// [`Inner::announce_services`] without waiting for a relay to take the
+    /// advert.
+    fn announce_later(self: &Arc<Self>) {
+        let me = self.clone();
+        self.rt().spawn(async move { me.announce_services().await });
+    }
+
+    /// Tell every connected member what it has not been told yet, in the
+    /// background. What fails is tried again with the next probe.
+    fn tell_services(self: &Arc<Self>) {
+        let to: Vec<PublicKey> = self
+            .names
+            .lock()
+            .map(|n| n.told.keys().copied().collect())
+            .unwrap_or_default();
+        let conns = self.conns.lock().map(|c| c.clone()).unwrap_or_default();
+        for pk in to {
+            if let Some(c) = conns.get(&pk).filter(|c| c.inner.close_reason().is_none()) {
+                let (me, c) = (self.clone(), c.clone());
+                self.rt()
+                    .spawn(async move { me.tell_member(pk, &c, false).await });
+            }
+        }
+    }
+
+    /// `fresh`: `c` is new. A connection's id may be one that an earlier
+    /// connection had.
+    async fn tell_member(&self, pk: PublicKey, c: &Connection, fresh: bool) {
+        let slot = self
+            .told
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(pk)
+            .or_default()
+            .clone();
+        let mut last = slot.lock().await;
+        if fresh {
+            *last = None;
+        }
+        // As it is now, not when this was started.
+        let Some(list) = self
+            .names
+            .lock()
+            .ok()
+            .and_then(|n| n.told.get(&pk).cloned())
+        else {
+            return;
+        };
+        let now = (c.inner.stable_id(), list);
+        if last.as_ref() == Some(&now) {
+            return;
+        }
+        *last = match tokio::time::timeout(TELL_WAIT, apps::tell_services(c, &now.1)).await {
+            Ok(Ok(())) => Some(now),
+            other => {
+                tracing::debug!(peer = %noscat_core::npub(&pk), "services not told: {other:?}");
+                None
+            }
+        };
     }
 
     /// Start the services proxy unless it runs. A port in use is logged
@@ -2169,6 +2287,7 @@ impl Inner {
                     }
                     DeviceEvent::Roster(r) => {
                         me.roster_changed(&r).await;
+                        me.announce_later();
                         let members = me.members().await;
                         me.emit(Event::Roster { members });
                         me.refresh_proxy().await;
@@ -2179,10 +2298,14 @@ impl Inner {
                         me.refresh_proxy().await;
                         me.emit(Event::ServicesChanged);
                     }
-                    DeviceEvent::Advert { device, name } => me.emit(Event::MemberSeen {
-                        peer: noscat_core::npub(&device),
-                        name,
-                    }),
+                    DeviceEvent::Advert { device, name } => {
+                        // It may say for the first time that it can be told.
+                        me.announce_later();
+                        me.emit(Event::MemberSeen {
+                            peer: noscat_core::npub(&device),
+                            name,
+                        });
+                    }
                     DeviceEvent::Superseded => me.emit(Event::MeshChangeUndone),
                     DeviceEvent::Removed => {
                         // This device left: the others were not removed.
@@ -2359,6 +2482,9 @@ impl Client {
             roster: Mutex::new(None),
             next_viewer_id: AtomicU64::new(1),
             dir: dir.clone(),
+            names: Mutex::default(),
+            told: Mutex::default(),
+            announcing: tokio::sync::Mutex::default(),
             services: Mutex::new(noscat_core::services::load(&dir)),
             proxy: tokio::sync::Mutex::new(None),
             proxy_port: config.proxy_port.unwrap_or(DEFAULT_PROXY_PORT),
@@ -2850,7 +2976,22 @@ impl Client {
         let rule = access.to_core()?;
         locked(&self.inner.access, "access settings")?.set_service_rule(name, rule)?;
         self.inner.enforce_access();
+        self.inner.rt().block_on(self.inner.announce_services());
         Ok(())
+    }
+
+    /// The devices (npubs) that keep the name of the saved service `name`
+    /// visible to every member (new in 0.12.0): they may use it and run a
+    /// version before 0.12.0, which learns of services only from what every
+    /// member reads. Empty when only the devices that may use it see it, or
+    /// all may.
+    pub fn service_name_waits(&self, name: &str) -> Result<Vec<String>, ClientError> {
+        self.saved_service(name)?;
+        let n = locked(&self.inner.names, "services")?;
+        Ok(n.waits
+            .get(name)
+            .map(|w| w.iter().map(noscat_core::npub).collect())
+            .unwrap_or_default())
     }
 
     /// Add `device` to the chosen devices of the saved service `name`

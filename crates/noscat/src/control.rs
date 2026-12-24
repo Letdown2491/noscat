@@ -985,15 +985,23 @@ pub async fn exec(
                         Ok((
                             names
                                 .iter()
-                                .map(|n| c.service_access(n).ok())
+                                .map(|n| {
+                                    let waits = c.service_name_waits(n).unwrap_or_default();
+                                    c.service_access(n).ok().map(|r| (r, waits))
+                                })
                                 .collect::<Vec<_>>(),
                             c.members(),
                         ))
                     })
                     .await?;
                 for (s, rule) in saved.iter().zip(rules) {
-                    let who = rule.map_or_else(String::new, |r| {
-                        format!(", {}", service_rule_text(&r, &members))
+                    let who = rule.map_or_else(String::new, |(r, waits)| {
+                        let mut t = format!(", {}", service_rule_text(&r, &members));
+                        if !waits.is_empty() {
+                            t.push_str("; every member sees its name until these update Noscat: ");
+                            t.push_str(&labels(&members, &waits));
+                        }
+                        t
                     });
                     match s.host {
                         Some(ip) => line(
@@ -1500,14 +1508,13 @@ fn service_rule_text(
         ServiceAccess::Chosen(v) if v.is_empty() => {
             "for chosen devices, none yet (`noscat expose allow`)".into()
         }
-        ServiceAccess::Chosen(v) => format!(
-            "for {}",
-            v.iter()
-                .map(|d| crate::ui::label(members, d))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        ServiceAccess::Chosen(v) => format!("for {}", labels(members, v)),
     }
+}
+
+fn labels(members: &[noscat_client::Member], npubs: &[String]) -> String {
+    let all: Vec<_> = npubs.iter().map(|d| crate::ui::label(members, d)).collect();
+    all.join(", ")
 }
 
 #[cfg(test)]
