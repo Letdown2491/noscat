@@ -140,7 +140,7 @@ Left from the audit before 0.10.0 (the rest of its later items shipped in 0.10.0
 
 - [x] Privacy: members see only the names of services they may use. The advert names those every member may use; each other member is told the rest on its own connection (Services, tag 9). A chosen device on 0.11 or earlier reads only adverts, so its services stay in the advert until it updates, and Access and `noscat expose list` say so. A service a member may not use answers like one that does not exist.
 - [x] Shared names: when a name has moved to another host, the first page a browser loads there carries `Clear-Site-Data: "cache", "storage"`. The proxy knows by a cookie of its own (`noscat-host`), which the hosts never get, so it works once for each browser and across restarts. Checked 2026-12-24 in Chromium 156 and Firefox 153: both clear exactly that name. Cookies stay, because in Chromium `"cookies"` signs out of every shared name.
-- [ ] Android toolchain: AGP, Kotlin and the target SDK are behind; bump them in noscat-android early in the cycle.
+- [x] Android toolchain: AGP, Gradle, Kotlin and the libraries were brought up to date with 0.11.0, and checked again on 2026-12-24. The app builds against Android 17 and still targets 36; target SDK 37 moved to 0.13.0 (`docs/plan-0.13.0.md`). The APK's native libraries are now laid out for phones with 16 KB memory pages too.
 - [ ] Upstream-blocked, watch only: the unsound heapless and lru under nostr and FIPS, the unmaintained crates under nostr-sdk 0.44, openmls and GPUI.
 
 ## Phase 4: release

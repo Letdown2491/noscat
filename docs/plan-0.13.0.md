@@ -82,6 +82,7 @@ Admission is unchanged: links of any kind are members only (ADR 0005).
       scanning, Bluetooth permissions, runs in the existing foreground
       service.
 - [ ] Settings toggle; the member list marks Bluetooth links.
+- [ ] Target SDK 37 (moved here from 0.12.0 on 2026-12-24). From it, Android 17 blocks an app from the local network until the user grants `ACCESS_LOCAL_NETWORK`, and without that the phone cannot connect directly to devices on its own Wi-Fi. The permission is in the same group (Nearby devices) as the Bluetooth ones, so one prompt should cover both. Ask when the app is opened after the update, say in Noscat what stops working without it, and show it when it is refused or taken back later. Check chat, files, screens and pairing on one Wi-Fi network with it granted and refused, and read the rest of Android 17's behavior changes for apps that target it.
 - [ ] Test on the Pixel against a Linux desktop: phone in airplane mode
       with Bluetooth on stays in the mesh through the desktop.
 

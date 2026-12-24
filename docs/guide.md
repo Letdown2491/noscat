@@ -41,8 +41,25 @@ Your devices now talk to each other directly, and everything between them is enc
 | **Chat** | Open **Chat** and pick a device. "Delivered" means the other device has it. | `noscat chat npub1... "See you at seven"` |
 | **Open services** | Share a web app that runs on a computer with **Services > Add service** there. Your other devices list it under **Services** and open it in their browser. You choose which devices may. A phone shares none. | `noscat expose add jellyfin 8096` |
 | **Terminal** | Press the terminal button next to a computer. The first time, that computer asks before it lets a device in. | `noscat shell nas` |
+| **Screen** | [Share the screen](#see-and-control-a-screen) of a computer or phone, then press the screen button next to it on another device. | Only in the apps |
 
 `noscat mesh members` lists your devices with their npub addresses. A file whose connection drops halfway picks up where it stopped. A computer without the desktop app has nobody to ask before it opens a terminal, so allow the device there first, for example with `noscat allow laptop control`.
+
+### See and control a screen
+
+You can use a computer from your phone, or a phone from your computer. The device whose screen you want to see has to share it first. That works on Linux with Wayland, and on Android.
+
+**Share a computer's screen:** in the desktop app, turn on **Settings > Share this screen** and choose the screen in the window your desktop opens.
+
+**Share a phone's screen:** in the Android app, turn on **Settings > Share this phone's screen**. To use the phone from the computer too, press **Open** under **Control from your devices** and turn on Noscat in Android's Accessibility settings. If Android calls that setting restricted, open Noscat's **App info**, choose **Allow restricted settings** in its menu, and try again. Typing on the phone needs Android 13 or later.
+
+Then, on the other device:
+
+1. Press the screen button next to the device. The device being seen asks its owner first, unless you chose always to allow it. A phone asks every time.
+2. To use it rather than just watch, press **Control** on the phone or **Take control** on the computer. That is asked separately.
+3. Press **Just watch** to give control back, or close the window (on a phone, go back) to end the session.
+
+The device being seen always says who is watching, and can stop it at any time. Whoever controls a device can do anything its owner can, so allow only your own devices to do it without asking.
 
 ## Step 4: Take them with you
 
@@ -66,6 +83,8 @@ No computer you can leave on, or a provider that blocks this? [Use a small serve
 | The port is forwarded, but nothing gets through | Your provider may put many homes behind one address (CGNAT). Compare the internet address your router shows with the one a "what is my IP" site shows. If they differ, forwarding can't work: ask your provider for a public address, or use [a small server](server.md). |
 | A device is "online" but never "connected" | It is on another network and can't get through to your reachable device. Check that device first. |
 | A new device waits forever | Nobody has approved it: look at the **Devices** tab in an app, or run `noscat mesh requests`. Or the pairing code was cut short. |
+| There is no screen button next to a device | It isn't sharing its screen, runs a Noscat older than 0.12.0, or can't share: only Linux with Wayland and Android can. |
+| You can see a screen but not control it | On a phone, turn on Noscat in Android's Accessibility settings. On a computer, its desktop must allow it: niri, Sway, Hyprland and others like them do, GNOME and KDE not yet. |
 | The two codes differ | The request comes from another device. Decline it, and try again with a new code. |
 | It says to update first | The device or the mesh runs a Noscat older than 0.11.0. Update it and join again. |
 
@@ -74,6 +93,12 @@ On Linux, the logs of the command line version are in `journalctl --user -u nosc
 ### What if that computer is off?
 
 At home, nothing changes. Devices on different networks may lose each other until it is back. To avoid that, set up a second one the same way: a computer at home and a [small server](server.md) make a good pair, with nothing to configure between them.
+
+### How much data does a screen use?
+
+It depends on how much moves. A phone's screen that barely changed used about 100 MB an hour in our tests. Text that never stopped scrolling on a computer's screen took 2.7 GB an hour, and a picture that moved everywhere took 4.4 GB. On a slow connection Noscat lowers the quality, and uses less.
+
+When two devices can't connect directly, the picture goes through your reachable device, and the viewer says so: "Through" and its name. That device then receives and sends all of that data, which counts if it is a server with a monthly limit. It can't see the picture.
 
 ### What can others still see?
 

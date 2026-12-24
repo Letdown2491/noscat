@@ -99,7 +99,8 @@ The [guide](https://nos.cat/guide.html) goes through all of it step by step, for
 
 - **[Noscat for Android](https://github.com/Letdown2491/noscat-android)**:
   join by scanning a code, then chat, send files, open members' services,
-  forward ports, share the clipboard and open terminals.
+  forward ports, share the clipboard, open terminals, and see and control
+  screens, the phone's own included.
 - **[Noscat for desktop](https://github.com/Letdown2491/noscat-desktop)**
   (Linux): all of that (joining by pasting the code), plus offering this
   computer's services and hosting terminals for other members.
@@ -208,6 +209,10 @@ unless it already allows you; a server with no app refuses until you run
 `noscat allow <you> control` on it. On the host, `noscat sessions` lists
 open sessions and `noscat sessions end <id>` ends one; each is logged in
 `terminal.log` in the state directory.
+
+### Screens
+
+The apps can show and control another device's screen (since 0.12.0): a Linux computer on Wayland or an Android phone, each from the other. The [guide](docs/guide.md#see-and-control-a-screen) shows how. The command line neither shares a screen nor shows one yet.
 
 ### Who may do what
 
