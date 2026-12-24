@@ -1300,6 +1300,12 @@ impl Device {
         Ok(self.inner.dp.peers().await?)
     }
 
+    /// The member that data to `device` goes to next: itself, or the one
+    /// that relays it. `None` while there is no route.
+    pub async fn next_hop(&self, device: &PublicKey) -> Result<Option<PublicKey>, DeviceError> {
+        Ok(self.inner.dp.next_hop(device).await?)
+    }
+
     // ---- relays --------------------------------------------------------
 
     /// Whether the mesh's devices are its relays. Until then both those and

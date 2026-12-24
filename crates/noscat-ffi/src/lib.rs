@@ -2022,6 +2022,12 @@ impl ScreenView {
         self.view.set_limits(limits.into());
     }
 
+    /// The member (npub) that relays the session now; `None` while it is
+    /// direct or no route is known. Blocks briefly; ask every few seconds.
+    pub fn through(&self) -> Option<String> {
+        self.view.through()
+    }
+
     /// End the session. (Not `close`: that releases the Kotlin object.)
     pub fn end(&self) {
         self.view.close();

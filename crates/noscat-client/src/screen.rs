@@ -293,7 +293,7 @@ struct Place<'a> {
 struct SessionLink {
     pk: PublicKey,
     conn: quinn::Connection,
-    route: &'static str,
+    route: String,
     sent: u64,
     received: u64,
 }
@@ -559,7 +559,7 @@ impl Inner {
     async fn session_link(&self, pk: PublicKey, conn: quinn::Connection) -> SessionLink {
         let stats = conn.stats();
         SessionLink {
-            route: self.route(&pk, &conn).await,
+            route: self.route(&pk).await,
             sent: stats.udp_tx.bytes,
             received: stats.udp_rx.bytes,
             pk,
@@ -570,7 +570,7 @@ impl Inner {
     /// How a session's data went, for the log: the route, the round trip
     /// and all that its connection carried since it began.
     async fn link_words(&self, l: &SessionLink) -> String {
-        let (now, stats) = (self.route(&l.pk, &l.conn).await, l.conn.stats());
+        let (now, stats) = (self.route(&l.pk).await, l.conn.stats());
         let first = if now == l.route {
             String::new()
         } else {
@@ -584,12 +584,11 @@ impl Inner {
         )
     }
 
-    async fn route(&self, pk: &PublicKey, conn: &quinn::Connection) -> &'static str {
-        match self.device.peers().await {
-            Ok(p) if p.iter().any(|p| p.device == *pk && p.direct) => "direct",
-            // Without a link of its own, what still flows is relayed.
-            Ok(_) if conn.close_reason().is_none() => "through another member",
-            _ => "route unknown",
+    async fn route(&self, pk: &PublicKey) -> String {
+        match self.device.next_hop(pk).await {
+            Ok(Some(next)) if next == *pk => "direct".into(),
+            Ok(Some(next)) => format!("through {}", noscat_core::npub(&next)),
+            _ => "route unknown".into(),
         }
     }
 
@@ -743,6 +742,17 @@ impl ScreenView {
     /// Other limits from now on; `max_fps` 0 pauses.
     pub fn set_limits(&self, limits: Limits) {
         self.tell(ViewerFrame::Limits(limits));
+    }
+
+    /// The member (npub) that relays the session now; `None` while the two
+    /// devices reach each other directly, or no route is known. The route
+    /// can change during a session: ask again every few seconds.
+    #[must_use]
+    pub fn through(&self) -> Option<String> {
+        let inner = self.inner.upgrade()?;
+        let rt = inner.rt().clone();
+        let next = rt.block_on(inner.device.next_hop(&self.pk)).ok()??;
+        (next != self.pk).then(|| noscat_core::npub(&next))
     }
 
     pub fn close(&self) {

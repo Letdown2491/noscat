@@ -125,7 +125,7 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
 - [ ] Host in the desktop app: portal capture (done), libvpx (done), input through the RemoteDesktop portal where it offers devices (GNOME, KDE; not done, so they are view only) and the virtual pointer and keyboard protocols elsewhere (done; checked in headless Sway). Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
 - [x] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom. Watched a niri desktop from a Pixel 9a on 2026-12-23.
 - [x] Android viewer, control: tap and drag as mouse, two fingers to scroll, long press as right click, on-screen keyboard with a key bar (Esc, Ctrl, Alt, Super). niri ignores its own shortcuts from a virtual keyboard, so the host sends special keys through `/dev/uinput` where it may.
-- [ ] Measure latency and bandwidth over a direct link and through the reachable member, and how much of that member's data an hour of use takes. Decide whether a relayed session needs a limit or a warning.
+- [x] Latency and bandwidth over a direct link and through the reachable member, and how much of that member's data an hour takes: see phase 1. A relayed session has no limit and no warning; the viewers say "Through <device>" while it is relayed.
 
 ## Phase 3: share Android, view on the desktop
 

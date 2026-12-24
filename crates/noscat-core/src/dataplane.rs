@@ -561,6 +561,21 @@ impl Dataplane {
             .collect())
     }
 
+    /// Who gets what is sent to `device` next, by the route used now:
+    /// `device` itself on a direct link, else the member that relays it.
+    /// `None` while there is no route.
+    pub async fn next_hop(&self, device: &PublicKey) -> Result<Option<PublicKey>, DataplaneError> {
+        let Some(peer) = to_peer(device) else {
+            return Ok(None);
+        };
+        let next = self
+            .ep
+            .resolve_next_hop(peer, None)
+            .await
+            .map_err(fips_err)?;
+        Ok(next.and_then(|p| PublicKey::parse(&p.npub()).ok()))
+    }
+
     /// Tell FIPS the network changed (Wi-Fi to cellular, sleep and wake):
     /// rebind sockets and re-probe paths to every member.
     pub async fn network_changed(&self) -> Result<(), DataplaneError> {
