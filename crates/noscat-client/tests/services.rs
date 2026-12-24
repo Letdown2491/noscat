@@ -576,6 +576,7 @@ fn each_service_has_its_own_rule() {
     // hear of it at most once a second, and the last count is announced.
     std::thread::sleep(Duration::from_millis(1100));
     drain(&host_events);
+    let started = Instant::now();
     for _ in 0..5 {
         assert_eq!(by_port(ol), None);
     }
@@ -591,9 +592,11 @@ fn each_service_has_its_own_rule() {
         .try_iter()
         .filter(|e| matches!(e, Event::AccessRefused { peer, .. } if peer == other.npub()))
         .count();
+    // One at once, and one for each second since (a slow machine takes some).
+    let most = started.elapsed().as_secs() + 2;
     assert!(
-        (1..=3).contains(&heard),
-        "5 quick refusals raised {heard} events"
+        (1..=most).contains(&(heard as u64)),
+        "5 quick refusals raised {heard} events, not up to {most}"
     );
 
     assert_eq!(by_port(cl), Some(200));
@@ -647,15 +650,16 @@ fn each_service_has_its_own_rule() {
         (!sees(&chosen) && !sees(&other)).then_some(())
     });
 
-    // The services group comes first, and a block above it.
-    host.set_service_access("site", &ServiceAccess::Everyone)
-        .unwrap();
+    // The services group comes first, and a block above it. Refused before
+    // the service opens to everyone, or it could learn the name in between.
     host.set_access(
         Some(other.npub()),
         noscat_client::AccessGroup::Services,
         Some(noscat_client::AccessRule::Deny),
     )
     .unwrap();
+    host.set_service_access("site", &ServiceAccess::Everyone)
+        .unwrap();
     assert_eq!(by_port(ol), None);
     wait_for("the chosen member to learn of it", || {
         sees(&chosen).then_some(())
@@ -1124,11 +1128,20 @@ fn a_shared_name_fails_over_to_the_next_host_and_stays() {
     // first, which is back, serves.
     b.set_service_access("photos", &ServiceAccess::Everyone)
         .unwrap();
+    // An error page until the opener learns that it may.
     wait_for("the second host again", || {
-        (served_by() == "second").then_some(())
+        let (code, _, body) = get(port, &at, "");
+        (code == 200 && body.starts_with("second ")).then_some(())
     });
     a.set_service_access("photos", &ServiceAccess::Everyone)
         .unwrap();
+    wait_for("the first host's service", || {
+        opener
+            .mesh_services()
+            .iter()
+            .any(|m| m.service.name == "photos" && m.npub == a.npub())
+            .then_some(())
+    });
     drop(b);
     assert_eq!(served_by(), "first");
 
