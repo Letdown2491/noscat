@@ -8,7 +8,7 @@ noscat: a Nostr-native, userspace device mesh. Membership is a Marmot (MLS)
 group carried by Nostr relays, which since 0.11.0 are the devices themselves
 (ADR 0011); data goes device to device over FIPS with QUIC
 streams on top. Packaged as a Rust CLI (`crates/noscat`) and reusable client
-library (`crates/noscat-client`). Version 0.11.0; `docs/releasing.md` is the
+library (`crates/noscat-client`). Version 0.12.0; `docs/releasing.md` is the
 release checklist, `docs/plan-0.11.0.md` the plan 0.11 came from, and
 `docs/adr/` records why things are the way they are. Build/test in the
 podman container only; the host has no toolchain:
@@ -79,15 +79,16 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
   semantics changed. The app-repo agents rely on it being current.
 
 - `crates/noscat-core`: `dataplane` (FIPS), `streams` (QUIC over FIPS),
-  `pace` (files give way to a screen session),
+  `pace` (files give way to a screen session), `screen` (what a screen session sends: video and input),
+  `services` (services offered by name, and the names of `*.localhost` URLs),
   `marmot` (the mesh group: `MeshGroup`, Marmot codecs, Nostr transport;
   `marmot/branches.rs`: agreeing again when two parts of a mesh changed it),
   `device` (the runtime tying them to relays, adverts, the mesh's STUN
   servers; `device/relays.rs`: the switch to built-in relays, the reach
   check and the last resort), `embed` (this device's own relay, the
   `noscat-relay` library, and members' relays reached through the mesh), `apps` (file, text, forward, terminal: the stream protocols),
-  `access` (who may do what to this device: the send, services and control
-  groups, rules in the device's sealed `access.json`).
+  `access` (who may do what to this device: the send, services, control,
+  screen and screen-control groups, rules in the device's sealed `access.json`).
 - `crates/noscat-client`: the reusable client: one `Client` per device,
   identity sources, mesh operations, an event stream, and the app operations
   (`up`/`expose`/`forward`/`send_file`/`send_chat`/stdio), access (rules,
@@ -96,7 +97,9 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
   stream for apps), `proxy.rs` (members' web services at `*.localhost`),
   `suggest.rs` (services this computer could share) and `shared.rs`
   (names served by backup hosts), `names.rs` (which members learn a
-  service's name, and how).
+  service's name, and how), `screen.rs` (screen sessions, shared and
+  viewed; the apps capture, encode and draw) with `screen/plan.rs`
+  (picture size and bitrate for the link).
 - `crates/noscat-ffi`: UniFFI bridge for mobile apps (Kotlin now, Swift later):
   `NoscatClient`, `Event` callback, identity and `mesh_*` functions (which use
   the app's running client for a directory, or run the device for the call).

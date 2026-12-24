@@ -2,7 +2,7 @@
 
 `draft` `optional`
 
-Version: Noscat 0.11.0.
+Version: Noscat 0.12.0.
 
 ---
 

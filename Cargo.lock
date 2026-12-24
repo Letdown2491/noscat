@@ -2605,7 +2605,7 @@ dependencies = [
 
 [[package]]
 name = "noscat"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "noscat-client"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "listeners",
  "noscat-core",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "noscat-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "async-wsocket 0.17.0",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "noscat-ffi"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "noscat-client",
  "noscat-core",
