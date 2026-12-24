@@ -93,13 +93,21 @@ The spike decides how big the rest is. Its code is throwaway; the protocol and h
 
   A stream per frame gains nothing, since a late frame holds up the ones that depend on it anyway. Error correction halves the delay under loss, for about 20% more data and much more code.
 - [x] File transfers during a session: at full speed they fill the link and ruin the video, whichever way it is sent, and stream priority does not help. Sending a file from the viewer delays input to 0.2 to 0.5 s (p95). A transfer that paces itself and slows when the screen connection's round trip rises 15 ms above its lowest keeps 30 fps and input under 50 ms (p95), and still gets 16 Mbit/s beside the video or 22 to 24 Mbit/s the other way, on a 30 Mbit/s link.
-- [ ] Still to measure for sending: links slower than the video (the encoder has to lower its bitrate), a session relayed through a member, and a real phone on Wi-Fi and mobile data.
+- [x] Links slower than the video, measured 2026-12-23 with two clients, the desktop's encoder and a full screen 1920x1200 video, 20 ms each way. The first version lowered the bitrate only while the viewer was behind and raised it again blindly; `plan.rs` now follows what the viewer receives, remembers it, and shrinks the pictures where the encoder cannot make them small enough. It is in the client, so both apps have it. Second half of each run, delay as median and p95:
+
+  | Link | Before | After |
+  |---|---|---|
+  | 5 Mbit/s | 29 fps, 71 and 209 ms, a stall about every 8 s | 30 fps, 64 and 98 ms |
+  | 2 Mbit/s | 13 fps, 617 and 790 ms | 30 fps, 64 and 67 ms, at half the size |
+
+  A link that drops from 20 to 3 Mbit/s runs 0.6 to 0.9 s behind for about 2 s. A switch to a route with a 300 ms round trip keeps 30 fps, at less quality than it could have for about half a minute. The phone's own encoder has not been measured on a slow link.
+- [ ] Still to measure for sending: a session relayed through a member, and a real phone on Wi-Fi and mobile data.
 
 ## Phase 2: share a Wayland desktop, view it on Android
 
 - [x] Protocol (`docs/nip-noscat.md`), after the spike: a screen service: session setup (codec negotiation, size, view only or control), video frames sent the way the spike chose, input events on their own stream, clipboard later. Advertised in the member's advert so apps know who offers a screen.
 - [x] File transfers yield to a screen session, in both directions: every file a device sends while it is in one, to whichever member (`pace.rs`). Measured 2026-12-23 with the real `send_file` on a 30 Mbit/s link with 20 ms each way: video keeps 30 fps with 44 ms (p95) beside a file that gets 14 Mbit/s, and input 37 ms (p95) beside one that gets 21. At 15 Mbit/s the video keeps 30 fps at 87 ms and the file gets 3. A file already going at full speed when the session starts costs one stall of about 0.3 s. What a third device sends to either end does not yield.
-- [ ] The sender skips frames when the viewer falls behind, and lowers the bitrate on slow links.
+- [x] The sender skips frames when the viewer falls behind, and lowers the bitrate, then the picture size, on slow links (`ScreenStream::plan`).
 - [x] Permissions: viewing and controlling, each its own rule in the Access section, with the ask on first use.
 - [ ] Host in the desktop app: portal capture (done), libvpx (done), input through the RemoteDesktop portal where it offers devices (GNOME, KDE; not done, so they are view only) and the virtual pointer and keyboard protocols elsewhere (done; checked in headless Sway). Keep the portal's restore token so unattended access survives restarts where the desktop allows it.
 - [x] Android viewer, view only first: MediaCodec decode on a surface, pinch to zoom. Watched a niri desktop from a Pixel 9a on 2026-12-23.

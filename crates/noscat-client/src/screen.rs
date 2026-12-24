@@ -21,6 +21,10 @@ use nostr::prelude::PublicKey;
 use quinn::SendStream;
 use tokio::sync::{mpsc, oneshot};
 
+mod plan;
+pub use plan::Plan;
+use plan::{Planner, Totals};
+
 use crate::{
     ACCESS_ASK_TIMEOUT, AccessGroup, AccessRule, Client, ClientError, Event, Inner, parse_target,
     revoked,
@@ -88,14 +92,23 @@ pub enum ScreenHostEvent {
 /// Pictures sent and not yet shown by the viewer.
 struct Flow {
     conn: quinn::Connection,
-    waiting: Mutex<VecDeque<(u32, Instant)>>,
+    waiting: Mutex<VecDeque<Waiting>>,
+    /// Bytes of the pictures shown.
+    shown: AtomicU64,
     over: AtomicBool,
+}
+
+struct Waiting {
+    number: u32,
+    since: Instant,
+    len: u64,
 }
 
 impl Flow {
     fn shown(&self, number: u32) {
         let mut w = lock(&self.waiting);
-        while w.front().is_some_and(|(n, _)| *n <= number) {
+        while let Some(p) = w.front().filter(|p| p.number <= number) {
+            self.shown.fetch_add(p.len, Ordering::Relaxed);
             w.pop_front();
         }
     }
@@ -109,6 +122,8 @@ pub struct ScreenStream {
     flow: Arc<Flow>,
     number: u32,
     started: Instant,
+    planner: Planner,
+    sent: u64,
 }
 
 impl ScreenStream {
@@ -125,11 +140,30 @@ impl ScreenStream {
 
     /// Whether to encode another picture now. While the viewer is behind,
     /// skip captures (an encoded picture must be sent, since later ones
-    /// build on it), and lower the bitrate if it lasts.
+    /// build on it).
     #[must_use]
     pub fn ready(&self) -> bool {
-        let oldest = lock(&self.flow.waiting).front().map(|(_, at)| *at);
-        !self.is_over() && oldest.is_none_or(|at| at.elapsed() < self.flow.conn.rtt() + BEHIND)
+        let rtt = self.planner.round_trip(self.flow.conn.rtt());
+        let oldest = lock(&self.flow.waiting).front().map(|p| p.since);
+        !self.is_over() && oldest.is_none_or(|at| at.elapsed() < rtt + BEHIND)
+    }
+
+    /// The size and bitrate to encode with, to suit the link: ask before
+    /// each picture, and while one is held back. `width` and `height`: the
+    /// largest the pictures may be, both even; `fps`: how many a second at
+    /// most. `held`: a picture waits because [`ScreenStream::ready`] says
+    /// no. A plan with another size takes [`ScreenStream::format`] and a
+    /// keyframe.
+    #[must_use]
+    pub fn plan(&mut self, held: bool, width: u32, height: u32, fps: u32) -> Plan {
+        let totals = Totals {
+            pictures: self.number.into(),
+            sent: self.sent,
+            shown: self.flow.shown.load(Ordering::Relaxed),
+        };
+        let rtt = self.flow.conn.rtt();
+        self.planner
+            .plan(Instant::now(), held, rtt, totals, (width, height, fps))
     }
 
     /// Send one encoded picture, captured at `captured`. `false` once the
@@ -139,7 +173,13 @@ impl ScreenStream {
             return false;
         }
         self.number += 1;
-        lock(&self.flow.waiting).push_back((self.number, Instant::now()));
+        let len = data.len() as u64;
+        self.sent += len;
+        lock(&self.flow.waiting).push_back(Waiting {
+            number: self.number,
+            since: Instant::now(),
+            len,
+        });
         let since = captured.saturating_duration_since(self.started);
         self.tx
             .send(ScreenFrame::Picture(Picture {
@@ -387,6 +427,7 @@ impl Inner {
         let flow = Arc::new(Flow {
             conn,
             waiting: Mutex::default(),
+            shown: AtomicU64::new(0),
             over: AtomicBool::new(false),
         });
         let taken = {
@@ -436,6 +477,8 @@ impl Inner {
                 flow: flow.clone(),
                 number: 0,
                 started: Instant::now(),
+                planner: Planner::new(Instant::now()),
+                sent: 0,
             },
         };
         req.waiting().await;

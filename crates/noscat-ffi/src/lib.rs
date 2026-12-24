@@ -1850,6 +1850,15 @@ pub enum ScreenHostEvent {
     },
 }
 
+/// How to encode pictures from now on (new in 0.12.0).
+#[derive(uniffi::Record, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenPlan {
+    pub width: u32,
+    pub height: u32,
+    /// Kilobits a second.
+    pub kbps: u32,
+}
+
 /// This device's end of a session: pictures out, the viewer's wishes in
 /// (new in 0.12.0). Its methods may be called from different threads.
 #[derive(uniffi::Object)]
@@ -1907,6 +1916,19 @@ impl ScreenStream {
     /// it.
     pub fn ready(&self) -> bool {
         self.with(|s| s.ready()).unwrap_or(false)
+    }
+
+    /// The size and bitrate to encode with, to suit the link: ask before
+    /// each picture, and while the viewer is behind (`held`). `width` and
+    /// `height`: the largest the pictures may be, both even. Another size
+    /// takes `format` and a keyframe. Null once the session is over.
+    pub fn plan(&self, held: bool, width: u32, height: u32, fps: u32) -> Option<ScreenPlan> {
+        let p = self.with(|s| s.plan(held, width, height, fps))?;
+        Some(ScreenPlan {
+            width: p.width,
+            height: p.height,
+            kbps: p.kbps,
+        })
     }
 
     /// Send one encoded picture, just captured. `false` once the session is
