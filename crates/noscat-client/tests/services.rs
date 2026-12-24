@@ -878,7 +878,10 @@ fn a_service_on_the_lan_is_opened_by_name_by_chosen_devices_only() {
     );
 
     // A member learns of it once chosen, without its address or port.
-    assert!(member.mesh_services().is_empty(), "nobody chosen yet");
+    // It was for everyone at first, so its name may still be on its way out.
+    wait_for("nobody to see it before they are chosen", || {
+        member.mesh_services().is_empty().then_some(())
+    });
     let choose = |who: Vec<String>| {
         host.set_service_access("printer", &ServiceAccess::Chosen(who))
             .unwrap();
@@ -1070,12 +1073,31 @@ fn a_shared_name_fails_over_to_the_next_host_and_stays() {
     // Hosts share the origin, so none may register a service worker.
     assert_eq!(get(port, &at, "Service-Worker: script\r\n").0, 403);
 
+    // A browser is told to remember the host it is with.
+    let load = "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+    let mark = |headers: &str| {
+        let at = headers.find("noscat-host=")?;
+        headers[at..].split(';').next().map(str::to_string)
+    };
+    let page = |mark: &str| get(port, &at, &format!("{load}Cookie: {mark}\r\n")).1;
+    let first = mark(&get(port, &at, load).1).expect("marked at the first page");
+    assert_eq!(mark(&page(&first)), None, "once");
+
     // The first stops letting the opener in: the next connection goes to
     // the second, and stays there when the first is back.
     a.set_service_access("photos", &ServiceAccess::Nobody)
         .unwrap();
     assert_eq!(served_by(), "second");
     assert_eq!(opener.shared_host("photos"), Some(host(&b)));
+    // Its first page there has it forget what the first host left.
+    let headers = page(&first);
+    assert!(
+        headers.contains("Clear-Site-Data: \"cache\", \"storage\""),
+        "{headers}"
+    );
+    let second = mark(&headers).expect("marked again");
+    assert_ne!(first, second);
+    assert!(!page(&second).contains("Clear-Site-Data"), "once");
     a.set_service_access("photos", &ServiceAccess::Everyone)
         .unwrap();
     assert_eq!(

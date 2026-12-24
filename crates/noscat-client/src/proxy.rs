@@ -682,16 +682,100 @@ where
     }
 }
 
+/// The cookie that tells which host of a shared name a browser was last
+/// with. The proxy's own: hosts never get it.
+const HOST_COOKIE: &str = "noscat-host";
+
+/// What [`HOST_COOKIE`] says for a host: the same after a restart.
+fn host_mark(h: &crate::SharedHost) -> String {
+    use sha2::Digest as _;
+    let hash = sha2::Sha256::digest(format!("{}/{}", h.npub, h.service));
+    hash[..8].iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// A request to a shared name as its host gets it, without
+/// [`HOST_COOKIE`], and the headers to add to the answer.
+///
+/// Hosts share the name's origin, so a browser would show the next one
+/// what the last one left: cached pages and stored data. The first page a
+/// browser loads after the name moved has it forget those, and asks for
+/// the page whole, since the last host's version says nothing about this
+/// one's. Cookies stay: Chromium forgets those of every shared name at
+/// once. Only a page load does this, not what an open page fetches, or the
+/// new page would lose what it has just stored.
+fn for_host(raw: &[u8], head: &Head, mark: &str) -> (Vec<u8>, String) {
+    let text = String::from_utf8_lossy(raw);
+    let mut seen = None;
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        let cookies = line
+            .split_once(':')
+            .filter(|(n, v)| n.eq_ignore_ascii_case("cookie") && v.contains(HOST_COOKIE));
+        let Some((name, value)) = cookies else {
+            lines.push(line.to_string());
+            continue;
+        };
+        let kept: Vec<&str> = value
+            .trim()
+            .split(';')
+            .map(str::trim)
+            .filter(|c| match c.split_once('=') {
+                Some((HOST_COOKIE, v)) => {
+                    seen = Some(v.to_string());
+                    false
+                }
+                _ => true,
+            })
+            .collect();
+        if !kept.is_empty() {
+            lines.push(format!("{name}: {}\r\n", kept.join("; ")));
+        }
+    }
+    let loads = head.fetch_mode.as_deref() == Some("navigate")
+        && head.fetch_dest.as_deref() == Some("document");
+    let mut add = String::new();
+    if loads && seen.as_deref() != Some(mark) {
+        if seen.is_some() {
+            lines.retain(|l| {
+                !l.split_once(':').is_some_and(|(n, _)| {
+                    n.eq_ignore_ascii_case("if-none-match")
+                        || n.eq_ignore_ascii_case("if-modified-since")
+                })
+            });
+            add.push_str("Clear-Site-Data: \"cache\", \"storage\"\r\n");
+        }
+        // Browsers keep a cookie 400 days at most.
+        let _ = write!(
+            add,
+            "Set-Cookie: {HOST_COOKIE}={mark}; Path=/; Max-Age=34560000; HttpOnly; SameSite=Lax\r\n"
+        );
+    }
+    (lines.concat().into_bytes(), add)
+}
+
+/// What the response side needs to know of a request.
+#[derive(Debug, Default)]
+struct Asked {
+    /// A reply to HEAD has no body, whatever its headers say.
+    method: String,
+    /// Header lines to add to the answer.
+    add: String,
+}
+
 /// Requests from the browser to the service, each one checked, until the
 /// browser closes (or upgrades the connection, after which bytes pass
-/// raw). The first head is already read and checked.
+/// raw). The first head is already read and checked. `shared`: a shared
+/// name's host ([`host_mark`]).
 async fn requests<R, W>(
     r: &mut R,
     w: &mut W,
     first: Vec<u8>,
     head: Head,
-    methods: tokio::sync::mpsc::UnboundedSender<String>,
-    shared: bool,
+    asked: tokio::sync::mpsc::UnboundedSender<Asked>,
+    shared: Option<&str>,
 ) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
@@ -700,9 +784,14 @@ where
     let host = head.host.clone();
     let (mut raw, mut head) = (first, head);
     loop {
-        // The response side needs each request's method (a reply to HEAD
-        // has no body, whatever its headers say).
-        let _ = methods.send(head.method.clone());
+        let mut add = String::new();
+        if let Some(mark) = shared {
+            (raw, add) = for_host(&raw, &head, mark);
+        }
+        let _ = asked.send(Asked {
+            method: head.method.clone(),
+            add,
+        });
         w.write_all(&raw).await?;
         copy_body(r, w, head.body, Some(BODY_IDLE)).await?;
         if head.upgrade {
@@ -716,7 +805,7 @@ where
         let Some(next) = next? else { break };
         let parsed =
             parse_head(&next).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        if parsed.host != host || !allowed(&parsed) || (shared && parsed.service_worker) {
+        if parsed.host != host || !allowed(&parsed) || (shared.is_some() && parsed.service_worker) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "a later request on the connection was refused",
@@ -811,11 +900,11 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
 
 /// Responses from the service to the browser, head by head, until the
 /// service closes (or switches protocols, after which bytes pass raw).
-/// `methods` names each request in order.
+/// `asked` tells of each request in order.
 async fn responses<R, W>(
     r: &mut R,
     w: &mut W,
-    mut methods: tokio::sync::mpsc::UnboundedReceiver<String>,
+    mut asked: tokio::sync::mpsc::UnboundedReceiver<Asked>,
 ) -> io::Result<()>
 where
     R: AsyncBufRead + Unpin,
@@ -827,16 +916,24 @@ where
         };
         let head =
             response_head(&raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        w.write_all(&head.raw).await?;
-        if head.status == 101 {
-            tokio::io::copy(r, w).await?;
-            return Ok(());
-        }
         if (100..200).contains(&head.status) {
+            w.write_all(&head.raw).await?;
+            if head.status == 101 {
+                tokio::io::copy(r, w).await?;
+                return Ok(());
+            }
             continue; // an interim response; the final one follows
         }
-        let method = methods.recv().await.unwrap_or_default();
-        let body = if method == "HEAD" || head.status == 204 || head.status == 304 {
+        let to = asked.recv().await.unwrap_or_default();
+        let (status_line, rest) = head.raw.split_at(
+            head.raw
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(0, |i| i + 1),
+        );
+        w.write_all(&[status_line, to.add.as_bytes(), rest].concat())
+            .await?;
+        let body = if to.method == "HEAD" || head.status == 204 || head.status == 304 {
             Body::None
         } else if let Some(body) = head.body {
             body
@@ -1002,7 +1099,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         };
         let (up_rd, mut up_wr) = up.into_split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let to_service = requests(&mut rd, &mut up_wr, raw, head, tx, false);
+        let to_service = requests(&mut rd, &mut up_wr, raw, head, tx, None);
         let to_browser = async {
             responses(&mut BufReader::new(up_rd), &mut wr, rx).await?;
             wr.shutdown().await
@@ -1033,7 +1130,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
         }
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let to_service = requests(&mut rd, &mut send, raw, head, tx, false);
+    let to_service = requests(&mut rd, &mut send, raw, head, tx, None);
     let to_browser = async {
         responses(&mut BufReader::new(&mut recv), &mut wr, rx).await?;
         wr.shutdown().await
@@ -1138,7 +1235,7 @@ async fn shared(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .served_by(name, i);
-                opened = Some((send, recv));
+                opened = Some((host_mark(h), send, recv));
                 break;
             }
             Err(e) => why.push(format!(
@@ -1148,7 +1245,7 @@ async fn shared(
             )),
         }
     }
-    let Some((mut send, mut recv)) = opened else {
+    let Some((mark, mut send, mut recv)) = opened else {
         return page(
             &mut wr,
             502,
@@ -1162,7 +1259,7 @@ async fn shared(
         .await;
     };
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let to_service = requests(&mut rd, &mut send, raw, head, tx, true);
+    let to_service = requests(&mut rd, &mut send, raw, head, tx, Some(&mark));
     let to_browser = async {
         responses(&mut BufReader::new(&mut recv), &mut wr, rx).await?;
         wr.shutdown().await
@@ -1682,7 +1779,7 @@ mod tests {
             first.as_bytes().to_vec(),
             head(first),
             tokio::sync::mpsc::unbounded_channel().0,
-            false,
+            None,
         )
         .await
         .unwrap();
@@ -1700,12 +1797,44 @@ mod tests {
                 .into_bytes(),
             head("GET / HTTP/1.1\r\nHost: s.pi.localhost:7080\r\n\r\n"),
             tokio::sync::mpsc::unbounded_channel().0,
-            false,
+            None,
         )
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert!(!String::from_utf8(out).unwrap().contains("evil"));
+    }
+
+    #[test]
+    fn a_browser_forgets_the_last_host_once() {
+        let ask = |fetch: &str, cookie: &str| {
+            let raw = format!(
+                "GET / HTTP/1.1\r\nHost: p.shared.localhost\r\n{fetch}{cookie}If-None-Match: \"1\"\r\n\r\n"
+            );
+            let (raw, add) = for_host(raw.as_bytes(), &head(&raw), "new");
+            (String::from_utf8(raw).unwrap(), add)
+        };
+        let load = "Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n";
+        // The first visit: only remembered.
+        let (raw, add) = ask(load, "Cookie: sid=1\r\n");
+        assert!(raw.contains("Cookie: sid=1\r\n") && raw.contains("If-None-Match"));
+        assert!(add.starts_with("Set-Cookie: noscat-host=new; ") && add.ends_with("\r\n"));
+        // It was with another host: forget, once, and ask for it whole.
+        let (raw, add) = ask(load, "Cookie: sid=1; noscat-host=old; b=2\r\n");
+        assert!(raw.contains("Cookie: sid=1; b=2\r\n"), "{raw}");
+        assert!(!raw.contains("If-None-Match") && raw.ends_with("\r\n\r\n"));
+        assert!(add.starts_with("Clear-Site-Data: \"cache\", \"storage\"\r\nSet-Cookie: "));
+        // The same host, or no page load: nothing, and the host never sees
+        // the mark.
+        for (fetch, mark) in [
+            (load, "new"),
+            ("Sec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n", "old"),
+            ("", "old"),
+        ] {
+            let (raw, add) = ask(fetch, &format!("cookie: noscat-host={mark}\r\n"));
+            assert_eq!(add, "");
+            assert!(!raw.to_lowercase().contains("cookie") && raw.contains("If-None-Match"));
+        }
     }
 
     #[test]
@@ -1742,7 +1871,11 @@ HTTP/1.1 304 Not Modified\r\n\r\n\
 HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\nraw bytes";
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         for m in ["GET", "HEAD", "POST", "GET", "GET"] {
-            tx.send(m.to_string()).unwrap();
+            tx.send(Asked {
+                method: m.to_string(),
+                add: String::new(),
+            })
+            .unwrap();
         }
         let mut out = Vec::new();
         responses(&mut BufReader::new(from_service), &mut out, rx)
