@@ -55,7 +55,7 @@
       <div class="facts">
         <span>Linux</span><span>macOS</span><span>Windows</span><span>FreeBSD</span><span>Android</span><span>x86_64</span><span>ARM64</span>
       </div>
-      <p class="note">Version 0.11.0, MIT licensed, written in Rust.</p>
+      <p class="note">Version 0.12.0, MIT licensed, written in Rust.</p>
     </div>
 
     <div class="term" role="img" aria-label="A terminal: a Raspberry Pi creates a mesh, a laptop asks to join, both show the same code, the Pi lets it in, and the laptop sends a file and opens a shell on the Pi.">
@@ -142,7 +142,7 @@ invite npub1f3a…2vd
   <div class="wrap">
     <div class="section-head">
       <h2>What members can do</h2>
-      <p class="lede">Only members can connect to a device, and each device sets what every member may do to it: send it files and messages, use each of its services, or open a terminal on it. A device it stops trusting can be blocked without leaving the mesh.</p>
+      <p class="lede">Only members can connect to a device, and each device sets what every member may do to it: send it files and messages, use each of its services, open a terminal on it, or see and control its screen. A device it stops trusting can be blocked without leaving the mesh.</p>
     </div>
     <div class="verbs">
       <div class="verb"><h3>Send files</h3><p>Interrupted transfers resume, and each file is checked against its SHA-256 on arrival.</p><code>noscat send ./report.pdf npub1…</code></div>
@@ -191,7 +191,7 @@ scoop install noscat</pre><button type="button">copy</button></div>
       </div>
       <div class="panel" role="tabpanel" id="p-nix" aria-labelledby="tab-nix" hidden>
         <div class="snippet"><pre>nix run github:Letdown2491/noscat</pre><button type="button">copy</button></div>
-        <p>Linux and macOS, x86_64 and aarch64. Builds <code>main</code>; add <code>?ref=v0.11.0</code> for the release.</p>
+        <p>Linux and macOS, x86_64 and aarch64. Builds <code>main</code>; add <code>?ref=v0.12.0</code> for the release.</p>
       </div>
       <div class="panel" role="tabpanel" id="p-cargo" aria-labelledby="tab-cargo" hidden>
         <div class="snippet"><pre>cargo install --locked noscat</pre><button type="button">copy</button></div>
@@ -215,12 +215,12 @@ scoop install noscat</pre><button type="button">copy</button></div>
       </div>
       <div class="app">
         <h3>Noscat for desktop</h3>
-        <p>A native Linux app written in Rust, with chat, file transfer, members' services in the browser, port forwards, clipboard sharing and terminals, including hosting terminals for other members. Its Access page sets who may use what, and shows what was refused.</p>
+        <p>A native Linux app written in Rust, with chat, file transfer, members' services in the browser, port forwards, clipboard sharing, terminals, and other devices' screens to see and control. It can host terminals and, on Wayland, share its own screen. Its Access page sets who may use what, and shows what was refused.</p>
         <a href="https://github.com/Letdown2491/noscat-desktop/releases">Download from releases</a>
       </div>
       <div class="app">
         <h3>Noscat for Android</h3>
-        <p>A native Kotlin app. Join a mesh by scanning a member's QR code, then chat, send files, open members' services in the browser, forward ports, open terminals and choose which devices may send to the phone.</p>
+        <p>A native Kotlin app. Join a mesh by scanning a member's QR code, then chat, send files, open members' services in the browser, forward ports, open terminals, see and control a computer's screen or show the phone's own, and choose which devices may send to the phone.</p>
         <a href="https://github.com/Letdown2491/noscat-android/releases">Get the APK</a>
       </div>
     </div>
@@ -243,7 +243,7 @@ scoop install noscat</pre><button type="button">copy</button></div>
 
 <footer>
   <div class="wrap">
-    <span>Noscat 0.11.0, MIT licensed</span>
+    <span>Noscat 0.12.0, MIT licensed</span>
     <span class="footlinks"><a href="https://github.com/Letdown2491/noscat">Source</a><a href="https://github.com/Letdown2491/noscat/issues">Issues</a><a href="https://github.com/Letdown2491/noscat/releases">Releases</a></span>
   </div>
 </footer>
