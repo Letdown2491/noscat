@@ -1,6 +1,6 @@
 # noscat 0.12.0 plan: view and control a device
 
-0.12.0 adds a **Screen** action to every member that allows it: click it in the desktop app or the Android app (or run `noscat screen <device>`) to see that device's screen and control it. It ships in lockstep in noscat, noscat-desktop and noscat-android. It builds on 0.6.0 (the terminal) and 0.10.0 (the Access section). Its number changed each time the roadmap was re-cut. **0.12.0 covers Linux and Android**, for sharing and viewing, and the browser viewer for the CLI. macOS is 0.15.0 (`docs/plan-0.15.0.md`); Windows comes with it, or here if it fits.
+0.12.0 adds a **Screen** action to every member that allows it: click it in the desktop app or the Android app (or run `noscat screen <device>`) to see that device's screen and control it. It ships in lockstep in noscat, noscat-desktop and noscat-android. It builds on 0.6.0 (the terminal) and 0.10.0 (the Access section). Its number changed each time the roadmap was re-cut. **0.12.0 covers Linux on Wayland and Android**, for sharing and viewing; the browser viewer for the CLI comes later. macOS is 0.15.0 (`docs/plan-0.15.0.md`); Windows comes with it, or here if it fits.
 
 Renumbered on 2026-12-19, when a relay in every device became 0.11.0 (`docs/plan-0.11.0.md`): this was 0.11.0.
 
@@ -146,8 +146,8 @@ Left from the audit before 0.10.0 (the rest of its later items shipped in 0.10.0
 ## Phase 4: release
 
 - [x] Settings in the desktop app's Access section and the CLI, a visible indicator while someone is viewing or controlling, and a way to end either.
-- [ ] Docs in all three repos, packaging, CI, and the
-      lockstep release per `docs/releasing.md`.
+- [x] Docs in all three repos, packaging and CI. The Linux packages were installed and tried on Ubuntu, Debian, Fedora and Alpine, and every CI job passed on 2026-12-24.
+- [ ] The lockstep release per `docs/releasing.md`: noscat first, then the desktop and Android apps.
 
 ## Moved out of 0.12.0
 
