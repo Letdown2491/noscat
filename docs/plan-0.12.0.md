@@ -147,7 +147,7 @@ Left from the audit before 0.10.0 (the rest of its later items shipped in 0.10.0
 
 - [x] Settings in the desktop app's Access section and the CLI, a visible indicator while someone is viewing or controlling, and a way to end either.
 - [x] Docs in all three repos, packaging and CI. The Linux packages were installed and tried on Ubuntu, Debian, Fedora and Alpine, and every CI job passed on 2026-12-24.
-- [ ] The lockstep release per `docs/releasing.md`: noscat first, then the desktop and Android apps.
+- [x] The lockstep release per `docs/releasing.md`: noscat, the desktop app and the Android app, all on 2026-12-24.
 
 ## Moved out of 0.12.0
 
