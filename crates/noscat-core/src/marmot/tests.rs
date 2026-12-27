@@ -960,6 +960,33 @@ fn a_readmission_must_be_into_the_same_mesh() {
     assert_eq!(b.g.name().unwrap(), "home");
 }
 
+/// A removed device still knows the group id and holds its old group, so it
+/// can answer a member that fell behind. That must not move the member off
+/// the mesh, nor use up the key package a real member answers with.
+#[test]
+fn a_removed_device_cannot_readmit_a_member() {
+    let [mut a, mut b, mut c, mut d] = mesh_of_four();
+    remove(&mut a, d.pk(), &mut [&mut b, &mut c]);
+    commit_away(&mut a, &mut [&mut c], MAX_REWIND_EPOCHS + 2);
+    let kp = b.g.key_package_event().unwrap();
+    let theirs = d.g.readmit(&kp).unwrap();
+    d.g.confirm().unwrap();
+    let branch = b.g.branch();
+    assert!(matches!(
+        b.g.accept_readmission(&d.g.wrap_welcome(&theirs.welcomes[0]).unwrap()),
+        Err(MeshError::Welcome(_))
+    ));
+    assert_eq!(b.g.branch(), branch);
+    assert_eq!(b.roster(), set(&[&a, &b, &c]));
+
+    let out = a.g.readmit(&kp).unwrap();
+    a.g.confirm().unwrap();
+    b.g.accept_readmission(&a.g.wrap_welcome(&out.welcomes[0]).unwrap())
+        .unwrap()
+        .expect("readmitted");
+    assert_eq!(b.g.branch(), a.g.branch());
+}
+
 /// Four devices, all in step: a, b, c and d.
 fn mesh_of_four() -> [Dev; 4] {
     let (mut a, mut b) = mesh_of_two();

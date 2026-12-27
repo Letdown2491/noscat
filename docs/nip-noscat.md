@@ -313,9 +313,11 @@ A device that can read a commit that removes its leaf and adds its own pubkey ag
 A device that joined destroys the keys of the key packages it had. If the change that added it then loses to another one, a member can add it again with a package it finds on a relay that has not deleted it yet, and the device cannot open that Welcome while every member lists it. So a device that gets a Welcome for a package it had before it joined, other than the one it joined with, publishes a fresh key package and sends that Welcome's author the plain join request, without branch tags. A request without them went to one member only, which SHOULD answer without waiting for a turn (since Noscat 0.11.0).
 
 A requester that holds group state accepts a Welcome, while in the mesh,
-for one of its key packages into the same MLS group (the group id is known
-only to members), from an admin of the resulting group, and replaces its
-group state with the new one. Devices before 0.8.0 ignore the branch tags
+for one of its key packages into the same MLS group, from an admin of the
+resulting group, and replaces its group state with the new one. The
+Welcome's author MUST also be a member in the group state the requester
+still holds: a removed device still knows the group id, and could
+otherwise take the requester into a group of its own. Devices before 0.8.0 ignore the branch tags
 and answer a member's request only by resending a Welcome they owe.
 
 A device keeps at most its two newest key packages. While it is in no

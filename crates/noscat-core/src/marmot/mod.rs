@@ -2131,7 +2131,8 @@ impl MeshGroup {
         if self.group.is_some() {
             return Err(MeshError::AlreadyInMesh);
         }
-        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, inviters, None)? else {
+        let expected = (!inviters.is_empty()).then_some(inviters);
+        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, expected, None)? else {
             return Ok(None);
         };
         let scanned = inviters.first().map(xonly);
@@ -2156,7 +2157,7 @@ impl MeshGroup {
     fn open_welcome(
         &self,
         gift_wrap: &Event,
-        inviters: &[PublicKey],
+        inviters: Option<&[PublicKey]>,
         group_id: Option<&str>,
     ) -> Result<Option<(Provider, MlsGroup, String)>, MeshError> {
         let Some(env) = transport::unwrap_welcome(&self.keys, gift_wrap)? else {
@@ -2170,7 +2171,7 @@ impl MeshGroup {
         {
             return Ok(None);
         }
-        if !inviters.is_empty() && !inviters.contains(&env.sender) {
+        if inviters.is_some_and(|i| !i.contains(&env.sender)) {
             return Err(MeshError::Welcome(
                 "the invitation is not from the expected device".into(),
             ));
@@ -2459,10 +2460,11 @@ impl MeshGroup {
     }
 
     /// Take a readmission into the mesh this device is in: a Welcome for
-    /// one of its key packages into the same MLS group (its id is private
-    /// to the members). The device's group state is replaced; it starts at
-    /// the current epoch. `Ok(None)` for a gift wrap that is not such a
-    /// Welcome.
+    /// one of its key packages into the same MLS group, from a device in
+    /// the roster it still holds (the group id alone proves nothing: a
+    /// removed device knows it too). The device's group state is replaced;
+    /// it starts at the current epoch. `Ok(None)` for a gift wrap that is
+    /// not such a Welcome.
     pub fn accept_readmission(
         &mut self,
         gift_wrap: &Event,
@@ -2473,7 +2475,10 @@ impl MeshGroup {
         if self.meta.key_packages.is_empty() {
             return Ok(None);
         }
-        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, &[], Some(&gid))? else {
+        let roster = self.roster();
+        let Some((trial, group, welcome)) =
+            self.open_welcome(gift_wrap, Some(&roster), Some(&gid))?
+        else {
             return Ok(None);
         };
         let owed = std::mem::take(&mut self.meta.owed_welcomes);

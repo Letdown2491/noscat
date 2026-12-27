@@ -34,3 +34,9 @@ Such a device notices it is behind (undecryptable events for its routing id that
 ## Since 0.11.0
 
 A request can be settled by the time a member answers it: the branches met while the member waited for its turn, or the member had just started and read a request from minutes ago. The readmission then hit a healthy device, which read the commit, took it for its removal and deleted the key package its Welcome was for, so it was out of the mesh for good. Updating devices one after the other made this likely. Now a member does not answer when it has heard the requester on its branch since the request, or when it changed branches itself while waiting. And a device that reads a commit removing it and adding it back keeps its state until the Welcome comes, which also protects it from members that still run an older version.
+
+## Whose readmission a device takes (issue #25)
+
+Up to 0.12.0 a device took a Welcome into its mesh from any admin of the group the Welcome describes. The group id does not prove membership: a removed device still knows it, so it could answer a member that fell behind with a group of its own. Now the author must be in the roster the device still holds. A rejoin request goes to exactly the devices in that roster, so every member that answers one passes the check.
+
+This cannot help a device that also missed the removal: the removed device is still in its roster, and nothing it holds says otherwise.
