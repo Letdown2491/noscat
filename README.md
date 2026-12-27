@@ -224,7 +224,7 @@ to answer (a server running `noscat up`) refuses it unless you allow it
 ahead of time. The rules stay on the device; other members never see
 them.
 
-A change applies at once to what is already open: denying a member ends its open forwards, incoming files or shell sessions in that group. A member removed from the mesh loses what you allowed it and keeps what you denied, so if it is added back it starts from the defaults.
+A change applies at once to what is already open: denying a member ends its open forwards, incoming files or shell sessions in that group, and tightening a rule to `ask` ends sessions that a rule or an earlier prompt had let in. A member removed from the mesh loses what you allowed it and keeps what you denied, so if it is added back it starts from the defaults.
 
 ```
 noscat access                      # the rules, and recent refused or asked requests
@@ -260,7 +260,7 @@ noscat chat <npub> lunch at noon?
 noscat clip <npub>                     # your clipboard becomes theirs
 ```
 
-Received files go to `~/Downloads` (`up --out <dir>` changes it).
+Received files go to `~/Downloads` (`up --out <dir>` changes it). Received clipboard text is printed and kept in memory; `copy` in the `up` chat puts the last one on the system clipboard instead of replacing it automatically.
 
 ### Ports
 
@@ -379,6 +379,7 @@ to                       # list members
 to laptop                # pick one by name or npub prefix
 hello from the server    # every following line goes to them
 clip                     # share your clipboard
+copy                     # put the last text a member shared on your clipboard
 invite <npub>            # add a device that asked to join
 ```
 

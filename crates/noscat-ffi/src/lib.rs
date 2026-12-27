@@ -573,7 +573,8 @@ pub enum Event {
         peer: String,
         text: String,
     },
-    /// A member shared its clipboard.
+    /// A member shared its clipboard. Show it to the user and apply it to
+    /// the system clipboard only on an explicit user action.
     Clipboard {
         peer: String,
         text: String,

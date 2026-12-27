@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -132,13 +132,24 @@ impl Kept {
 }
 
 pub struct Host {
-    pub relay: Arc<noscat_relay::Relay>,
+    relay: RwLock<Arc<noscat_relay::Relay>>,
     kept: Mutex<Kept>,
-    serve: noscat_relay::Embedded,
+    serve: RwLock<noscat_relay::Embedded>,
+    background: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    dir: PathBuf,
+    me: PublicKey,
+}
+
+fn spawn_background(relay: Arc<noscat_relay::Relay>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(e) = relay.background().await {
+            tracing::warn!("own relay: {e:#}");
+        }
+    })
 }
 
 impl Host {
-    pub fn open(dir: &Path, me: &PublicKey) -> anyhow::Result<Self> {
+    fn open_relay(dir: &Path, me: &PublicKey) -> anyhow::Result<Arc<noscat_relay::Relay>> {
         let get = |k: &str| match k {
             "RELAY_URL" => Some(url_of(me)),
             "WORKING_DIR" => Some(dir.join("relay").display().to_string()),
@@ -151,7 +162,7 @@ impl Host {
             config.any_clock = true;
             noscat_relay::Relay::open_embedded(config)
         };
-        let relay = open().or_else(|e| {
+        open().or_else(|e| {
             // Damaged, or from a newer version. The other members have what
             // was in it.
             let aside = dir.join("relay-unreadable");
@@ -159,17 +170,72 @@ impl Host {
             std::fs::rename(dir.join("relay"), &aside)?;
             tracing::warn!(to = %aside.display(), "this device's relay starts empty, its old store is set aside: {e:#}");
             open()
-        })?;
-        relay.set_members([*me].into());
-        Ok(Self {
-            serve: noscat_relay::Embedded::new(relay.clone()),
-            relay,
-            kept: Mutex::new(Kept::new()),
         })
+    }
+
+    pub fn open(dir: &Path, me: &PublicKey) -> anyhow::Result<Self> {
+        let relay = Self::open_relay(dir, me)?;
+        relay.set_members([*me].into());
+        let background = spawn_background(relay.clone());
+        Ok(Self {
+            serve: RwLock::new(noscat_relay::Embedded::new(relay.clone())),
+            relay: RwLock::new(relay),
+            kept: Mutex::new(Kept::new()),
+            background: Mutex::new(Some(background)),
+            dir: dir.to_path_buf(),
+            me: *me,
+        })
+    }
+
+    /// The current relay handle.
+    pub fn relay(&self) -> Arc<noscat_relay::Relay> {
+        self.relay.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// Forget the relay store when the mesh is left or replaced, so events
+    /// from an old mesh do not remain readable to a new one.
+    pub async fn reset(&self) -> anyhow::Result<()> {
+        if let Some(h) = self
+            .background
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            h.abort();
+        }
+        let old = self.relay();
+        old.close().await;
+        let _ = std::fs::remove_dir_all(self.dir.join("relay"));
+        let _ = std::fs::remove_dir_all(self.dir.join("relay-unreadable"));
+        let relay = Self::open_relay(&self.dir, &self.me)?;
+        relay.set_members([self.me].into());
+        let serve = noscat_relay::Embedded::new(relay.clone());
+        let background = spawn_background(relay.clone());
+        *self.relay.write().unwrap_or_else(|p| p.into_inner()) = relay;
+        *self.serve.write().unwrap_or_else(|p| p.into_inner()) = serve;
+        *self.background.lock().unwrap_or_else(|p| p.into_inner()) = Some(background);
+        Ok(())
+    }
+
+    /// Stop the relay and its background task.
+    pub async fn close(&self) {
+        if let Some(h) = self
+            .background
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            h.abort();
+        }
+        self.relay().close().await;
     }
 
     /// Keep a group event for the members that cannot get it elsewhere.
     pub async fn keep(&self, e: &Event, worth: Worth) {
+        if e.verify().is_err() {
+            tracing::warn!("own relay: refusing an event with an invalid signature");
+            return;
+        }
         let size = noscat_relay::stored_size(e);
         if !self
             .kept
@@ -179,7 +245,7 @@ impl Host {
         {
             return;
         }
-        if let Err(err) = self.relay.keep(e).await {
+        if let Err(err) = self.relay().keep(e).await {
             tracing::warn!("own relay: {err:#}");
         }
     }
@@ -187,7 +253,21 @@ impl Host {
     /// A stream a device opened to this relay. Each device gets an address
     /// of its own, so the relay's limits count per device.
     pub async fn serve(&self, from: &PublicKey, s: SendStream, r: RecvStream) {
-        self.serve.serve(tokio::io::join(r, s), address(from)).await;
+        let serve = self.serve.read().unwrap_or_else(|p| p.into_inner()).clone();
+        serve.serve(tokio::io::join(r, s), address(from)).await;
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(h) = self
+            .background
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            h.abort();
+        }
     }
 }
 
@@ -308,9 +388,14 @@ impl MeshTransport {
             .ok_or_else(|| Error::other("only this mesh's own relays are used"))?;
         if to == self.me {
             let (near, far) = tokio::io::duplex(256 << 10);
-            let host = self.host.clone();
+            let serve = self
+                .host
+                .serve
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
             let me = self.me;
-            tokio::spawn(async move { host.serve.serve(far, address(&me)).await });
+            tokio::spawn(async move { serve.serve(far, address(&me)).await });
             let ws = websocket(near).await?;
             self.opened.send_modify(|m| *m.entry(to).or_default() += 1);
             return Ok(ws);

@@ -76,8 +76,20 @@ const PROBE_INTERVAL: Duration = Duration::from_secs(30);
 /// less and less often, down to this (each probe pings for seconds: a
 /// phone's radio and battery pay for it).
 const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(600);
-/// Default receive cap per file transfer: 64 GiB.
-pub const MAX_INCOMING_BYTES: u64 = 64 << 30;
+/// Default receive cap per file transfer: 4 GiB.
+pub const MAX_INCOMING_BYTES: u64 = 4 << 30;
+/// Aggregate cap on concurrent incoming file offers, unless one transfer's
+/// configured cap is larger.
+const MAX_INCOMING_TOTAL_BYTES: u64 = 8 << 30;
+/// At most this many incoming file transfers at once.
+const MAX_INCOMING_FILES: usize = 8;
+/// At most this many inbound QUIC streams handled at once across all members.
+const MAX_INCOMING_STREAMS: usize = 512;
+/// At most this many unanswered access prompts at once.
+const MAX_PENDING_ASKS: usize = 64;
+/// At most this many hosted terminal sessions at once, and per member.
+const MAX_TERMINAL_SESSIONS: usize = 16;
+const MAX_TERMINAL_PER_PEER: usize = 4;
 /// Default UDP port for a reachable device.
 pub const DEFAULT_LISTEN_PORT: u16 = 41641;
 /// How long an asked access request waits for an answer before it counts
@@ -358,7 +370,8 @@ pub enum Event {
         peer: String,
         text: String,
     },
-    /// A member shared its clipboard.
+    /// A member shared its clipboard. Show it to the user; apply it to the
+    /// system clipboard only on an explicit user action.
     Clipboard {
         peer: String,
         text: String,
@@ -600,8 +613,10 @@ fn rule_for(
 /// a block ends everything, and a rule that no longer allows ends what
 /// only the old allow let in. Something allowed once or by an answer
 /// stays until a block.
-fn revoked(rule: AccessRule, by_rule: bool) -> bool {
-    rule == AccessRule::Deny || (by_rule && rule != AccessRule::Allow)
+pub(crate) fn revoked(rule: AccessRule, by_rule: bool, before: Option<AccessRule>) -> bool {
+    rule == AccessRule::Deny
+        || (rule != AccessRule::Allow
+            && (by_rule || before.is_some_and(|r| r == AccessRule::Allow)))
 }
 
 /// Takes an [`Admitted`] stream off the list when its handling ends.
@@ -926,6 +941,27 @@ struct Serving {
     stdio: Option<tokio::sync::oneshot::Sender<(String, SendStream, RecvStream)>>,
 }
 
+#[derive(Default)]
+struct ReceiveBudget {
+    active: HashMap<u64, u64>,
+    total: u64,
+}
+
+struct ReceiveGuard {
+    inner: Arc<Inner>,
+    id: u64,
+}
+
+impl Drop for ReceiveGuard {
+    fn drop(&mut self) {
+        if let Ok(mut b) = self.inner.receive_budget.lock()
+            && let Some(size) = b.active.remove(&self.id)
+        {
+            b.total = b.total.saturating_sub(size);
+        }
+    }
+}
+
 /// The client's shared state. Background tasks hold it, so it must not own
 /// anything whose drop stops the device: that is [`Owner`]'s job.
 /// One file being sent: its transfer id and the task sending it.
@@ -937,6 +973,9 @@ struct Inner {
     npub: String,
     events: std_mpsc::Sender<Event>,
     max_incoming: u64,
+    max_incoming_total: u64,
+    receive_budget: Mutex<ReceiveBudget>,
+    stream_slots: Arc<tokio::sync::Semaphore>,
     serving: Mutex<Serving>,
     conns: Mutex<HashMap<PublicKey, Connection>>,
     /// Those a `TunnelUp` was raised for.
@@ -1336,10 +1375,15 @@ impl Inner {
             // Each stream's header is read in its own task, in bounded
             // time: one stalled stream must not hold up the member's others.
             while let Some(stream) = apps::accept_stream(&c).await {
+                let Ok(permit) = me.stream_slots.clone().try_acquire_owned() else {
+                    tracing::debug!(%peer, "incoming stream cap reached; dropping stream");
+                    continue;
+                };
                 let me = me.clone();
                 let peer = peer.clone();
                 let (pk, conn) = (c.peer, c.inner.clone());
                 tokio::spawn(async move {
+                    let _permit = permit;
                     match tokio::time::timeout(STREAM_HEADER_WAIT, stream.header()).await {
                         Ok(Ok(incoming)) => me.handle(pk, peer, incoming, conn).await,
                         Ok(Err(e)) => tracing::debug!(%peer, "bad stream: {e}"),
@@ -1421,8 +1465,10 @@ impl Inner {
         conn: quinn::Connection,
     ) {
         // The opener is the QUIC peer, authenticated by the handshake: it
-        // cannot claim to be another member.
-        let incoming = match incoming {
+        // cannot claim to be another member. The own relay is served before
+        // membership: a device joining the mesh fetches its key package from
+        // it (and has no shared membership yet).
+        let mut incoming = match incoming {
             Incoming::Relay(r) => return self.device.serve_relay(pk, r).await,
             other => other,
         };
@@ -1430,15 +1476,6 @@ impl Inner {
             incoming.not_permitted().await;
             return;
         }
-        let incoming = match incoming {
-            Incoming::Services(mut s) => {
-                self.device
-                    .told_services(pk, std::mem::take(&mut s.services));
-                return s.ack().await;
-            }
-            other => other,
-        };
-        let mut incoming = incoming;
         if let Incoming::Terminal(_) = incoming
             && !terminal::SUPPORTED
         {
@@ -1449,6 +1486,9 @@ impl Inner {
         }
         // What cannot work is turned down before the user is asked about it.
         incoming = match incoming {
+            Incoming::Terminal(t) if !self.terminal_slots_available(&pk) => {
+                return t.refuse().await;
+            }
             Incoming::Screen(s) => match self.sharing.refusal(&s.codecs) {
                 Some(why) => return s.refuse(why).await,
                 None => Incoming::Screen(s),
@@ -1520,7 +1560,12 @@ impl Inner {
         });
         match incoming {
             // Taken care of above.
-            Incoming::Relay(_) | Incoming::Services(_) => {}
+            Incoming::Relay(_) => {}
+            Incoming::Services(mut s) => {
+                self.device
+                    .told_services(pk, std::mem::take(&mut s.services));
+                s.ack().await;
+            }
             Incoming::Text(t) => match t.ack().await {
                 (TextKind::Chat, text) => self.emit(Event::ChatMessage { peer, text }),
                 (TextKind::Clipboard, text) => self.emit(Event::Clipboard { peer, text }),
@@ -1550,6 +1595,16 @@ impl Inner {
                     f.refuse().await;
                     return;
                 }
+                let Some(_receive) = self.reserve_receive(id, f.size) else {
+                    self.emit(Event::TransferFailed {
+                        id,
+                        peer,
+                        path: None,
+                        error: "concurrent receive limit reached".to_string(),
+                    });
+                    f.refuse().await;
+                    return;
+                };
                 let part = f.partial_path(&dir).unwrap_or_else(|| dir.clone());
                 let mut last_pct = u64::MAX;
                 let progress = |got: u64, total: u64| {
@@ -1694,22 +1749,37 @@ impl Inner {
         t: apps::IncomingTerminal,
         by_rule: bool,
     ) {
+        if !self.terminal_slots_available(&pk) {
+            t.refuse().await;
+            return;
+        }
         let id = self.next_terminal_id.fetch_add(1, Ordering::Relaxed);
         let (end_tx, end_rx) = tokio::sync::oneshot::channel();
-        {
+        let inserted = {
             let mut m = self
                 .terminals
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            m.insert(
-                id,
-                TerminalEntry {
-                    peer: pk,
-                    started: Instant::now(),
-                    end: Some(end_tx),
-                    by_rule,
-                },
-            );
+            if m.len() >= MAX_TERMINAL_SESSIONS
+                || m.values().filter(|e| e.peer == pk).count() >= MAX_TERMINAL_PER_PEER
+            {
+                false
+            } else {
+                m.insert(
+                    id,
+                    TerminalEntry {
+                        peer: pk,
+                        started: Instant::now(),
+                        end: Some(end_tx),
+                        by_rule,
+                    },
+                );
+                true
+            }
+        };
+        if !inserted {
+            t.refuse().await;
+            return;
         }
         self.log_session("terminal.log", &format!("{peer} opened session {id}"));
         self.emit(Event::TerminalOpened {
@@ -1757,19 +1827,23 @@ impl Inner {
     /// End what members have open here that the rules no longer allow
     /// (after a rule, a default or a member's reset changed, or a member
     /// was removed). Returns how many streams it ended.
-    fn enforce_access(&self) -> usize {
+    fn enforce_access(&self, before: Option<&Access>) -> usize {
         let Ok(access) = self.access.lock() else {
             return 0;
         };
-        let mut ended = self.sharing.enforce(&access);
+        let mut ended = self.sharing.enforce(&access, before);
         {
             let mut m = self
                 .terminals
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for (id, e) in m.iter_mut() {
-                if revoked(access.rule(&e.peer, AccessGroup::Control), e.by_rule)
-                    && let Some(tx) = e.end.take()
+                let before_rule = before.map(|b| b.rule(&e.peer, AccessGroup::Control));
+                if revoked(
+                    access.rule(&e.peer, AccessGroup::Control),
+                    e.by_rule,
+                    before_rule,
+                ) && let Some(tx) = e.end.take()
                 {
                     tracing::debug!(peer = %noscat_core::npub(&e.peer), "terminal session {id} ended: no longer allowed");
                     let _ = tx.send(());
@@ -1782,9 +1856,11 @@ impl Inner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for a in m.values_mut() {
+            let before_rule = before.map(|b| rule_for(b, &a.peer, a.group, a.service.as_deref()));
             if revoked(
                 rule_for(&access, &a.peer, a.group, a.service.as_deref()),
                 a.by_rule,
+                before_rule,
             ) && let Some(tx) = a.stop.take()
             {
                 let _ = tx.send(());
@@ -1792,6 +1868,29 @@ impl Inner {
             }
         }
         ended
+    }
+
+    fn terminal_slots_available(&self, pk: &PublicKey) -> bool {
+        let Ok(m) = self.terminals.lock() else {
+            return false;
+        };
+        m.len() < MAX_TERMINAL_SESSIONS
+            && m.values().filter(|e| e.peer == *pk).count() < MAX_TERMINAL_PER_PEER
+    }
+
+    fn reserve_receive(self: &Arc<Self>, id: u64, size: u64) -> Option<ReceiveGuard> {
+        let mut b = self.receive_budget.lock().ok()?;
+        if b.active.len() >= MAX_INCOMING_FILES
+            || b.total.saturating_add(size) > self.max_incoming_total
+        {
+            return None;
+        }
+        b.active.insert(id, size);
+        b.total = b.total.saturating_add(size);
+        Some(ReceiveGuard {
+            inner: self.clone(),
+            id,
+        })
     }
 
     /// End every connection held open on the saved service `name` (it was
@@ -1835,8 +1934,11 @@ impl Inner {
         if gone.is_empty() {
             return;
         }
-        let dropped = match self.access.lock() {
-            Ok(mut a) => a.forget_allows(&gone),
+        let (dropped, before) = match self.access.lock() {
+            Ok(mut a) => {
+                let before = a.clone();
+                (a.forget_allows(&gone), before)
+            }
             Err(_) => return,
         };
         match dropped {
@@ -1844,7 +1946,7 @@ impl Inner {
                 for pk in &d {
                     tracing::debug!(peer = %noscat_core::npub(pk), "removed from the mesh: its allow rules are dropped");
                 }
-                self.enforce_access();
+                self.enforce_access(Some(&before));
                 self.refresh_offers().await;
             }
             Ok(_) => {}
@@ -2129,7 +2231,17 @@ impl Inner {
                     return false;
                 }
                 let (tx, rx) = tokio::sync::oneshot::channel();
-                let Ok(id) = self.asks.lock().map(|mut a| {
+                let id = {
+                    let Ok(mut a) = self.asks.lock() else {
+                        return false;
+                    };
+                    if a.pending.len() >= MAX_PENDING_ASKS {
+                        drop(a);
+                        tracing::warn!("access prompt queue full; refusing {group:?}");
+                        record(AccessOutcome::NoOneToAsk);
+                        refused();
+                        return false;
+                    }
                     let id = a.next_id();
                     a.pending.insert(
                         id,
@@ -2141,8 +2253,6 @@ impl Inner {
                         },
                     );
                     id
-                }) else {
-                    return false;
                 };
                 self.emit(Event::AccessRequest {
                     id,
@@ -2458,6 +2568,12 @@ impl Client {
             npub,
             events: tx,
             max_incoming: config.max_incoming_bytes.unwrap_or(MAX_INCOMING_BYTES),
+            max_incoming_total: config
+                .max_incoming_bytes
+                .unwrap_or(MAX_INCOMING_BYTES)
+                .max(MAX_INCOMING_TOTAL_BYTES),
+            receive_budget: Mutex::new(ReceiveBudget::default()),
+            stream_slots: Arc::new(tokio::sync::Semaphore::new(MAX_INCOMING_STREAMS)),
             serving: Mutex::new(Serving::default()),
             conns: Mutex::new(HashMap::new()),
             announced: Mutex::new(HashSet::new()),
@@ -2845,8 +2961,9 @@ impl Client {
         rule: Option<AccessRule>,
     ) -> Result<(), ClientError> {
         let pk = device.map(parse_target).transpose()?;
+        let before = locked(&self.inner.access, "access settings")?.clone();
         locked(&self.inner.access, "access settings")?.set(pk.as_ref(), group, rule)?;
-        self.inner.enforce_access();
+        self.inner.enforce_access(Some(&before));
         self.inner.rt().block_on(self.inner.refresh_offers());
         Ok(())
     }
@@ -2854,8 +2971,9 @@ impl Client {
     /// Drop all of `device`'s own rules: the defaults apply to it again.
     pub fn reset_access(&self, device: &str) -> Result<(), ClientError> {
         let pk = parse_target(device)?;
+        let before = locked(&self.inner.access, "access settings")?.clone();
         locked(&self.inner.access, "access settings")?.reset(&pk)?;
-        self.inner.enforce_access();
+        self.inner.enforce_access(Some(&before));
         self.inner.rt().block_on(self.inner.refresh_offers());
         Ok(())
     }
@@ -2951,8 +3069,9 @@ impl Client {
     /// Saved at once.
     pub fn set_blocked(&self, device: &str, blocked: bool) -> Result<(), ClientError> {
         let pk = parse_target(device)?;
+        let before = locked(&self.inner.access, "access settings")?.clone();
         locked(&self.inner.access, "access settings")?.set_blocked(&pk, blocked)?;
-        self.inner.enforce_access();
+        self.inner.enforce_access(Some(&before));
         self.inner.rt().block_on(self.inner.refresh_offers());
         Ok(())
     }
@@ -2974,8 +3093,9 @@ impl Client {
     ) -> Result<(), ClientError> {
         self.saved_service(name)?;
         let rule = access.to_core()?;
+        let before = locked(&self.inner.access, "access settings")?.clone();
         locked(&self.inner.access, "access settings")?.set_service_rule(name, rule)?;
-        self.inner.enforce_access();
+        self.inner.enforce_access(Some(&before));
         self.inner.rt().block_on(self.inner.announce_services());
         Ok(())
     }
@@ -3457,6 +3577,7 @@ impl Client {
             noscat_core::services::check_lan_host(ip).map_err(ClientError::Invalid)?;
         }
         let lan = service.host.is_some();
+        let before = locked(&self.inner.access, "access settings")?.clone();
         {
             let mut v = locked(&self.inner.services, "services")?;
             if let Some(other) = v.iter().find(|s| {
@@ -3509,7 +3630,7 @@ impl Client {
         if moved {
             self.inner.end_service(&name);
         }
-        self.inner.enforce_access();
+        self.inner.enforce_access(Some(&before));
         self.inner.rt().block_on(self.inner.announce_services());
         Ok(())
     }

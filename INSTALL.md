@@ -16,6 +16,11 @@ Shell installer, into `~/.local/bin`:
 curl -fsSL https://raw.githubusercontent.com/Letdown2491/noscat/main/packaging/install.sh | sh
 ```
 
+The installer downloads the release's `SHA256SUMS` and verifies the tarball
+against it. If `cosign` is installed it also verifies the keyless signature
+over `SHA256SUMS` (`SHA256SUMS.sig` + `SHA256SUMS.pem`); set
+`NOSCAT_REQUIRE_SIGNATURE=1` to fail when `cosign` is missing.
+
 ## Homebrew (macOS and Linux)
 
 ```
@@ -32,16 +37,25 @@ binaries with no dependencies. Grab them from the release page.
 
 ## Arch Linux
 
-A pacman repository is published per release. Add to `/etc/pacman.conf`:
+A pacman repository is published per release. When the release has a signing
+key (`noscat-pacman.asc` on the repository), import and trust it:
+
+```
+curl -fsSL https://nos.cat/noscat-pacman.asc | sudo pacman-key --add -
+sudo pacman-key --lsign-key <key-id>
+```
+
+Add to `/etc/pacman.conf`:
 
 ```ini
 [noscat]
-SigLevel = Never
+SigLevel = Required DatabaseOptional
 Server = https://nos.cat/x86_64
 # Server = https://nos.cat/aarch64
 ```
 
-then `pacman -Sy noscat`; normal `pacman -Syu` upgrades pick up new releases.
+For an unsigned repository use `SigLevel = Never`. Then `pacman -Sy noscat`;
+normal `pacman -Syu` upgrades pick up new releases.
 
 An AUR source package is prepared in [`packaging/PKGBUILD`](packaging/PKGBUILD)
 for when AUR account registration reopens: each release attaches it,
@@ -102,9 +116,9 @@ the shell installer above picks it on FreeBSD.
 cargo build --release -p noscat $(packaging/bsd/patch-crates.sh)
 ```
 
-The script fetches the crate, applies `packaging/bsd/patches/` and
-prints the cargo options that use the patched copy (it needs `patch`,
-which FreeBSD's base system has). OpenBSD and NetBSD do not build yet,
+The script fetches the crate, checks its sha256 against `Cargo.lock`, applies
+`packaging/bsd/patches/` and prints the cargo options that use the patched copy
+(it needs `patch`, which FreeBSD's base system has). OpenBSD and NetBSD do not build yet,
 even patched: the socket library behind LAN discovery does not support
 them (`docs/plan-0.7.0.md`). A FreeBSD port (and then pkgsrc-wip) is on the table if there is
 demand.

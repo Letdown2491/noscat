@@ -79,8 +79,6 @@ must_use_candidate = "allow"
 # - a short closure reads better than the full path of the method;
 redundant_closure_for_method_calls = "allow"
 map_unwrap_or = "allow"
-# - tests check `is_empty()` with `assert!`, which prints the expression;
-assert_is_empty = "allow"
 # - long functions that read top to bottom (a command's dispatch, a test of
 #   one scenario), state with several flags, and short names in tests.
 too_many_lines = "allow"

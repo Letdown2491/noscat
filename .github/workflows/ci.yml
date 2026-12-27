@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
-          toolchain: stable
+          toolchain: "1.98.1"
           components: clippy, rustfmt
       # Our crates only: the FIPS copy in third_party stays as upstream
       # wrote it.
@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
-          toolchain: stable
+          toolchain: "1.98.1"
           targets: ${{ matrix.target }}
       - name: Install musl-gcc
         run: |
@@ -116,7 +116,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
-          toolchain: stable
+          toolchain: "1.98.1"
           targets: ${{ matrix.target }}
       - name: Test
         run: cargo test --workspace --locked
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
-          toolchain: stable
+          toolchain: "1.98.1"
       - name: Test
         run: cargo test --workspace --locked
       - name: Build (release) and size
@@ -162,8 +162,11 @@ jobs:
           usesh: true
           envs: NOSCAT_TEST_LOG
           prepare: |
-            pkg install -y curl git
-            curl --proto '=https' -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            pkg install -y git
+            fetch -q -o /tmp/rustup-init https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-freebsd/rustup-init
+            test "$(sha256 -q /tmp/rustup-init)" = "c3fdfa4553e088edad701ea74776eb707644bed9f4a44f42a077e733201e966a"
+            chmod +x /tmp/rustup-init
+            /tmp/rustup-init -y --profile minimal --default-toolchain 1.98.1
           run: |
             . "$HOME/.cargo/env"
             patches=$(packaging/bsd/patch-crates.sh)
@@ -181,6 +184,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
-          toolchain: stable
+          toolchain: "1.98.1"
       - name: Package and build every crate as crates.io would
         run: cargo publish --workspace --dry-run --locked

@@ -2131,7 +2131,9 @@ impl MeshGroup {
         if self.group.is_some() {
             return Err(MeshError::AlreadyInMesh);
         }
-        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, inviters, None)? else {
+        let Some((trial, group, welcome, _author)) =
+            self.open_welcome(gift_wrap, inviters, None)?
+        else {
             return Ok(None);
         };
         let scanned = inviters.first().map(xonly);
@@ -2158,7 +2160,7 @@ impl MeshGroup {
         gift_wrap: &Event,
         inviters: &[PublicKey],
         group_id: Option<&str>,
-    ) -> Result<Option<(Provider, MlsGroup, String)>, MeshError> {
+    ) -> Result<Option<(Provider, MlsGroup, String, PublicKey)>, MeshError> {
         let Some(env) = transport::unwrap_welcome(&self.keys, gift_wrap)? else {
             return Ok(None);
         };
@@ -2225,7 +2227,7 @@ impl MeshGroup {
                 "the inviter is not an admin of the mesh".into(),
             ));
         }
-        Ok(Some((trial, group, digest)))
+        Ok(Some((trial, group, digest, env.sender)))
     }
 
     /// Make a group opened by [`Self::open_welcome`] this device's mesh.
@@ -2473,9 +2475,23 @@ impl MeshGroup {
         if self.meta.key_packages.is_empty() {
             return Ok(None);
         }
-        let Some((trial, group, welcome)) = self.open_welcome(gift_wrap, &[], Some(&gid))? else {
+        let current_epoch = self.epoch().ok_or(MeshError::NoMesh)?;
+        let roster: BTreeSet<PublicKey> = self.roster().into_iter().collect();
+        let Some((trial, group, welcome, author)) =
+            self.open_welcome(gift_wrap, &[], Some(&gid))?
+        else {
             return Ok(None);
         };
+        if !roster.contains(&author) {
+            return Err(MeshError::Welcome(
+                "the readmitting device is not in the current mesh".into(),
+            ));
+        }
+        if group.epoch().as_u64() <= current_epoch {
+            return Err(MeshError::Welcome(
+                "the readmission is not newer than this device's mesh state".into(),
+            ));
+        }
         let owed = std::mem::take(&mut self.meta.owed_welcomes);
         let mut unseen = std::mem::take(&mut self.meta.unseen);
         let keep = Meta {
@@ -2527,6 +2543,10 @@ impl MeshGroup {
     pub fn added_elsewhere(&mut self, gift_wrap: &Event) -> Option<PublicKey> {
         self.group.as_ref()?;
         let env = transport::unwrap_welcome(&self.keys, gift_wrap).ok()??;
+        let msg = MlsMessageIn::tls_deserialize_exact(&env.mls_bytes).ok()?;
+        if !matches!(msg.extract(), MlsMessageBodyIn::Welcome(_)) {
+            return None;
+        }
         let welcome = hex::encode(sha256(&env.mls_bytes));
         let event = env.key_package_event_id.to_hex();
         if self.meta.spent.welcome == welcome
@@ -2536,7 +2556,10 @@ impl MeshGroup {
         {
             return None;
         }
-        let (asked, last) = self.meta.spent.asked.entry(welcome).or_default();
+        // Budget by the spent key package, not by the Welcome bytes: a member
+        // can vary an invalid or duplicate Welcome forever, but one used key
+        // package may only provoke a few readmission requests.
+        let (asked, last) = self.meta.spent.asked.entry(event).or_default();
         if *asked >= SPENT_ASKS || now_secs().abs_diff(*last) < SPENT_ASK_GAP_SECS {
             return None;
         }

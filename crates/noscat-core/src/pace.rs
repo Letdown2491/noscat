@@ -241,7 +241,7 @@ mod tests {
         for i in 1..100 {
             p.step(start + 100 * MS * i, true, 40 * MS);
         }
-        assert_eq!(p.rate, LEAST);
+        assert!((p.rate - LEAST).abs() < f64::EPSILON);
         p.credit = 0.0;
         p.step(start + Duration::from_secs(3600), false, 40 * MS);
         assert!(p.rate <= LEAST + GROWTH * 0.1 + 1.0);

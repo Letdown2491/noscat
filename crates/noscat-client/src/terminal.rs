@@ -19,9 +19,43 @@ pub const SUPPORTED: bool = cfg!(not(any(target_os = "android", target_os = "ios
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 const DRAIN: Duration = Duration::from_millis(300);
 
-/// Environment the shell must not inherit from noscat.
+/// Whether a hosted shell may inherit an environment variable from the
+/// noscat process. Secrets in the daemon's environment must not leak into
+/// every member's terminal.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const SCRUB: [&str; 3] = ["NOSCAT_IDENTITY", "NOSCAT_DIR", "RUST_LOG"];
+fn safe_env(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    matches!(
+        name.as_str(),
+        "HOME"
+            | "USER"
+            | "LOGNAME"
+            | "SHELL"
+            | "PATH"
+            | "LANG"
+            | "TMPDIR"
+            | "TMP"
+            | "TEMP"
+            | "COLORTERM"
+            | "DISPLAY"
+            | "WAYLAND_DISPLAY"
+            | "DBUS_SESSION_BUS_ADDRESS"
+            | "SSH_AUTH_SOCK"
+            | "PAGER"
+            | "EDITOR"
+            | "VISUAL"
+            | "TZ"
+            | "WINDOW"
+            | "DESKTOP_STARTUP_ID"
+            | "USERPROFILE"
+            | "SYSTEMROOT"
+            | "COMSPEC"
+            | "PATHEXT"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+    ) || name.starts_with("LC_")
+        || name.starts_with("XDG_")
+}
 
 /// Start the shell, accept the request, and run the session until the
 /// shell exits, the viewer goes away, or `end` fires. A shell that cannot
@@ -42,10 +76,15 @@ pub async fn host(t: IncomingTerminal, end: oneshot::Receiver<()>) -> Result<i32
             .openpty(size(t.cols, t.rows))
             .map_err(|e| format!("pty: {e}"))?;
         let mut cmd = CommandBuilder::new_default_prog();
-        cmd.env("TERM", &t.term);
-        for k in SCRUB {
-            cmd.env_remove(k);
+        cmd.env_clear();
+        for (k, v) in std::env::vars_os() {
+            if let Some(k) = k.to_str()
+                && safe_env(k)
+            {
+                cmd.env(k, v);
+            }
         }
+        cmd.env("TERM", &t.term);
         if let Some(home) = home_dir() {
             cmd.cwd(home);
         }

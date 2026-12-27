@@ -51,7 +51,7 @@ pub struct ClientConfig {
     pub device_name: Option<String>,           // shown to members (advert); None = the device model on Android, the hostname elsewhere, else "noscat"
     pub reachable: Option<Option<SocketAddr>>, // Some(None) = STUN, Some(Some(a)) = advertise a
     pub lan_discovery: bool,                   // default: true (mDNS)
-    pub max_incoming_bytes: Option<u64>,       // None = MAX_INCOMING_BYTES (64 GiB)
+    pub max_incoming_bytes: Option<u64>,       // None = MAX_INCOMING_BYTES (4 GiB); concurrent receives are also capped (8 GiB / 8 transfers by default)
     pub static_peers: Vec<(String, SocketAddr)>, // known addresses (npub or hex)
     pub stun_servers: Option<Vec<String>>,     // None = data plane defaults
     pub proxy_port: Option<u16>,               // services proxy on 127.0.0.1; None = DEFAULT_PROXY_PORT (7080), Some(0) = any free port (new in 0.8.0)
@@ -97,7 +97,7 @@ Also exported: `parse_pairing_target(&str)` (a QR's `noscat:` URI, a bare
 npub or hex key to a public key; what the join screens use to validate
 input), `pairing_code(joiner, inviter)` (new in 0.11.0: eight characters such as `K7QM-2XPA` that both screens show while a device joins; `inviter` is the scanned code as it is; takes a moment and 64 MB, so not on a UI thread), `parse_pairing_relays(&str)` and `pairing_uri(npub, relays)` (a
 private mesh's relay hints in a pairing URI), `DEFAULT_RELAYS` / `default_relays()`, `MAX_INCOMING_BYTES`
-(64 GiB) and `DEFAULT_LISTEN_PORT` (41641, used when reachable). New in
+(4 GiB; concurrent incoming file transfers are capped at 8 files and 8 GiB unless a larger per-file cap is configured) and `DEFAULT_LISTEN_PORT` (41641, used when reachable). New in
 0.8.0: `Service { name, port, kind }`, `ServiceKind { Web, Tcp }` and
 `DEFAULT_PROXY_PORT` (7080). From 0.10.0 `Service` also has `host: Option<IpAddr>` (a LAN service, see `add_service`), so a struct literal needs it: `Service::local(name, port, kind)` builds a service on the device itself, and `on_lan()` says a member's service is opened by name only.
 
@@ -289,14 +289,14 @@ Peers are bech32 npubs.
 | `TransferStarted` | `id, peer, name, size, incoming, path` | A transfer began, either direction; `id` names it in every later transfer event. `path` is the source of a send, `None` on a receive. |
 | `TransferDone` | `id, peer, path` | Whole file verified (sha256) and in place. On send, `path` is the source; on receive, the final file, whose name may differ from the sent one when it was taken. |
 | `TransferPartial` | `id, peer, path` | Receive ended without a whole file; the `.noscat-part` resumes on resend. |
-| `TransferProgress` | `id, peer, path, sent, total` | Both directions, at most one event per percent. `path` is the source on a send, the partial on a receive (`<name>.<12 hex>.noscat-part` since 0.8.0: keyed by content, so two senders of different files with one name never share it; partials untouched for 7 days are deleted). |
+| `TransferProgress` | `id, peer, path, sent, total` | Both directions, at most one event per percent. `path` is the source on a send, the partial on a receive (`<name>.<32 hex>.noscat-part` since 0.8.0: keyed by the first 16 bytes of the content sha256, so two senders of different files with one name never share it; partials untouched for 7 days are deleted). |
 | `TransferFailed` | `id, peer, path, error` | `path` is `None` on a receive. |
 | `TransferCancelled` | `id, peer, path` | A send cancelled by this side. |
 | `ForwardStopped` | `id, error` | Drop it from the UI list. |
 | `ChatMessage` | `peer, text` | |
 | `ChatDelivered` | `peer` | The member acknowledged the text. |
 | `ChatFailed` | `peer, error` | Keep the optimistic copy, mark undelivered, and offer a manual retry (Noscat already tried a fresh connection once). |
-| `Clipboard` | `peer, text` | Put `text` on the system clipboard. |
+| `Clipboard` | `peer, text` | A member shared clipboard `text`. Show it to the user and only write the system clipboard on an explicit action (`noscat up` uses the `copy` command). |
 | `Stopped` | `what, error` | A background operation stopped. |
 | `MeshJoined` | `name` | This device is in a mesh now (created or joined). |
 | `Roster` | `members` | The member list changed; `members` is in `members()` order. |

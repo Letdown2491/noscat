@@ -959,7 +959,7 @@ fn run_op(dir: &Path, d: &DeviceArgs, op: Op) -> Result<()> {
 }
 
 /// Narrate events until the process ends, labelling members by name.
-fn spawn_printer(ctx: &Ctx, accept_joins: bool) {
+fn spawn_printer(ctx: &Ctx, accept_joins: bool, last_clip: ui::LastClipboard) {
     let client = ctx.client.clone();
     let mut rx = ctx.events.subscribe();
     std::thread::spawn(move || {
@@ -975,6 +975,11 @@ fn spawn_printer(ctx: &Ctx, accept_joins: bool) {
                 Event::Roster { .. } | Event::MemberSeen { .. } | Event::MeshJoined { .. }
             ) {
                 members = client.members();
+            }
+            if let Event::Clipboard { peer, text } = &ev
+                && let Ok(mut last) = last_clip.lock()
+            {
+                *last = Some((ui::label(&members, peer), text.clone()));
             }
             ui::print_event(&ev, &members);
             if let (true, Event::JoinRequest { peer, name, .. }) = (accept_joins, &ev) {
@@ -1018,7 +1023,8 @@ fn run_device(
 ) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     let ctx = start_service(dir, d, &rt)?;
-    spawn_printer(&ctx, accept_joins);
+    let last_clip = std::sync::Arc::new(std::sync::Mutex::new(None));
+    spawn_printer(&ctx, accept_joins, last_clip.clone());
     setup(&ctx.client)?;
     if accept_joins {
         eprintln!(
@@ -1043,7 +1049,7 @@ fn run_device(
         ctx.client.pairing_uri()
     };
     print_qr(&code);
-    ui::spawn_chat_repl(ctx.client.clone(), name_file(dir));
+    ui::spawn_chat_repl(ctx.client.clone(), name_file(dir), last_clip);
     rt.block_on(asked_to_stop())?;
     eprintln!("# stopping (again to stop at once)");
     // Members drop a link at once when told it ends. Untold, they refuse
