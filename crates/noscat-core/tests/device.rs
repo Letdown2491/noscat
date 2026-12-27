@@ -13,7 +13,7 @@ use noscat_core::dataplane::{DataplaneConfig, Reachability};
 use noscat_core::device::{Device, DeviceConfig, DeviceEvent};
 use nostr::prelude::PublicKey;
 use nostr_relay_builder::prelude::{
-    LocalRelay, RelayBuilder, RelayBuilderNip42, RelayBuilderNip42Mode,
+    LocalRelay, RateLimit, RelayBuilder, RelayBuilderNip42, RelayBuilderNip42Mode,
 };
 
 const T: Duration = Duration::from_secs(30);
@@ -603,7 +603,12 @@ async fn catch_up_fills_a_burst_within_one_second() {
     let relay = LocalRelay::new(
         RelayBuilder::default()
             .max_filter_limit(8)
-            .default_filter_limit(8),
+            .default_filter_limit(8)
+            // Room for three bursts: it takes 60 a minute unless told.
+            .rate_limit(RateLimit {
+                notes_per_minute: 600,
+                ..RateLimit::default()
+            }),
     );
     relay.run().await.unwrap();
     let url = relay.url().await.to_string();
@@ -618,34 +623,43 @@ async fn catch_up_fills_a_burst_within_one_second() {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     b.shutdown().await;
 
-    let burst_from = nostr::prelude::Timestamp::now().as_secs();
-    for i in 0..30 {
-        a.send_app(21196, Vec::new(), format!("burst {i}"))
-            .await
-            .unwrap();
-    }
-    // c has them all, live (a live subscription is not capped).
-    let burst = || {
-        let (items, _) = sync_file(&nc);
-        items
-            .into_iter()
-            .filter(|(_, at)| *at >= burst_from)
-            .collect::<HashMap<_, _>>()
+    // Sent together, not each after the relay's answer to the one before: a
+    // slow machine spread those over many seconds. Should it still, again.
+    let mut tries = 0;
+    let burst = loop {
+        tries += 1;
+        let burst_from = nostr::prelude::Timestamp::now().as_secs();
+        let sends = (0..30).map(|i| a.send_app(21196, Vec::new(), format!("burst {tries}.{i}")));
+        for sent in futures_util::future::join_all(sends).await {
+            sent.unwrap();
+        }
+        // c has them all, live (a live subscription is not capped).
+        let burst = || {
+            let (items, _) = sync_file(&nc);
+            items
+                .into_iter()
+                .filter(|(_, at)| *at >= burst_from)
+                .collect::<HashMap<_, _>>()
+        };
+        until("c receives the burst", || async {
+            c.flush().await;
+            burst().len() >= 30
+        })
+        .await;
+        let burst = burst();
+        let mut per_second: HashMap<u64, usize> = HashMap::new();
+        for at in burst.values() {
+            *per_second.entry(*at).or_default() += 1;
+        }
+        if per_second.values().any(|n| *n > 8) {
+            break burst;
+        }
+        assert!(
+            tries < 3,
+            "the burst spread over too many seconds: {per_second:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(1100)).await;
     };
-    until("c receives the burst", || async {
-        c.flush().await;
-        burst().len() >= 30
-    })
-    .await;
-    let burst = burst();
-    let mut per_second: HashMap<u64, usize> = HashMap::new();
-    for at in burst.values() {
-        *per_second.entry(*at).or_default() += 1;
-    }
-    assert!(
-        per_second.values().any(|n| *n > 8),
-        "the burst spread over too many seconds: {per_second:?}"
-    );
 
     let b = start(&nb, "bravo", &url, &all).await;
     let (items, nip77) = sync_file(&nb);
