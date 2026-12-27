@@ -231,14 +231,11 @@ pub fn print_event(ev: &Event, members: &[Member]) {
         }
         Event::Clipboard { peer, text } => {
             let who = label(members, peer);
-            match clipboard::set_system_clipboard(text) {
-                Ok(()) => println!("# 📋 clipboard from {who}: copied {} bytes", text.len()),
-                Err(e) => {
-                    println!("# 📋 clipboard from {who}:");
-                    println!("{}", printable(text));
-                    eprintln!("# ⚠️  no clipboard tool worked ({e}); text above");
-                }
-            }
+            eprintln!(
+                "# 📋 clipboard from {who} ({} bytes); type `copy` to put it on your clipboard:",
+                text.len()
+            );
+            println!("{}", printable(text));
         }
         Event::ChatFailed { peer, error } => {
             eprintln!("# ⚠️  message to {} not delivered: {error}", short(peer));
@@ -370,15 +367,19 @@ fn list(members: &[Member]) {
     }
 }
 
+/// The last clipboard text a member shared, and who sent it.
+pub type LastClipboard = std::sync::Arc<std::sync::Mutex<Option<(String, String)>>>;
+
 /// Chat from the `up` terminal: `to` lists members, `to <name|prefix>`
 /// picks one, other lines go to them; `clip` shares the clipboard;
+/// `copy` puts the last received clipboard text on the system clipboard;
 /// `name <new name>` renames this device and saves it to `name_file`,
 /// like `noscat name`.
-pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
+pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf, last_clip: LastClipboard) {
     std::thread::spawn(move || {
         let mut target: Option<String> = None;
         eprintln!(
-            "# 💬 chat: 'to' lists members, 'to <name>' picks one, then type; 'clip' shares your clipboard; 'invite <npub>' adds a device; 'name <new>' renames this device"
+            "# 💬 chat: 'to' lists members, 'to <name>' picks one, then type; 'clip' shares your clipboard; 'copy' copies the last text a member shared; 'invite <npub>' adds a device; 'name <new>' renames this device"
         );
         for line in std::io::stdin().lines().map_while(Result::ok) {
             let line = line.trim();
@@ -420,6 +421,19 @@ pub fn spawn_chat_repl(client: Client, name_file: std::path::PathBuf) {
                         eprintln!("# ⚠️  {e}");
                         list(&members);
                     }
+                }
+                continue;
+            }
+            if line == "copy" {
+                let Some((who, text)) = last_clip.lock().ok().and_then(|last| last.clone()) else {
+                    eprintln!("# 📋 no clipboard text has been received yet");
+                    continue;
+                };
+                match clipboard::set_system_clipboard(&text) {
+                    Ok(()) => {
+                        eprintln!("# 📋 copied {who}'s {} bytes to your clipboard", text.len());
+                    }
+                    Err(e) => eprintln!("# ⚠️  could not set the clipboard ({e})"),
                 }
                 continue;
             }

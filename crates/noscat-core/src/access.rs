@@ -265,7 +265,7 @@ impl From<Stored> for Settings {
 }
 
 /// The rules, loaded from and saved to a state directory.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Access {
     path: Option<PathBuf>,
     settings: Settings,

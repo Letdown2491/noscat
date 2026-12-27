@@ -27,6 +27,19 @@ for p in "$root"/packaging/bsd/patches/*.diff; do
     else
       fetch -q -o "$dir/$name.crate" "$url"
     fi
+    expected=$(awk -v name="$crate" -v ver="$version" '
+      /^\[\[package\]\]/ { n=""; v=""; c=""; next }
+      /^name = / { n=$0; sub(/^name = "/, "", n); sub(/"$/, "", n) }
+      /^version = / { v=$0; sub(/^version = "/, "", v); sub(/"$/, "", v) }
+      /^checksum = / { c=$0; sub(/^checksum = "/, "", c); sub(/"$/, "", c); if (n == name && v == ver) { print c; exit } }
+    ' "$root/Cargo.lock")
+    [ -n "$expected" ] || { echo "no Cargo.lock checksum for $crate $version" >&2; exit 1; }
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual=$(sha256sum "$dir/$name.crate" | awk '{print $1}')
+    else
+      actual=$(sha256 -q "$dir/$name.crate")
+    fi
+    [ "$actual" = "$expected" ] || { echo "checksum mismatch for $crate $version" >&2; exit 1; }
     tar -xzf "$dir/$name.crate" -C "$dir"
     rm "$dir/$name.crate"
     (cd "$dir/$name" && patch -s -p1 < "$p")

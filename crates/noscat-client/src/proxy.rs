@@ -42,6 +42,7 @@ use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 
 use crate::Inner;
 
@@ -49,6 +50,8 @@ use crate::Inner;
 /// otherwise.
 pub const DEFAULT_PROXY_PORT: u16 = 7080;
 
+/// Most browser connections one proxy handles at once.
+const MAX_PROXY_CONNECTIONS: usize = 256;
 /// An old URL name of a device redirects to its current one this long.
 const RENAME_REDIRECT_SECS: u64 = 30 * 24 * 3600;
 /// The proxy's record of URL names in the device directory.
@@ -180,6 +183,10 @@ pub(crate) struct Proxy {
     port: u16,
     names: Mutex<Names>,
     dir: Option<PathBuf>,
+    /// Bounds tasks and backend streams a local client can make at once.
+    slots: Arc<Semaphore>,
+    /// Keys the per-host mark so a service cannot forge another host's mark.
+    mark_key: [u8; 32],
 }
 
 impl Proxy {
@@ -191,10 +198,14 @@ impl Proxy {
     ) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
         let port = listener.local_addr()?.port();
+        let mut mark_key = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rng(), &mut mark_key);
         let proxy = Arc::new(Self {
             port,
             names: Mutex::new(Names::default()),
             dir,
+            slots: Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS)),
+            mark_key,
         });
         spawn_accept(inner.clone(), proxy.clone(), listener);
         proxy.refresh(inner).await;
@@ -327,9 +338,14 @@ fn spawn_accept(inner: Arc<Inner>, proxy: Arc<Proxy>, listener: TcpListener) {
         loop {
             match listener.accept().await {
                 Ok((tcp, _)) => {
+                    let Ok(permit) = proxy.slots.clone().try_acquire_owned() else {
+                        tracing::debug!("proxy busy: refusing a connection");
+                        continue;
+                    };
                     let inner = inner.clone();
                     let proxy = proxy.clone();
                     tokio::spawn(async move {
+                        let _permit = permit;
                         if let Err(e) = handle(&inner, &proxy, tcp).await {
                             tracing::debug!("proxy connection: {e}");
                         }
@@ -412,8 +428,11 @@ async fn read_head<R: AsyncBufRead + Unpin>(r: &mut R, max: usize) -> io::Result
 
 fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
     let text = std::str::from_utf8(raw).map_err(|_| "request head is not UTF-8")?;
-    let mut lines = text.split('\n').map(|l| l.trim_end_matches('\r'));
+    let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
     let request = lines.next().ok_or("empty request")?;
+    if request.contains('\r') {
+        return Err("bare CR in request line");
+    }
     let mut parts = request.split(' ');
     let (method, target, version) = (parts.next(), parts.next(), parts.next());
     let (method, target) = (
@@ -422,6 +441,9 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
     );
     if !version.is_some_and(|v| v.starts_with("HTTP/1.")) || parts.next().is_some() {
         return Err("only HTTP/1.x");
+    }
+    if target.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+        return Err("bad request target");
     }
     let mut head = Head {
         method: method.to_string(),
@@ -432,6 +454,9 @@ fn parse_head(raw: &[u8]) -> Result<Head, &'static str> {
     let mut has_upgrade = false;
     let (mut has_length, mut has_chunked) = (false, false);
     for line in lines.filter(|l| !l.is_empty()) {
+        if line.contains('\r') {
+            return Err("bare CR in header line");
+        }
         let (name, value) = line.split_once(':').ok_or("bad header line")?;
         // No whitespace in or after a field name (RFC 9112, 5.1): a server
         // behind the proxy might read such a header differently.
@@ -686,10 +711,18 @@ where
 /// with. The proxy's own: hosts never get it.
 const HOST_COOKIE: &str = "noscat-host";
 
-/// What [`HOST_COOKIE`] says for a host: the same after a restart.
-fn host_mark(h: &crate::SharedHost) -> String {
+/// What [`HOST_COOKIE`] says for a host. Keyed per proxy run: a host's
+/// service only sees its own request headers, never this cookie, so it
+/// cannot compute another host's mark and forge it.
+fn host_mark(h: &crate::SharedHost, key: &[u8; 32]) -> String {
     use sha2::Digest as _;
-    let hash = sha2::Sha256::digest(format!("{}/{}", h.npub, h.service));
+    let mut digest = sha2::Sha256::new();
+    digest.update(key);
+    digest.update([0]);
+    digest.update(h.npub.as_bytes());
+    digest.update([0]);
+    digest.update(h.service.as_bytes());
+    let hash = digest.finalize();
     hash[..8].iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
@@ -835,7 +868,14 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
     let text = std::str::from_utf8(raw).map_err(|_| "response head is not UTF-8")?;
     let mut lines = text.split_inclusive('\n');
     let status_line = lines.next().ok_or("empty response")?;
-    let status = status_line
+    let status_body = status_line
+        .strip_suffix("\r\n")
+        .or_else(|| status_line.strip_suffix('\n'))
+        .unwrap_or(status_line);
+    if status_body.contains('\r') {
+        return Err("bare CR in status line");
+    }
+    let status = status_body
         .strip_prefix("HTTP/1.")
         .and_then(|r| r.get(2..5))
         .and_then(|c| c.parse::<u16>().ok())
@@ -844,12 +884,35 @@ fn response_head(raw: &[u8]) -> Result<ResponseHead, &'static str> {
     out.push_str(status_line);
     let (mut length, mut chunked) = (None, false);
     for line in lines {
-        let Some((name, value)) = line.trim_end_matches(['\r', '\n']).split_once(':') else {
+        let body = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        if body.starts_with([' ', '\t']) {
+            return Err("obsolete folded response header");
+        }
+        if body.contains('\r') {
+            return Err("bare CR in response header");
+        }
+        if body.is_empty() {
+            out.push_str(line);
+            continue;
+        }
+        let Some((name, value)) = body.split_once(':') else {
             out.push_str(line);
             continue;
         };
         match name.trim().to_ascii_lowercase().as_str() {
             "set-cookie" => {
+                let cookie_name = value
+                    .split(';')
+                    .next()
+                    .and_then(|c| c.split_once('='))
+                    .map_or("", |(n, _)| n.trim());
+                if cookie_name.eq_ignore_ascii_case(HOST_COOKIE) {
+                    // The proxy owns this cookie; a service must not set it.
+                    continue;
+                }
                 let kept: Vec<&str> = value
                     .split(';')
                     .filter(|part| {
@@ -1008,7 +1071,7 @@ async fn handle(inner: &Arc<Inner>, proxy: &Arc<Proxy>, tcp: TcpStream) -> io::R
     };
     if device_label == crate::shared::SHARED_LABEL {
         return match service_name {
-            Some(name) => shared(inner, &dir, name, rd, wr, raw, head).await,
+            Some(name) => shared(inner, proxy, &dir, name, SharedConn { rd, wr, raw, head }).await,
             None => {
                 index(
                     &mut wr,
@@ -1148,15 +1211,26 @@ const SHARED_LAST_TRY: Duration = Duration::from_secs(30);
 /// A name served by backup hosts: the host it is with, or the next that
 /// answers. Opening a host's service fails before any request is sent,
 /// so passing to the next never sends a request twice.
-async fn shared(
-    inner: &Arc<Inner>,
-    dir: &[Entry],
-    name: &str,
-    mut rd: BufReader<tokio::net::tcp::OwnedReadHalf>,
-    mut wr: tokio::net::tcp::OwnedWriteHalf,
+struct SharedConn {
+    rd: BufReader<tokio::net::tcp::OwnedReadHalf>,
+    wr: tokio::net::tcp::OwnedWriteHalf,
     raw: Vec<u8>,
     head: Head,
+}
+
+async fn shared(
+    inner: &Arc<Inner>,
+    proxy: &Proxy,
+    dir: &[Entry],
+    name: &str,
+    conn: SharedConn,
 ) -> io::Result<()> {
+    let SharedConn {
+        mut rd,
+        mut wr,
+        raw,
+        head,
+    } = conn;
     let (order, hosts) = {
         let s = inner
             .shared
@@ -1235,7 +1309,7 @@ async fn shared(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .served_by(name, i);
-                opened = Some((host_mark(h), send, recv));
+                opened = Some((host_mark(h, &proxy.mark_key), send, recv));
                 break;
             }
             Err(e) => why.push(format!(
@@ -1690,6 +1764,8 @@ mod tests {
             port: 1,
             names: Mutex::new(Names::default()),
             dir: Some(dir.clone()),
+            slots: Arc::new(Semaphore::new(MAX_PROXY_CONNECTIONS)),
+            mark_key: [0; 32],
         };
         let p = proxy(&dir);
         let before = directory(

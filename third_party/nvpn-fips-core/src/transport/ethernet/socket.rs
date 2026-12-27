@@ -110,8 +110,12 @@ mod async_impl {
 
     impl AsyncPacketSocket {
         pub fn new(socket: PacketSocket) -> Result<Self, TransportError> {
-            let async_fd = AsyncFd::new(socket)
-                .map_err(|e| TransportError::StartFailed(format!("AsyncFd::new failed: {}", e)))?;
+            // SAFETY: PacketSocket owns its descriptor and never replaces it,
+            // so the fd stays valid and refers to the same file description
+            // for the lifetime of the AsyncFd.
+            let async_fd = unsafe { AsyncFd::register(socket) }.map_err(|e| {
+                TransportError::StartFailed(format!("AsyncFd::register failed: {e:?}"))
+            })?;
             Ok(Self { inner: async_fd })
         }
 

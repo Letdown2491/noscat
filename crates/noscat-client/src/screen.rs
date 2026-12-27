@@ -335,18 +335,25 @@ impl Sharing {
     }
 
     /// End what the rules no longer allow; how many streams it ended.
-    pub(crate) fn enforce(&self, access: &Access) -> usize {
+    pub(crate) fn enforce(&self, access: &Access, before: Option<&Access>) -> usize {
         let mut entry = lock(&self.entry);
         let Some(e) = entry.as_mut() else { return 0 };
         let mut ended = 0;
-        if revoked(access.rule(&e.peer, AccessGroup::Screen), e.by_rule)
-            && let Some(stop) = e.stop.take()
+        if revoked(
+            access.rule(&e.peer, AccessGroup::Screen),
+            e.by_rule,
+            before.map(|b| b.rule(&e.peer, AccessGroup::Screen)),
+        ) && let Some(stop) = e.stop.take()
         {
             let _ = stop.send(EndReason::NotPermitted);
             ended += 1;
         }
         if let Some(i) = &mut e.input
-            && revoked(access.rule(&e.peer, AccessGroup::ScreenControl), i.by_rule)
+            && revoked(
+                access.rule(&e.peer, AccessGroup::ScreenControl),
+                i.by_rule,
+                before.map(|b| b.rule(&e.peer, AccessGroup::ScreenControl)),
+            )
             && let Some(stop) = i.stop.take()
         {
             let _ = stop.send(());
@@ -469,7 +476,7 @@ impl Inner {
         };
         // The rules may have changed between the check and taking the place.
         if let Ok(a) = self.access.lock() {
-            self.sharing.enforce(&a);
+            self.sharing.enforce(&a, None);
         }
 
         let (start, started) = oneshot::channel();
@@ -623,49 +630,68 @@ impl Inner {
             return req.refuse().await;
         };
         if let Ok(a) = self.access.lock() {
-            self.sharing.enforce(&a);
+            self.sharing.enforce(&a, None);
         }
-        if let Ok((mut send, mut recv)) = req.accept().await {
-            self.log_session("screen.log", &format!("{peer} took control, session {id}"));
+        let accepted = tokio::select! {
+            biased;
+            _ = &mut stop => None,
+            r = req.accept() => Some(r),
+        };
+        let pair = match accepted {
+            Some(Ok(pair)) => Some(pair),
+            _ => None,
+        };
+        let Some((mut send, mut recv)) = pair else {
+            // The request failed, or the session ended while it waited.
+            // Do not leave a stale InputEntry owning the gate.
+            gate.release(stream);
+            let mut entry = lock(&self.sharing.entry);
+            if let Some(e) = entry.as_mut().filter(|e| e.id == id)
+                && e.input.as_ref().is_some_and(|i| i.stream == stream)
+            {
+                e.input = None;
+            }
+            return;
+        };
+        self.log_session("screen.log", &format!("{peer} took control, session {id}"));
+        self.emit(Event::ScreenInput {
+            id,
+            peer: peer.clone(),
+            on: true,
+        });
+        // Read apart from the timeout: a read cut short loses its place.
+        let (tx, rx) = mpsc::channel(256);
+        let reader = async move {
+            while let Ok(Some(ev)) = InputEvent::read(&mut recv).await {
+                if tx.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            _ = &mut stop => {}
+            _ = async { tokio::join!(reader, act(&gate, stream, rx)) } => {}
+        }
+        let _ = send.finish();
+        gate.release(stream);
+        // Another stream that took over has said so itself.
+        let replaced = {
+            let mut entry = lock(&self.sharing.entry);
+            let e = entry.as_mut().filter(|e| e.id == id);
+            e.is_some_and(|e| match &e.input {
+                Some(i) if i.stream != stream => true,
+                _ => {
+                    e.input = None;
+                    false
+                }
+            })
+        };
+        if !replaced {
             self.emit(Event::ScreenInput {
                 id,
-                peer: peer.clone(),
-                on: true,
+                peer,
+                on: false,
             });
-            // Read apart from the timeout: a read cut short loses its place.
-            let (tx, rx) = mpsc::channel(256);
-            let reader = async move {
-                while let Ok(Some(ev)) = InputEvent::read(&mut recv).await {
-                    if tx.send(ev).await.is_err() {
-                        break;
-                    }
-                }
-            };
-            tokio::select! {
-                _ = &mut stop => {}
-                _ = async { tokio::join!(reader, act(&gate, stream, rx)) } => {}
-            }
-            let _ = send.finish();
-            gate.release(stream);
-            // Another stream that took over has said so itself.
-            let replaced = {
-                let mut entry = lock(&self.sharing.entry);
-                let e = entry.as_mut().filter(|e| e.id == id);
-                e.is_some_and(|e| match &e.input {
-                    Some(i) if i.stream != stream => true,
-                    _ => {
-                        e.input = None;
-                        false
-                    }
-                })
-            };
-            if !replaced {
-                self.emit(Event::ScreenInput {
-                    id,
-                    peer,
-                    on: false,
-                });
-            }
         }
     }
 }

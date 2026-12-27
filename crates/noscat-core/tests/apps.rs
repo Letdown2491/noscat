@@ -146,7 +146,7 @@ async fn text_file_resume_and_forward() {
     // A matching partial resumes: only the rest is sent.
     let out2 = tmp("out2");
     let sha = apps::sha256_file(&path).await.unwrap();
-    let tag = hex::encode(&sha[..6]);
+    let tag = hex::encode(&sha[..16]);
     std::fs::write(
         out2.join(format!("data.bin.{tag}{}", apps::PART_SUFFIX)),
         &data[..100_000],

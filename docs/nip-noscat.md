@@ -535,7 +535,7 @@ accepter: [u8 result]           0 = verified, 1 = sha256 mismatch
   characters into `_`, drops trailing dots and spaces, and puts `_` before
   a Windows device name (`CON`, `NUL.txt`, `COM1`).
 - The receiver writes to a partial file (Noscat:
-  `<name>.<first 6 bytes of the sha256, hex>.noscat-part`) with a sidecar
+  `<name>.<first 16 bytes of the sha256, hex>.noscat-part`) with a sidecar
   recording the expected sha256. If both exist and the sidecar matches, it
   answers with the partial's length and the sender resumes there.
   Noscat deletes partials untouched for 7 days.
@@ -549,8 +549,10 @@ opener:   [2][u8 kind][u32 len][utf8 text]    kind 0 = chat, 1 = clipboard
 accepter: [0] once it has the text, [2] not permitted
 ```
 
-Text is at most 65536 bytes. A receiver that gets clipboard text MAY put
-it on the system clipboard; it SHOULD tell the user.
+Text is at most 65536 bytes. A receiver that gets clipboard text SHOULD
+tell the user and SHOULD NOT replace the system clipboard without an
+explicit user action; applications that do apply it at once MUST make that
+behaviour visible (for example a setting).
 
 ### Forward (tag 3)
 

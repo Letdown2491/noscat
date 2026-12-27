@@ -733,7 +733,9 @@ impl Node {
         // Process XK msg3: read_xk_message_3 (extracts initiator's static key and epoch)
         if let Err(e) = handshake.read_xk_message_3(&msg3.handshake_payload) {
             debug!(error = %e, "Failed to process Noise XK msg3");
-            return; // Entry was already removed
+            entry.set_state(EndToEndState::AwaitingMsg3(handshake));
+            self.sessions.insert(*src_addr, entry);
+            return;
         }
 
         // Extract the initiator's static public key (now available after msg3)
@@ -741,6 +743,8 @@ impl Node {
             Some(pk) => *pk,
             None => {
                 debug!("No remote static key after processing XK msg3");
+                entry.set_state(EndToEndState::AwaitingMsg3(handshake));
+                self.sessions.insert(*src_addr, entry);
                 return;
             }
         };
@@ -750,6 +754,8 @@ impl Node {
                 src = %self.peer_display_name(src_addr),
                 "Rejected SessionMsg3 whose authenticated static key does not match the claimed source"
             );
+            entry.set_state(EndToEndState::AwaitingMsg3(handshake));
+            self.sessions.insert(*src_addr, entry);
             return;
         }
 

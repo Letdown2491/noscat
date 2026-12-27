@@ -92,6 +92,12 @@ const ADVERT_REPLY_GATHER: Duration = Duration::from_secs(1);
 /// Join requests from devices outside the mesh remembered (and reported)
 /// at once, at most.
 const JOIN_REQUESTS_KEEP: usize = 64;
+/// Pairing codes computed in one [`JOIN_CODE_WINDOW`], however many fresh
+/// sender keys arrive.
+const JOIN_CODE_BUDGET: usize = 64;
+const JOIN_CODE_WINDOW: Duration = Duration::from_secs(60);
+/// At most this many pairing-code tasks may be waiting or running at once.
+const JOIN_CODE_TASKS_MAX: usize = 32;
 /// New devices that call this one, taken for join requests within
 /// [`JOIN_REQUEST_TTL_SECS`]: in all, and from one address.
 const STRANGERS_MAX: usize = 64;
@@ -427,6 +433,10 @@ struct Inner {
     vouches: StdMutex<HashMap<PublicKey, BTreeSet<PublicKey>>>,
     /// Pairing codes worked out ([`crate::pairing_code`]).
     codes: Mutex<HashMap<(PublicKey, PublicKey), String>>,
+    /// Times of recent scrypt calls, bounding work from fresh sender keys.
+    code_calls: StdMutex<VecDeque<std::time::Instant>>,
+    /// Tasks spawned to compute join-request codes.
+    join_code_tasks: StdMutex<usize>,
     /// When each member last showed its pairing code.
     shown: StdMutex<HashMap<PublicKey, u64>>,
     /// Wakes the task that tries reachable members.
@@ -534,6 +544,19 @@ struct Inner {
     publishing_key_package: Mutex<()>,
 }
 
+struct JoinCodeSlot(Arc<Inner>);
+
+impl Drop for JoinCodeSlot {
+    fn drop(&mut self) {
+        let mut tasks = self
+            .0
+            .join_code_tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *tasks = tasks.saturating_sub(1);
+    }
+}
+
 /// A running device. Cheap to clone; stops when [`Device::shutdown`] is
 /// called.
 #[derive(Clone)]
@@ -568,9 +591,9 @@ fn now() -> u64 {
 
 fn save_sync(dir: &std::path::Path, s: &SyncState) {
     if let Ok(b) = serde_json::to_vec(s) {
-        // Owner-only like the device's other files: it names the relays
-        // and when this device last heard each event.
-        let _ = crate::fsutil::write_private_atomic(&dir.join(SYNC_FILE), &b);
+        // Sealed when a storage key is set, like the device's other state:
+        // it names the relays and when this device last heard each event.
+        let _ = crate::fsutil::write_secret(&dir.join(SYNC_FILE), &b);
     }
 }
 
@@ -930,9 +953,9 @@ impl Device {
                 .iter()
                 .filter_map(|k| PublicKey::from_hex(k).ok())
                 .collect();
-        let sync: SyncState = std::fs::read(cfg.dir.join(SYNC_FILE))
+        let sync: SyncState = crate::fsutil::read_json::<SyncState>(&cfg.dir.join(SYNC_FILE))
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
+            .flatten()
             .unwrap_or_default();
         let (events, _) = broadcast::channel(256);
         let login = Arc::new(StdMutex::new(BTreeSet::new()));
@@ -1020,6 +1043,8 @@ impl Device {
             reaches: StdMutex::new(BTreeSet::new()),
             vouches: StdMutex::new(HashMap::new()),
             codes: Mutex::new(HashMap::new()),
+            code_calls: StdMutex::new(VecDeque::new()),
+            join_code_tasks: StdMutex::new(0),
             shown: StdMutex::new(HashMap::new()),
             reach_again: tokio::sync::Notify::new(),
             roster_changed: tokio::sync::Notify::new(),
@@ -1030,14 +1055,11 @@ impl Device {
             inner,
             tasks: Arc::new(StdMutex::new(Vec::new())),
         };
-        dev.keep(tokio::spawn({
-            let relay = dev.inner.embed.host.relay.clone();
-            async move {
-                if let Err(e) = relay.background().await {
-                    tracing::warn!("own relay: {e:#}");
-                }
-            }
-        }));
+        if !dev.in_mesh().await
+            && let Err(e) = dev.inner.embed.host.reset().await
+        {
+            tracing::warn!("own relay reset: {e:#}");
+        }
         // Links to members can be made while the relays are tried.
         dev.apply_roster_at_start().await?;
         dev.spawn_loop();
@@ -1185,8 +1207,7 @@ impl Device {
             l.iter().map(PublicKey::to_hex).collect()
         };
         if let Ok(b) = serde_json::to_vec(&all)
-            && let Err(e) =
-                crate::fsutil::write_private_atomic(&self.inner.cfg.dir.join(LISTS_FILE), &b)
+            && let Err(e) = crate::fsutil::write_secret(&self.inner.cfg.dir.join(LISTS_FILE), &b)
         {
             tracing::warn!("cannot save who takes lists of services: {e}");
         }
@@ -3218,8 +3239,20 @@ impl Device {
         if approved || to != self.device() {
             return;
         }
+        {
+            let mut tasks = self
+                .inner
+                .join_code_tasks
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if *tasks >= JOIN_CODE_TASKS_MAX {
+                return;
+            }
+            *tasks += 1;
+        }
         let dev = self.clone();
         tokio::spawn(async move {
+            let _slot = JoinCodeSlot(dev.inner.clone());
             let Some(code) = dev.code_of(device, to).await else {
                 return;
             };
@@ -3247,6 +3280,24 @@ impl Device {
             if seen.len() >= JOIN_REQUESTS_KEEP && !seen.contains_key(&device) {
                 return None;
             }
+        }
+        {
+            let mut calls = self
+                .inner
+                .code_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let now = std::time::Instant::now();
+            while calls
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= JOIN_CODE_WINDOW)
+            {
+                calls.pop_front();
+            }
+            if calls.len() >= JOIN_CODE_BUDGET {
+                return None;
+            }
+            calls.push_back(now);
         }
         let code = tokio::task::spawn_blocking(move || crate::pairing_code(&device, &to))
             .await
@@ -3670,6 +3721,11 @@ impl Device {
             if let Err(e) = self.apply_roster().await {
                 tracing::warn!("applying roster: {e}");
             }
+            if !self.in_mesh().await
+                && let Err(e) = self.inner.embed.host.reset().await
+            {
+                tracing::warn!("own relay reset: {e:#}");
+            }
             // The commit may have changed the relays or made the mesh
             // private.
             self.sync_relays(false).await;
@@ -3907,7 +3963,7 @@ impl Device {
         {
             let e = &self.inner.embed;
             e.host
-                .relay
+                .relay()
                 .set_members(others.iter().copied().chain([me]).collect());
             {
                 let mut all = e.addresses.lock().unwrap_or_else(|p| p.into_inner());
@@ -4650,6 +4706,10 @@ impl Device {
             latest.retain(|d, p| g.removed_at(d).is_none_or(|at| p.asked_at > at));
         }
         let mut out: Vec<PendingJoin> = latest.into_values().collect();
+        if out.len() > JOIN_REQUESTS_KEEP {
+            out.sort_by_key(|p| std::cmp::Reverse(p.asked_at));
+            out.truncate(JOIN_REQUESTS_KEEP);
+        }
         out.sort_by_key(|p| p.asked_at);
         for p in &mut out {
             p.code = self.code_of(p.device, p.to).await.unwrap_or_default();
@@ -5166,6 +5226,9 @@ impl Device {
         let _ = self.inner.events.send(DeviceEvent::Removed);
         self.handle(Vec::new()).await;
         self.apply_roster().await?;
+        if let Err(e) = self.inner.embed.host.reset().await {
+            tracing::warn!("own relay reset: {e:#}");
+        }
         self.resubscribe_group(false).await;
         self.publish_profile().await;
         Ok(())
@@ -5196,7 +5259,7 @@ impl Device {
         self.inner.client.shutdown().await;
         // Its database closes now, not when the last task serving it ends:
         // until then Windows would not let the state folder be deleted.
-        self.inner.embed.host.relay.close().await;
+        self.inner.embed.host.close().await;
     }
 }
 

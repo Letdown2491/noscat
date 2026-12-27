@@ -32,8 +32,49 @@ url="https://github.com/$REPO/releases/download/$version/$artifact"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+base="https://github.com/$REPO/releases/download/$version"
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v sha256 >/dev/null 2>&1; then
+        sha256 -q "$1"
+    else
+        echo "no SHA-256 tool found" >&2
+        return 1
+    fi
+}
+
 echo "# downloading $url"
 curl -fsSL "$url" -o "$tmp/$artifact"
+curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"
+want=$(awk -v f="$artifact" '{name=$2; sub(/^\*/, "", name); if (name == f) {print $1; exit}}' "$tmp/SHA256SUMS")
+if [ -z "$want" ]; then
+    echo "no SHA256SUMS entry for $artifact" >&2
+    exit 1
+fi
+got=$(sha256_file "$tmp/$artifact")
+if [ "$got" != "$want" ]; then
+    echo "SHA256 mismatch for $artifact (want $want, got $got)" >&2
+    exit 1
+fi
+if command -v cosign >/dev/null 2>&1; then
+    curl -fsSL "$base/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig"
+    curl -fsSL "$base/SHA256SUMS.pem" -o "$tmp/SHA256SUMS.pem"
+    cosign verify-blob \
+        --certificate "$tmp/SHA256SUMS.pem" \
+        --signature "$tmp/SHA256SUMS.sig" \
+        --certificate-identity-regexp '^https://github\.com/Letdown2491/noscat/\.github/workflows/release\.yml@refs/tags/v.*$' \
+        --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+        "$tmp/SHA256SUMS" >/dev/null
+elif [ "${NOSCAT_REQUIRE_SIGNATURE:-0}" = "1" ]; then
+    echo "cosign is not installed but NOSCAT_REQUIRE_SIGNATURE=1" >&2
+    exit 1
+else
+    echo "# note: cosign not found; verified SHA256SUMS but not its signature" >&2
+fi
 
 mkdir -p "$INSTALL_DIR"
 tar -xzf "$tmp/$artifact" -C "$tmp"

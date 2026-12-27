@@ -868,10 +868,10 @@ async fn sweep_stale_partials(dir: &Path) {
 }
 
 /// A transfer's partial and its sidecar in `dir`. Keyed by content as
-/// well as name: a second sender of another file with the same name never
-/// truncates the first's partial.
+/// well as name: a second sender of another file with the same name (or a
+/// 128-bit prefix collision) never shares it.
 fn partial_paths(dir: &Path, name: &str, sha256: &[u8; 32]) -> (PathBuf, PathBuf) {
-    let tag = hex::encode(&sha256[..6]);
+    let tag = hex::encode(&sha256[..16]);
     // File names stop at 255 bytes: the tag and suffix take 25, so a long
     // name is cut (at a character) in the partial's name only.
     let room = MAX_NAME - (1 + tag.len() + PART_SUFFIX.len().max(SHA_SUFFIX.len()));
@@ -915,12 +915,18 @@ impl IncomingFile {
         if part.parent() != Some(dir) {
             return Err(AppError::Protocol("unsafe file name"));
         }
-        let resumable = tokio::fs::read_to_string(&sidecar)
+        let regular_sidecar = tokio::fs::symlink_metadata(&sidecar)
             .await
-            .is_ok_and(|s| s.trim() == want);
-        let mut offset = if resumable {
-            tokio::fs::metadata(&part)
+            .is_ok_and(|m| m.file_type().is_file());
+        let resumable = regular_sidecar
+            && tokio::fs::read_to_string(&sidecar)
                 .await
+                .is_ok_and(|s| s.trim() == want);
+        let mut offset = if resumable {
+            tokio::fs::symlink_metadata(&part)
+                .await
+                .ok()
+                .filter(|m| m.file_type().is_file())
                 .map(|m| m.len())
                 .unwrap_or(0)
         } else {
@@ -929,15 +935,22 @@ impl IncomingFile {
         if offset > self.size {
             offset = 0;
         }
-        let mut f = tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(&part)
-            .await?;
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(false);
+        // Do not follow a pre-planted `.noscat-part` symlink: a local attacker
+        // could otherwise make the receiver truncate and overwrite another file.
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW);
+        let mut f = opts.open(&part).await?;
         f.set_len(offset).await?;
         f.seek(std::io::SeekFrom::Start(offset)).await?;
-        tokio::fs::write(&sidecar, &want).await?;
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW);
+        let mut side = opts.open(&sidecar).await?;
+        side.write_all(want.as_bytes()).await?;
+        side.sync_all().await?;
         write(&mut self.s, &offset.to_be_bytes()).await?;
 
         let mut got = offset;
@@ -1159,7 +1172,8 @@ mod tests {
             assert!(n.ends_with(PART_SUFFIX) || n.ends_with(SHA_SUFFIX));
         }
         let (short, _) = partial_paths(Path::new("/in"), "a.txt", &[7; 32]);
-        assert_eq!(short, Path::new("/in/a.txt.070707070707.noscat-part"));
+        let tag = "07".repeat(16);
+        assert_eq!(short, Path::new(&format!("/in/a.txt.{tag}.noscat-part")));
     }
 
     #[test]
