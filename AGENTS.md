@@ -121,6 +121,7 @@ CI also checks formatting (`cargo fmt -p noscat -p noscat-core -p noscat-client 
   applies them, until upstream builds on the BSDs); `flake.nix` at the root;
   `.github/workflows/ci.yml`: build and test on every release platform
   for each push to main, plus a crates.io dry run;
+  `.github/workflows/retry-macos-arm.yml`: runs CI's Apple silicon tests again when GitHub had no runner for them (it finds the job by its name in `ci.yml`);
   `.github/workflows/release.yml`: the whole release pipeline on a tag
   (builds, crates.io, tap, scoop, pacman, AUR and winget files).
 - `site/`: the website (nos.cat), plain HTML, CSS and JS with no build

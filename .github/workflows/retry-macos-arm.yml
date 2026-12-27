@@ -1,0 +1,103 @@
+# GitHub is often short of Apple silicon runners. A job that gets none within
+# 15 minutes is cancelled before its first step, and the whole ci run counts
+# as failed. This runs that one job again, a few times, with a pause between.
+#
+# Only a job GitHub says it found no runner for is run again: never one whose
+# tests failed, nor one somebody cancelled. It stops when a newer ci run of
+# the same branch exists, since running the old one again would cancel it
+# (ci.yml's concurrency group).
+#
+# It has a token that may write, also for pull requests from forks, so it
+# never checks out or runs anything of theirs: it only calls GitHub's API.
+name: retry macos arm
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+# One at a time for each ci run: a retry that ends may start this again.
+concurrency:
+  group: retry-macos-arm-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: retry
+    if: ${{ github.event.workflow_run.conclusion != 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Run the job again while GitHub has no runner for it
+        shell: bash # with pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: repos/${{ github.repository }}/actions
+          CHECKS: repos/${{ github.repository }}/check-runs
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          # Named by whoever opened the pull request: only ever used quoted.
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          JOB: macos aarch64-apple-darwin tests
+          ATTEMPTS: 6 # the first one and five retries
+          PAUSE: 600
+          POLL: 60
+        run: |
+          # Reads from the API, trying again when it does not answer.
+          get() {
+            local try out
+            for try in 1 2 3 4 5; do
+              if out=$(gh api -X GET "$@"); then
+                printf '%s\n' "$out"
+                return
+              fi
+              sleep $((try * POLL / 4))
+            done
+            return 1
+          }
+          while true; do
+            state=$(get "$API/runs/$RUN_ID" --jq '"\(.status) \(.run_attempt)"')
+            read -r status attempt <<< "$state"
+            if [ "$status" != completed ]; then
+              sleep "$POLL"
+              continue
+            fi
+
+            job=$(get "$API/runs/$RUN_ID/jobs?per_page=100" |
+              jq -r --arg name "$JOB" '.jobs[] | select(.name == $name and .conclusion == "cancelled") | .id')
+            if [ -z "$job" ]; then
+              echo "The job was not cancelled: nothing to retry."
+              exit 0
+            fi
+            why=$(get "$CHECKS/$job/annotations" --jq '.[].message')
+            if [[ "$why" != *"not acquired by Runner"* ]]; then
+              echo "The job was cancelled, but not for want of a runner."
+              exit 0
+            fi
+            if [ "$attempt" -ge "$ATTEMPTS" ]; then
+              echo "::warning::No Apple silicon runner in $attempt attempts. Run the job again later."
+              exit 0
+            fi
+
+            echo "Attempt $attempt got no runner. Trying again in $PAUSE seconds."
+            sleep "$PAUSE"
+            newer=$(get "$API/workflows/ci.yml/runs" -f branch="$BRANCH" -F per_page=50 |
+              jq --arg repo "$HEAD_REPO" --arg event "$EVENT" --argjson id "$RUN_ID" \
+                '[.workflow_runs[] | select(.id > $id and .head_repository.full_name == $repo
+                  and (.event == "pull_request") == ($event == "pull_request"))] | length')
+            if [ "$newer" -gt 0 ]; then
+              echo "A newer ci run of this branch exists: this one is left alone."
+              exit 0
+            fi
+            # Somebody may have run it again by hand meanwhile.
+            now=$(get "$API/runs/$RUN_ID" --jq '"\(.status) \(.run_attempt)"')
+            if [ "$now" = "$state" ]; then
+              gh api -X POST "$API/jobs/$job/rerun" > /dev/null
+            fi
+            sleep "$POLL"
+          done

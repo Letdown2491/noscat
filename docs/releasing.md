@@ -9,7 +9,7 @@ what happens from the tag on, in order.
 
 - [ ] CI is green on noscat's `main` (`gh run list --workflow ci.yml`):
       Linux (glibc tests, musl builds for both architectures), macOS (both
-      architectures), Windows, FreeBSD, and the crates.io dry run.
+      architectures), Windows, FreeBSD, and the crates.io dry run. When GitHub has no Apple silicon runner, `retry-macos-arm.yml` runs that job again by itself, up to five times.
 - [ ] No locked package was withdrawn (yanked) from crates.io. That is only
       a warning, so a green CI does not show it. In the dev container,
       `cargo package --workspace --no-verify --locked --allow-dirty` must

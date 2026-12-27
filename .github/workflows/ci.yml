@@ -5,8 +5,9 @@
 # - Linux: tests on glibc (with no libdbus or libclang installed: the
 #   patched FIPS copy leaves out the parts that need them), release builds
 #   on static musl for both architectures, as the release workflow does.
-# - macOS (aarch64 and x86_64) and Windows (x86_64): tests and a release
-#   build.
+# - macOS: tests on x86_64 and aarch64, and release builds for both, made on
+#   the Intel runner.
+# - Windows (x86_64): tests and a release build.
 # - FreeBSD (x86_64): tests and a release build in a VM, with
 #   nvpn-mdns-sd patched (packaging/bsd/patch-crates.sh; it does not build
 #   on the BSDs from crates.io yet; the workspace's third_party/ covers
@@ -32,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Run just this job: linux-test, linux-musl, macos, windows, bsd (FreeBSD) or publish-check (empty: all)"
+        description: "Run just this job: linux-test, linux-musl, macos (both Mac jobs), macos-arm (its Apple silicon tests), windows, bsd (FreeBSD) or publish-check (empty: all)"
         required: false
         default: ""
 
@@ -99,33 +100,50 @@ jobs:
           ls -l "$bin"
           echo "### ${{ matrix.target }}: $(du -h "$bin" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
 
+  # Both architectures build on the Intel runner, as in release.yml: Apple's
+  # toolchain builds for either, and there is always an Intel runner.
   macos:
-    name: macos ${{ matrix.target }}
+    name: macos x86_64-apple-darwin, builds for both
     if: ${{ !inputs.only || inputs.only == 'macos' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-latest
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
+        with:
+          toolchain: stable
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build (release, both architectures) and size
+        run: |
+          cargo build --release --locked -p noscat --target x86_64-apple-darwin --target aarch64-apple-darwin
+          x86=target/x86_64-apple-darwin/release/noscat
+          arm=target/aarch64-apple-darwin/release/noscat
+          "$x86" --version
+          # The aarch64 one cannot run here. Apple silicon refuses to start
+          # a program without a valid signature; the linker adds one.
+          test "$(lipo -archs "$arm")" = arm64
+          codesign --verify --verbose "$arm"
+          for bin in "$x86" "$arm"; do
+            echo "### $bin: $(du -h "$bin" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  # The tests on Apple silicon. GitHub is often short of these runners and
+  # cancels the job after 15 minutes without one; retry-macos-arm.yml then
+  # runs it again, and finds it by this name.
+  macos-arm:
+    name: macos aarch64-apple-darwin tests
+    if: ${{ !inputs.only || inputs.only == 'macos' || inputs.only == 'macos-arm' }}
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch: the toolchain is named below
         with:
           toolchain: stable
-          targets: ${{ matrix.target }}
       - name: Test
         run: cargo test --workspace --locked
-      - name: Build (release) and size
-        run: |
-          cargo build --release --locked --target ${{ matrix.target }} -p noscat
-          bin=target/${{ matrix.target }}/release/noscat
-          "$bin" --version
-          echo "### ${{ matrix.target }}: $(du -h "$bin" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
 
   windows:
     name: windows x86_64
