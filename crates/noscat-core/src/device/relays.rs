@@ -176,7 +176,7 @@ impl Device {
             if !self.built_in() {
                 // Not here: this may run inside a catch-up.
                 let dev = self.clone();
-                tokio::spawn(async move { dev.sync_relays(false).await });
+                self.keep(tokio::spawn(async move { dev.sync_relays(false).await }));
             }
         }
         let reached: BTreeSet<PublicKey> = ev
@@ -520,8 +520,9 @@ impl Device {
             done &= sent == missing.len();
         }
         if let Ok(b) = serde_json::to_vec(&posted) {
-            let _ =
-                tokio::task::spawn_blocking(move || crate::fsutil::write_secret(&file, &b)).await;
+            let _ = self
+                .write(move || crate::fsutil::write_secret(&file, &b))
+                .await;
         }
         done
     }

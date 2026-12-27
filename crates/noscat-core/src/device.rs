@@ -31,7 +31,7 @@ use nostr_sdk::prelude::{
     SubscriptionId, SyncOptions,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
 
 use crate::dataplane::{Dataplane, DataplaneConfig, DataplaneError, Member, PeerLink};
 use crate::identity::Identity;
@@ -532,6 +532,9 @@ struct Inner {
     /// One key package is signed and published at a time (see
     /// [`Device::publish_key_package`]).
     publishing_key_package: Mutex<()>,
+    /// Held for reading by each file write on a blocking thread, which goes
+    /// on when the task waiting for it is aborted (see [`Device::write`]).
+    writing: Arc<RwLock<()>>,
 }
 
 /// A running device. Cheap to clone; stops when [`Device::shutdown`] is
@@ -551,6 +554,21 @@ impl Device {
         let mut tasks = self.tasks.lock().unwrap_or_else(|p| p.into_inner());
         tasks.retain(|t| !t.is_finished());
         tasks.push(h);
+    }
+
+    /// Write files in the state directory on a blocking thread. Aborting
+    /// the task that waits here does not stop the write, so shutdown waits
+    /// for it.
+    async fn write<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        let held = self.inner.writing.clone().read_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _held = held;
+            f()
+        })
+        .await
     }
 }
 
@@ -1013,6 +1031,7 @@ impl Device {
             going_private: std::sync::atomic::AtomicBool::new(false),
             catching_up: Mutex::new(()),
             publishing_key_package: Mutex::new(()),
+            writing: Arc::new(RwLock::new(())),
             embed,
             built_in: std::sync::atomic::AtomicBool::new(built_in),
             last_resort: std::sync::atomic::AtomicBool::new(false),
@@ -2285,7 +2304,7 @@ impl Device {
                 saved = false;
             }
             Some(Ok(snap)) => {
-                let written = tokio::task::spawn_blocking(move || snap.write()).await;
+                let written = self.write(move || snap.write()).await;
                 if !matches!(written, Ok(Ok(()))) {
                     tracing::warn!("saving the mesh state failed; trying again at the next flush");
                     self.inner.group.lock().await.mark_unsaved();
@@ -2305,7 +2324,7 @@ impl Device {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         } else if let Some(s) = sync {
             let dir = self.inner.cfg.dir.clone();
-            let _ = tokio::task::spawn_blocking(move || save_sync(&dir, &s)).await;
+            let _ = self.write(move || save_sync(&dir, &s)).await;
         }
     }
 
@@ -2321,7 +2340,7 @@ impl Device {
             crate::embed::save_addresses(&dir, crate::embed::ADDRESSES, &public);
             crate::embed::save_addresses(&dir, crate::embed::NEARBY, &nearby);
         };
-        let _ = tokio::task::spawn_blocking(write).await;
+        let _ = self.write(write).await;
     }
 
     fn spawn_flusher(&self) {
@@ -3122,7 +3141,7 @@ impl Device {
                 self.note_synced(now().saturating_sub(RESUME_OVERLAP_SECS));
                 let _ = self.inner.events.send(DeviceEvent::Joined);
                 let dev = self.clone();
-                tokio::spawn(async move { dev.delete_key_package().await });
+                self.keep(tokio::spawn(async move { dev.delete_key_package().await }));
                 self.handle(changes).await;
             }
         }
@@ -3219,7 +3238,7 @@ impl Device {
             return;
         }
         let dev = self.clone();
-        tokio::spawn(async move {
+        self.keep(tokio::spawn(async move {
             let Some(code) = dev.code_of(device, to).await else {
                 return;
             };
@@ -3227,7 +3246,7 @@ impl Device {
                 .inner
                 .events
                 .send(DeviceEvent::JoinRequest { device, name, code });
-        });
+        }));
     }
 
     /// The code `device` shows while it joins through `to`. `None` when
@@ -3286,7 +3305,7 @@ impl Device {
         };
         tracing::info!("readmitted to the mesh");
         let dev = self.clone();
-        tokio::spawn(async move { dev.delete_key_package().await });
+        self.keep(tokio::spawn(async move { dev.delete_key_package().await }));
         self.handle(changes).await;
         true
     }
@@ -3655,14 +3674,14 @@ impl Device {
                 Change::LeaveRequested(who) => {
                     tracing::debug!(device = %who.to_hex(), "member asked to leave");
                     let dev = self.clone();
-                    tokio::spawn(async move {
+                    self.keep(tokio::spawn(async move {
                         // Spread out so members rarely commit it at once.
                         let jitter = rand::random::<u64>() % 3000;
                         tokio::time::sleep(Duration::from_millis(jitter)).await;
                         if let Err(e) = dev.commit_pending().await {
                             tracing::warn!("committing a leave: {e}");
                         }
-                    });
+                    }));
                 }
             }
         }
@@ -3856,7 +3875,7 @@ impl Device {
                     .swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 let dev = self.clone();
-                tokio::spawn(async move {
+                self.keep(tokio::spawn(async move {
                     tokio::time::sleep(
                         ADVERT_REPLY_GATHER + Duration::from_millis(rand::random::<u64>() % 1000),
                     )
@@ -3865,7 +3884,7 @@ impl Device {
                         .reply_pending
                         .store(false, std::sync::atomic::Ordering::SeqCst);
                     dev.send_advert().await;
-                });
+                }));
             }
         }
         if late {
@@ -5197,6 +5216,8 @@ impl Device {
         // Its database closes now, not when the last task serving it ends:
         // until then Windows would not let the state folder be deleted.
         self.inner.embed.host.relay.close().await;
+        // Writes whose task was aborted above.
+        drop(self.inner.writing.write().await);
     }
 }
 
@@ -5213,6 +5234,56 @@ mod tests {
             !advert_late(99, 100, Duration::from_secs(151)),
             "a clock set back"
         );
+    }
+
+    /// A write goes on when the task that started it is aborted: shutdown
+    /// returns only once it is done, so that a device started next on the
+    /// folder, or its deletion, never meets it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_waits_for_a_write_under_way() {
+        use super::{DataplaneConfig, Device, DeviceConfig, Duration};
+        let dir = std::env::temp_dir().join(format!("noscat-writing-{}", rand::random::<u64>()));
+        let cfg = DeviceConfig {
+            dir: dir.clone(),
+            name: "alpha".into(),
+            relays: Vec::new(),
+            join_relays: Vec::new(),
+            dataplane: DataplaneConfig {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                reachability: crate::dataplane::Reachability::BehindNat,
+                stun_servers: Some(vec!["stun:127.0.0.1:9".into()]),
+                lan_discovery: false,
+            },
+            peer_addresses: std::collections::HashMap::new(),
+        };
+        let d = Device::start(crate::Identity::generate(), cfg)
+            .await
+            .unwrap();
+        let (started, on) = tokio::sync::oneshot::channel();
+        let (finish, wait) = std::sync::mpsc::channel::<()>();
+        let (dev, file) = (d.clone(), dir.join("late"));
+        d.keep(tokio::spawn(async move {
+            let _ = dev
+                .write(move || {
+                    let _ = started.send(());
+                    let _ = wait.recv();
+                    std::fs::write(file, b"x").unwrap();
+                })
+                .await;
+        }));
+        on.await.unwrap();
+
+        let dev = d.clone();
+        let mut stopping = tokio::spawn(async move { dev.shutdown().await });
+        let early = tokio::time::timeout(Duration::from_secs(5), &mut stopping).await;
+        assert!(early.is_err(), "it did not wait for the write");
+        finish.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), stopping)
+            .await
+            .expect("it waits for nothing else")
+            .unwrap();
+        assert!(dir.join("late").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Too many events to remember: the oldest are not asked for again.
